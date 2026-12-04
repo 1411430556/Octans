@@ -1779,6 +1779,29 @@ static void test_v120_edifier_hecate(void) {
     const uint8_t h_badpct[16] = {0xD0, 0x35, 0xBB, 0x04, 0x00, 0x01, 105, 0x00};
     ASSERT_EQ_INT(0, octans_proto_parse_hecate_headset(h_badpct, sizeof(h_badpct), 0xD0u, &r));
 
+    /* #62 G5 MAX wireless: connection mask and packed battery/charging from the native client. */
+    uint8_t g5_max[64] = {0xD0u, 0x35u, 0xBBu, 8u, 0u, 5u, 0x80u | 73u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_hecate_g5_max(g5_max, sizeof(g5_max), &r));
+    ASSERT_EQ_INT(73, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    ASSERT_EQ_INT(0, r.offline);
+    g5_max[5] = 2u;
+    g5_max[7] = 45u;
+    ASSERT_EQ_INT(0, octans_proto_parse_hecate_g5_max(g5_max, 7u, &r));
+    ASSERT_EQ_INT(1, octans_proto_parse_hecate_g5_max(g5_max, sizeof(g5_max), &r));
+    ASSERT_EQ_INT(45, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    g5_max[7] = 0xFFu;
+    ASSERT_EQ_INT(0, octans_proto_parse_hecate_g5_max(g5_max, sizeof(g5_max), &r));
+    octans_reading_init(&r);
+    g5_max[5] = 4u;
+    ASSERT_EQ_INT(1, octans_proto_parse_hecate_g5_max(g5_max, sizeof(g5_max), &r));
+    ASSERT_TRUE(r.offline);
+    ASSERT_EQ_INT(0, r.valid);
+    g5_max[0] = 0x02u;
+    ASSERT_EQ_INT(0, octans_proto_parse_hecate_g5_max(g5_max, sizeof(g5_max), &r));
+
     /* 2. HECATE TWS Earbuds (GX03 ULTRA 35BB:A217 & GX05 Master 35BB:A221) */
     const uint8_t tws_both[16] = {0xD0, 0x35, 0xBB, 0x08, 0x00, 0x03, 80, 65, 90};
     octans_reading_init(&r);
@@ -4723,6 +4746,17 @@ static void test_v1228_issues_batch(void) {
     wcscpy(info.product, L"AULA F87ProV2D");
     ASSERT_EQ_INT((int)VAR_INDEP_AULA_KBD_AA, first_matching_variant_info(&info));
 
+    static const uint8_t f87_blocks[3][33] = {
+        {0x00u, 0xAAu, 0x10u, 24u,  0u, 0u, 0u, 0u},
+        {0x00u, 0xAAu, 0x10u, 24u, 24u, 0u, 0u, 0u},
+        {0x00u, 0xAAu, 0x10u,  8u, 48u, 0u, 0u, 1u},
+    };
+    for (unsigned block = 0; block < 3u; ++block) {
+        uint8_t req[33];
+        octans_proto_build_aula_f87v2d_info(block, req);
+        ASSERT_EQ_INT(0, memcmp(f87_blocks[block], req, sizeof(req)));
+    }
+
     uint8_t f87_rep[33] = {0x00u, 0x55u, 0x10u, 0x18u};
     f87_rep[26] = 88u; f87_rep[27] = 2u; /* p[17]=88%, p[18]=2 charging */
     octans_proto_reading_t r;
@@ -4730,6 +4764,38 @@ static void test_v1228_issues_batch(void) {
     ASSERT_EQ_INT(1, octans_proto_parse_indep(f87_rep, sizeof(f87_rep), VAR_INDEP_AULA_KBD_AA, &r));
     ASSERT_EQ_INT(88, r.battery_percent);
     ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    /* #74 Standard K03S: query only the status collection on the reported receiver. */
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x10D6u; info.pid = 0x4801u; info.interface_num = 0;
+    info.usage_page = 0xFF90u; info.usage = 0x0001u;
+    info.input_len = 64u; info.output_len = 64u;
+    wcscpy(info.product, L"XIBERIA K03S");
+    ASSERT_EQ_INT((int)VAR_INDEP_XIBERIA_K03S, first_matching_variant_info(&info));
+    info.usage_page = 0xFF82u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.usage_page = 0xFF90u;
+    info.pid = 0x4800u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.pid = 0x4801u;
+    wcscpy(info.product, L"XIBERIA K03S V2 PRO");
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+
+    uint8_t k03s_status[64] = {0x55u, 0x10u, 0x01u, 0u, 1u, 0u, 0u, 0x80u | 78u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(k03s_status, sizeof(k03s_status), VAR_INDEP_XIBERIA_K03S, &r));
+    ASSERT_EQ_INT(78, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_UNKNOWN, r.power_state);
+    k03s_status[7] = 0xFFu;
+    ASSERT_EQ_INT(0, octans_proto_parse_indep(k03s_status, sizeof(k03s_status), VAR_INDEP_XIBERIA_K03S, &r));
+    k03s_status[7] = 0u;
+    k03s_status[4] = 0u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(k03s_status, sizeof(k03s_status), VAR_INDEP_XIBERIA_K03S, &r));
+    ASSERT_TRUE(r.offline);
+    ASSERT_EQ_INT(0, r.valid);
+    k03s_status[0] = 0x41u;
+    ASSERT_EQ_INT(0, octans_proto_parse_indep(k03s_status, sizeof(k03s_status), VAR_INDEP_XIBERIA_K03S, &r));
 
     /* 3. iKF V11 Pro 2.0 original XearONE dongle and earlier LinkCodec frame. */
     memset(&info, 0, sizeof(info));
@@ -4913,9 +4979,26 @@ static void test_v1231_issues_batch(void) {
     ASSERT_EQ_INT((int)VAR_RAPOO_MOUSE_R7, first_matching_variant(0x24AEu, 0x14A7u, 0xFF00u, 0x000Eu, 1));
     ASSERT_EQ_INT((int)VAR_RAPOO_MOUSE_R7, first_matching_variant(0x24AEu, 0x46A7u, 0xFF00u, 0x000Eu, 1));
     ASSERT_EQ_INT((int)VAR_RAPOO_MOUSE_R7, first_matching_variant(0x24AEu, 0x1B0Eu, 0xFF00u, 0x0002u, 1));
+    ASSERT_EQ_INT(1, octans_proto_skip_generic(0x24AEu, 0x14A7u));
+    ASSERT_EQ_INT(1, octans_proto_skip_generic(0x24AEu, 0x46A7u));
+    ASSERT_EQ_INT(0, octans_proto_skip_generic(0x24AEu, 0x1205u));
+    ASSERT_EQ_INT(-1, first_matching_variant(0x24AEu, 0x14A7u, 0xFF01u, 0x0002u, 1));
 
-    /* 6. #66 Sony INZONE Buds (054C:0EC2) & #67 Sony INZONE H9 II (054C:FFFF UP=FF04:0001) */
+    /* 6. #66 Sony INZONE Buds (054C:0EC2) & #67 Sony INZONE H9 II (054C:0FA8) */
     ASSERT_EQ_INT((int)VAR_INDEP_SONY_INZONE_BUDS, first_matching_variant(0x054Cu, 0x0EC2u, 0xFF04u, 0x0001u, 5));
+    info.vid = 0x054Cu; info.pid = 0x0FA8u; info.usage_page = 0xFF04u; info.usage = 0x0001u;
+    const proto_entry_t *h9_ii = NULL;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], &info)) {
+            h9_ii = &g_protocols[i];
+            break;
+        }
+    }
+    ASSERT_TRUE(h9_ii != NULL);
+    if (h9_ii) {
+        ASSERT_EQ_INT(0x0FA8u, octans_dec16(h9_ii->pid, 2u));
+        ASSERT_EQ_INT(OCTANS_DEV_HEADSET, h9_ii->kind);
+    }
     ASSERT_EQ_INT((int)VAR_INDEP_SONY_INZONE_BUDS, first_matching_variant(0x054Cu, 0x0F00u, 0xFF04u, 0x0001u, 5));
     uint8_t inz_req[64];
     octans_proto_build_sony_inzone(1u, inz_req);

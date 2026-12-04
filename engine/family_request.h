@@ -162,6 +162,7 @@ int octans_proto_parse_rongyuan_f7(const uint8_t *buf, size_t len, octans_proto_
 int octans_proto_parse_rongyuan_fb(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_machenike_iton(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_incott(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_aula_f87v2d_info(unsigned block, uint8_t out33[33]);
 int octans_proto_parse_aula_sc900(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_poll_aula_sc900(const proto_entry_t *e, const octans_hid_info_t *info,
                                  octans_hid_dev_t *dev, octans_proto_reading_t *latest);
@@ -181,6 +182,7 @@ int octans_proto_parse_epos_h3pro(const uint8_t *buf, size_t len, int is_wired, 
 
 void octans_proto_build_hecate_headset(uint8_t report_id, uint8_t cmd, uint8_t out64[64]);
 int octans_proto_parse_hecate_headset(const uint8_t *buf, size_t len, uint8_t expected_rid, octans_proto_reading_t *out);
+int octans_proto_parse_hecate_g5_max(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_hecate_tws(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_hecate_mouse04(uint8_t out64[64]);
 int octans_proto_parse_hecate_mouse04(const uint8_t *buf, size_t len, octans_proto_reading_t *out);

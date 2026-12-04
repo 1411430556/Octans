@@ -3007,6 +3007,28 @@ int octans_proto_parse_hecate_headset(const uint8_t *buf, size_t len, uint8_t ex
     return 0;
 }
 
+int octans_proto_parse_hecate_g5_max(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    if (!buf || !out || len < 7u || buf[0] != 0xD0u || buf[1] != 0x35u ||
+        buf[2] != 0xBBu || buf[3] < 2u || buf[4] != 0x00u) return 0;
+
+    /* HECATE 1.2.0's D0 status reply uses connection bits and packs charging into the battery byte. */
+    unsigned connected = buf[5] & 0x03u;
+    if (connected == 0u) {
+        out->offline = 1;
+        out->power_state = OCTANS_PWR_OFFLINE;
+        return 1;
+    }
+    size_t battery_idx = (connected & 1u) ? 6u : 7u;
+    if (len <= battery_idx) return 0;
+    uint8_t battery = buf[battery_idx];
+    uint8_t percent = battery & 0x7Fu;
+    if (percent > 100u) return 0;
+    out->battery_percent = (int8_t)percent;
+    out->power_state = (battery & 0x80u) ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
+    out->valid = 1;
+    return 1;
+}
+
 int octans_proto_parse_hecate_tws(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
     if (!buf || !out || len < 8u) return 0;
     if (buf[0] != 0xD0u || buf[1] != 0x35u || buf[2] != 0xBBu) return 0;
@@ -3261,6 +3283,8 @@ static uint8_t hecate_select_device_rid(const octans_hid_info_t *info,
         else if (rids[i] == 0xE0u) has_e0 = 1;
         else if (rids[i] == 0xEDu || rids[i] == 0xEEu) has_led = 1;
     }
+    /* The G5 MAX receiver exposes a separate 0x02 collection with the same usage and sizes. */
+    if (info->vid == 0x35BBu && info->pid == 0xA00Bu) return has_d0 ? 0xD0u : 0u;
     if (has_d0) return 0xD0u;
     if (has_e0) return 0xE0u;
     if (has_led) return 0u; /* Never touch LED / dock LED collections */
@@ -4568,6 +4592,23 @@ int octans_proto_parse_indep(const uint8_t *buf,
     case VAR_INDEP_BYCOMBO_G5MS:
         return octans_proto_parse_bycombo_g5ms(buf, len, out->conn == OCTANS_CONN_WIRED, out);
 
+    case VAR_INDEP_XIBERIA_K03S: {
+        /* XIBERIA HUB validates this status frame before reading the battery field. */
+        if (len < 15u || buf[0] != 0x55u || buf[1] != 0x10u || buf[2] != 0x01u ||
+            buf[4] > 2u || buf[13] > 1u || buf[14] > 0x10u) return 0;
+        uint8_t percent = buf[7] & 0x7Fu;
+        if (percent > 100u) return 0;
+        if (buf[4] == 0u) {
+            out->offline = 1;
+            out->power_state = OCTANS_PWR_OFFLINE;
+            return 1;
+        }
+        out->battery_percent = (int8_t)percent;
+        out->power_state = OCTANS_PWR_UNKNOWN;
+        out->valid = 1;
+        return 1;
+    }
+
     default:
         return 0;
     }
@@ -4579,6 +4620,9 @@ int octans_proto_skip_generic(uint16_t vid, uint16_t pid) {
     if (vid == 0x391Du) return pid == 0x1A16u || pid == 0x1019u;
     if (vid == 0x17EFu) return pid == 0x61B8u || pid == 0x61E0u;
     if (vid == 0x25A7u) return pid == 0xFA70u;
+    /* A HUB 2.0 identifies these VT7 Pro V2 PIDs as Nordic Gen 2. Keep the passive
+     * exact rows when Report 0x07 is unavailable and skip legacy active fallbacks. */
+    if (vid == 0x24AEu) return pid == 0x14A7u || pid == 0x46A7u;
     if (vid == 0x38B1u) return pid == 0x3419u;
     if (vid != 0x258Au) return 0;
     /* RK's CDevRKKB revisions expose no vendor battery getter. R98-RGB2.0 uses CDevG5KB. */
@@ -4612,6 +4656,9 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
         (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u || info->output_len != 64u)) return 0;
     if (e->variant == VAR_INDEP_DARMOSHARK_V2 &&
         (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u || info->output_len != 64u)) return 0;
+    if (e->variant == VAR_INDEP_XIBERIA_K03S &&
+        (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u || info->output_len != 64u ||
+         _wcsicmp(info->product, L"XIBERIA K03S") != 0)) return 0;
     if (e->variant == VAR_INDEP_IKF_V11_PRO_2 &&
         (info->is_bluetooth || info->is_system_exclusive ||
          info->output_len < 64u || info->output_len > 128u ||
@@ -5119,6 +5166,37 @@ static int query_vgn_yjx(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
         }
     }
     return out->valid || out->link_online;
+}
+
+void octans_proto_build_aula_f87v2d_info(unsigned block, uint8_t out33[33]) {
+    /* Aula Hub 2.9.3 hfdMechanical: read 56 bytes in 24/24/8 byte chunks on the 33-byte collection. */
+    memset(out33, 0, 33u);
+    out33[1] = 0xAAu;
+    out33[2] = 0x10u;
+    out33[3] = (block == 2u) ? 8u : 24u;
+    out33[4] = (uint8_t)(block * 24u);
+    out33[7] = (block == 2u) ? 1u : 0u;
+}
+
+static int query_aula_f87v2d_info(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
+    uint8_t first[33], req[33], resp[33];
+    for (unsigned block = 0; block < 3u; ++block) {
+        octans_proto_build_aula_f87v2d_info(block, req);
+        if (octans_hid_write_output_intr_only(dev, req, sizeof(req)) != 0) return 0;
+
+        int received = 0;
+        for (int i = 0; i < 3; ++i) {
+            int n = octans_hid_read_input(dev, resp, sizeof(resp), 500u);
+            if (n <= 0) break;
+            if (n == (int)sizeof(resp) && resp[0] == 0x00u && resp[1] == 0x55u && resp[2] == 0x10u) {
+                if (block == 0u) memcpy(first, resp, sizeof(first));
+                received = 1;
+                break;
+            }
+        }
+        if (!received) return 0;
+    }
+    return octans_proto_parse_indep(first, sizeof(first), VAR_INDEP_AULA_KBD_AA, out);
 }
 
 /* tx_mode: 0 = write_output, 1 = set_feature, 2 = intr_or_out, 3 = interrupt only */
@@ -6445,6 +6523,12 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             memset(req, 0, olen);
             octans_dec_bytes(req + off, enc_ag, sizeof(enc_ag), 110u);
             ok = hid_query_out_ctx(&dev, req, olen, 3, 180u, 5, wrap_parse_family, (void *)e, out);
+        } else if (e->variant == VAR_INDEP_AULA_KBD_AA && info->vid == 0x0C45u && info->pid == 0xFEFEu &&
+                   !info->is_bluetooth && !info->is_system_exclusive && info->interface_num == 3 &&
+                   info->usage_page == 0xFF60u && info->usage == 0x0061u &&
+                   dev.input_len == 33u && dev.output_len == 33u && dev.can_read &&
+                   wstr_contains_ascii_nocase(info->product, "AULA F87ProV2D")) {
+            ok = query_aula_f87v2d_info(&dev, out);
         } else if (e->variant == VAR_INDEP_AULA_KBD_AA && dev.output_len >= 32u && dev.can_read) {
             static const uint8_t enc_aa[2] = { OCTANS_ENC8(0xAA, 114), OCTANS_ENC8(0x10, 115) };
             size_t olen = (dev.output_len >= 65u) ? 65u : (dev.output_len == 64u ? 64u : (dev.output_len >= 33u ? 33u : 32u));
@@ -6610,21 +6694,29 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             }
         } else if ((e->variant == VAR_INDEP_HECATE_HEADSET || e->variant == VAR_INDEP_HECATE_TWS) &&
                    dev.output_len >= 64u && dev.input_len >= 64u && dev.can_read) {
+            const int g5_max_receiver = info->vid == 0x35BBu && info->pid == 0xA00Bu;
             uint8_t pref_rid = octans_dec8(e->report_id, 5u);
             uint8_t rid = hecate_select_device_rid(info, &dev, pref_rid);
             if (rid != 0u) {
                 size_t olen = (dev.output_len <= sizeof(req)) ? dev.output_len : 64u;
                 static const uint8_t cmds[2] = { 0x00u, 0x01u };
-                for (int ci = 0; ci < 2 && !ok; ++ci) {
+                for (int ci = 0; ci < (g5_max_receiver ? 1 : 2) && !ok; ++ci) {
                     memset(req, 0, olen);
                     octans_proto_build_hecate_headset(rid, cmds[ci], req);
-                    if (hid_write_intr_or_out(&dev, req, olen) == 0) {
+                    int sent = g5_max_receiver ? octans_hid_write_output_intr_only(&dev, req, olen)
+                                              : hid_write_intr_or_out(&dev, req, olen);
+                    if (sent == 0) {
                         for (int a = 0; a < 6; ++a) {
                             int n = octans_hid_read_input(&dev, resp, sizeof(resp), 220u);
                             if (n < 7) continue;
-                            int parsed = (e->variant == VAR_INDEP_HECATE_TWS)
-                                       ? octans_proto_parse_hecate_tws(resp, (size_t)n, out)
-                                       : octans_proto_parse_hecate_headset(resp, (size_t)n, rid, out);
+                            int parsed;
+                            if (g5_max_receiver) {
+                                parsed = octans_proto_parse_hecate_g5_max(resp, (size_t)n, out);
+                            } else if (e->variant == VAR_INDEP_HECATE_TWS) {
+                                parsed = octans_proto_parse_hecate_tws(resp, (size_t)n, out);
+                            } else {
+                                parsed = octans_proto_parse_hecate_headset(resp, (size_t)n, rid, out);
+                            }
                             if (parsed) {
                                 ok = 1;
                                 break;
@@ -7014,6 +7106,12 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                 int n = octans_hid_get_feature(&dev, 0x05u, xm, flen);
                 if (n >= 6 && octans_proto_parse_xiaomi(xm, (size_t)n, out)) ok = 1;
             }
+        } else if (e->variant == VAR_INDEP_XIBERIA_K03S && dev.output_len == 64u &&
+                   dev.input_len == 64u && dev.can_read) {
+            req[0] = 0x55u;
+            req[1] = 0x10u;
+            req[2] = 0x01u;
+            ok = hid_query_tx_ctx(&dev, 3, req, 64u, 3, 80u, -15, wrap_parse_family, (void *)e, out);
         } else if (e->variant == VAR_INDEP_CROCIRIS_X7 && dev.output_len >= 64u && dev.can_read) {
             size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 65u;
             size_t off = (olen >= 65u) ? 1u : 0u;
