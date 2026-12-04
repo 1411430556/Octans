@@ -2104,6 +2104,34 @@ int octans_proto_parse_darmoshark_telink(const uint8_t *buf, size_t len, octans_
     return 1;
 }
 
+/* ── Darmoshark M3 V2 8K dongle (0BDA:FFE0 MI=4 UP=FFC1) ─────────────────────
+ * Evidence: darmoshark.cc WebHID main.js (2026-12 build) + live M3V2 hardware.
+ * Frames: Win32 [0xB5, op, ...] on a 64-byte output report; replies start with
+ * [0xB6, op] (strict echo). JS payload index x[i] maps to Win32 buffer i+1.
+ * op=5 (CMD_BASE_GET_MOUSE_INFO) reply carries power at x[19] (Win32 idx 20):
+ * bit7 = charging, bits6:0 = percent (0..100). op=2/3 are pure queries too. */
+
+void octans_proto_build_darmoshark_v2(uint8_t opcode, uint8_t out64[64]) {
+    if (!out64) return;
+    memset(out64, 0, 64u);
+    out64[0] = 0xB5u;
+    out64[1] = opcode;
+}
+
+int octans_proto_parse_darmoshark_v2(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    if (!buf || !out || len < 22u) return 0;
+    if (buf[0] != 0xB6u || buf[1] != 0x05u) return 0;
+    /* JS payload x = buf+1; x[19] = buf[20] */
+    uint8_t p = buf[20u];
+    uint8_t st = (uint8_t)((p >> 7) & 1u);
+    uint8_t pct = (uint8_t)(p & 0x7Fu);
+    if (pct > 100u) return 0;
+    out->battery_percent = (int8_t)pct;
+    out->power_state = st ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
+    out->valid = 1;
+    return 1;
+}
+
 int octans_proto_parse_mchose_audio_mc(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
     if (!buf || len < 9u || !out) return 0;
     size_t base = 0;
@@ -4408,6 +4436,9 @@ int octans_proto_parse_indep(const uint8_t *buf,
     case VAR_INDEP_DARMOSHARK_TELINK:
         return octans_proto_parse_darmoshark_telink(buf, len, out);
 
+    case VAR_INDEP_DARMOSHARK_V2:
+        return octans_proto_parse_darmoshark_v2(buf, len, out);
+
     case VAR_INDEP_HECATE_HEADSET:
         return octans_proto_parse_hecate_headset(buf, len, 0u, out);
 
@@ -4559,6 +4590,8 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     if (e->variant == VAR_INDEP_LENOVO_M6X_PRO &&
         (info->is_bluetooth || info->is_system_exclusive || info->feature_len != 33u)) return 0;
     if (e->variant == VAR_INDEP_LENOVO_M6X_PRO_8K &&
+        (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u || info->output_len != 64u)) return 0;
+    if (e->variant == VAR_INDEP_DARMOSHARK_V2 &&
         (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u || info->output_len != 64u)) return 0;
     if (e->variant == VAR_INDEP_IKF_V11_PRO_2 &&
         (info->is_bluetooth || info->is_system_exclusive ||
@@ -6522,6 +6555,13 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                 memset(req, 0, flen);
                 octans_proto_build_darmoshark_telink(0x06u, req);
                 ok = hid_query_feat_parse(&dev, req, flen, 0x51u, 5, 20u, 12, octans_proto_parse_darmoshark_telink, out);
+            }
+        } else if (e->variant == VAR_INDEP_DARMOSHARK_V2 && dev.can_read &&
+                   dev.input_len == 64u && dev.output_len == 64u) {
+            octans_proto_build_darmoshark_v2(0x05u, req);
+            for (int attempt = 0; attempt < 2 && !ok; ++attempt) {
+                ok = hid_query_out_parse(&dev, req, 64u, 2, 150u, 22,
+                                         octans_proto_parse_darmoshark_v2, out);
             }
         } else if ((e->variant == VAR_INDEP_HECATE_HEADSET || e->variant == VAR_INDEP_HECATE_TWS) &&
                    dev.output_len >= 64u && dev.input_len >= 64u && dev.can_read) {

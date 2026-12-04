@@ -163,6 +163,7 @@ typedef enum octans_proto_variant {
     VAR_INDEP_EPOS_H3PRO,
     VAR_INDEP_DARMOSHARK_NORDIC,
     VAR_INDEP_DARMOSHARK_TELINK,
+    VAR_INDEP_DARMOSHARK_V2,
     VAR_INDEP_HECATE_HEADSET,
     VAR_INDEP_HECATE_TWS,
     VAR_INDEP_HECATE_MOUSE_04,
@@ -1766,6 +1767,13 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("Darmoshark", "Darmoshark M3 / M3S / N3", 0x248A, 0xFFFF, 0x008C, 0x0001, -1,
      OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_DARMOSHARK_TELINK,
      TX_FEATURE, 0x51, 21, 0x51, CURVE_NONE, PROTO_F_RETRY2),
+    /* Darmoshark M3 V2 8K dongle (darmoshark.cc WebHID main.js: usagePage 65473=0xFFC1,
+     * usage 1, sendReport(181,...)=0xB5 rid; 64B frames; battery via CMD_BASE_GET_MOUSE_INFO=5:
+     * reply x[19] bit7=charging, bits6:0=percent; bond via op=3; protocol via op=2).
+     * Exact PID 0xFFE0 BEFORE the 0x248A/0x372E wildcards elsewhere in this table. */
+    OCTANS_PROTO("Darmoshark", "Darmoshark M3 V2 (8K Dongle)", 0x0BDA, 0xFFE0, 0xFFC1, 0x0001, 4,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_DARMOSHARK_V2,
+     TX_OUTPUT_INTR, 0xB5, 64, 0xB6, CURVE_NONE, PROTO_F_DRAIN_FIRST),
     /* DAREU TG/HS Feature Report Protocol (DeviceBase.dll TG_Device_Scan: UP=0x000C:0x0001 FEAT=65 + legacy 0xFF00) */
     OCTANS_PROTO("Dareu", "Dareu A98", 0x260D, 0x0037, 0x000C, 0x0001, -1,
      OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_DAREU_TG,

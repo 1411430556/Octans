@@ -1441,6 +1441,8 @@ static void test_new_vendor_protocols(void) {
     ASSERT_EQ_INT(60, r.battery_percent);
 }
 
+static int first_matching_variant_info(const octans_hid_info_t *info);
+
 static int first_matching_variant(uint16_t vid, uint16_t pid, uint16_t up, uint16_t u, int16_t mi) {
     octans_hid_info_t info;
     memset(&info, 0, sizeof(info));
@@ -1574,6 +1576,75 @@ static void test_v110_leobog_darmoshark_and_audit(void) {
     ASSERT_EQ_INT(1, octans_proto_parse_darmoshark_telink(dst_rep, sizeof(dst_rep), &r));
     ASSERT_EQ_INT(84, r.battery_percent);
     ASSERT_EQ_INT((int)VAR_INDEP_DARMOSHARK_TELINK, first_matching_variant(0x248Au, 0xFF30u, 0x008Cu, 0x0001u, 2));
+
+    /* 5b. Darmoshark M3 V2 8K dongle (0BDA:FFE0, MI=4 UP=FFC1, rid 0xB5 -> 0xB6).
+     * Live-verified frames: op=5 reply has battery at byte 20, bit7=charging.
+     * Real frame captured 2026-12-04: 97% discharging. */
+    uint8_t v2_req[64];
+    octans_proto_build_darmoshark_v2(0x05u, v2_req);
+    ASSERT_EQ_INT(0xB5, v2_req[0]);
+    ASSERT_EQ_INT(0x05, v2_req[1]);
+    ASSERT_EQ_INT(0, v2_req[2]);
+
+    /* Real reply frame from hardware (Win32 64B buffer): 97% discharging */
+    const uint8_t v2_rep[64] = {
+        0xB6, 0x05, 0x00, 0x43, 0x43, 0x03, 0x90, 0x01, 0x20, 0x03, 0x40, 0x06,
+        0x80, 0x0C, 0xC0, 0x12, 0x95, 0x05, 0x04, 0x0A, 0x61, 0, 0, 0
+    };
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_darmoshark_v2(v2_rep, sizeof(v2_rep), &r));
+    ASSERT_EQ_INT(97, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(1, r.valid);
+
+    /* Charging variant: byte20 bit7 set (e.g. 0x80|75 = charging at 75%) */
+    uint8_t v2_chg[64];
+    memcpy(v2_chg, v2_rep, sizeof(v2_chg));
+    v2_chg[20] = 0x80u | 75u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_darmoshark_v2(v2_chg, sizeof(v2_chg), &r));
+    ASSERT_EQ_INT(75, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    /* 100% charging still valid */
+    v2_chg[20] = 0x80u | 100u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_darmoshark_v2(v2_chg, sizeof(v2_chg), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    /* Reject: wrong reply rid (0xB5 echo request, not a reply) */
+    uint8_t v2_bad[64];
+    memcpy(v2_bad, v2_rep, sizeof(v2_bad));
+    v2_bad[0] = 0xB5;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_darmoshark_v2(v2_bad, sizeof(v2_bad), &r));
+    ASSERT_EQ_INT(0, r.valid);
+
+    /* Reject: wrong opcode echo (op=2 protocol reply is not mouse_info) */
+    memcpy(v2_bad, v2_rep, sizeof(v2_bad));
+    v2_bad[1] = 0x02;
+    ASSERT_EQ_INT(0, octans_proto_parse_darmoshark_v2(v2_bad, sizeof(v2_bad), &r));
+
+    /* Reject: percent > 100 */
+    memcpy(v2_bad, v2_rep, sizeof(v2_bad));
+    v2_bad[20] = 101;
+    ASSERT_EQ_INT(0, octans_proto_parse_darmoshark_v2(v2_bad, sizeof(v2_bad), &r));
+
+    /* Reject: too short (need at least 22 bytes) */
+    ASSERT_EQ_INT(0, octans_proto_parse_darmoshark_v2(v2_rep, 21, &r));
+
+    /* Variant routing: exact receiver collection and report lengths. */
+    octans_hid_info_t v2_info = {0};
+    v2_info.vid = 0x0BDAu; v2_info.pid = 0xFFE0u;
+    v2_info.usage_page = 0xFFC1u; v2_info.usage = 0x0001u;
+    v2_info.interface_num = 4;
+    v2_info.input_len = v2_info.output_len = 64u;
+    ASSERT_EQ_INT(VAR_INDEP_DARMOSHARK_V2, first_matching_variant_info(&v2_info));
+    v2_info.interface_num = 3;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&v2_info));
+    v2_info.interface_num = 4; v2_info.output_len = 33u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&v2_info));
 
     /* 6. Full-vendor audit regressions: leading 0x00 RID stripping + new UsagePage table routes */
     const uint8_t bragi_win[8] = {0x00, 0x01, 0x09, 0x02, 0x00, 0x52, 0x03, 0x00}; /* 850 -> 85% */
