@@ -122,6 +122,7 @@ typedef enum octans_proto_variant {
     VAR_KB_WOB_RAINY75V2,
     VAR_KB_WOB_ZEN65,
     VAR_KB_RONGYUAN_F7,
+    VAR_KB_RONGYUAN_FB,
     VAR_KB_LEOBOG_20B,
     VAR_KB_LEOBOG_BYTECH,
     VAR_KB_BYTECH_W8K,
@@ -1121,11 +1122,11 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("Akko/MonsGeek", "Akko/MonsGeek Wireless", 0x38EE, 0xFFFF, 0xFFFF, 0x0002, 2,
      OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_RONGYUAN_F7,
      TX_FEATURE, 0x00, 65, 0x01, CURVE_NONE, PROTO_F_NONE),
-    /* FL-ESPORTS FL980 V2 Pro / FL980 V2 / CMK98 / FL750 (F.L_setup_2.1.101 RongYuan danglecommondev):
-     * 05AC:024F UP=0x0001:0x0006 MI=00 with 65-byte Feature Report (0xF7 .. CRC=0x08). */
+    /* FL-ESPORTS FL980 V2 Pro / FL980 V2 / CMK98 / FL750: F. L Driver 2.1.101
+     * iot_driver.exe uses the legacy receiver check 0xFD and status query 0xFB. */
     OCTANS_PROTO("FL-ESPORTS", "FL-ESPORTS Wireless Keyboard", 0x05AC, 0x024F, 0x0001, 0x0006, 0,
-     OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_RONGYUAN_F7,
-     TX_FEATURE, 0x00, 65, 0x01, CURVE_NONE, PROTO_F_NONE),
+     OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_RONGYUAN_FB,
+     TX_FEATURE, 0x00, 65, 0x00, CURVE_NONE, PROTO_F_NONE),
     /* LEOBOG Bytech Wireless Keyboards (Hi87 Pro etc., hia.leobog.com — before generic VIA) */
     OCTANS_PROTO("LEOBOG", "LEOBOG Hi87 Pro", 0x258A, 0x02D7, 0xFF60, 0x0061, -1,
      OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_LEOBOG_BYTECH,

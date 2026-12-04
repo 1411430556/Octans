@@ -5100,7 +5100,6 @@ static void test_v1230_xiaomi_m002(void) {
 }
 
 static void test_v1232_fixes_and_adaptations(void) {
-    octans_hid_info_t info;
     octans_proto_reading_t r;
 
     /* 1. Other VGN Dragonfly F1 V2 family pairs. */
@@ -5155,27 +5154,53 @@ static void test_v1232_fixes_and_adaptations(void) {
     ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
     /* Wired-only RK R98 Single Color (258A:015D, no battery) must not match VAR_KB_MCHOSE_BY */
     ASSERT_EQ_INT(-1, first_matching_variant(0x258Au, 0x015Du, 0xFF00u, 0x0001u, 1));
+}
 
-    /* 3. FL-ESPORTS FL980 V2 Pro / FL980 V2 / CMK98 / FL750 (05AC:024F 0001:0006 MI=0 FEAT=65) */
-    memset(&info, 0, sizeof(info));
+static void test_rongyuan_legacy_receiver(void) {
+    /* F. L Driver 2.1.101: FL980 V2 Pro uses the 65-byte Feature on the keyboard collection. */
+    octans_hid_info_t info = {0};
     info.vid = 0x05ACu; info.pid = 0x024Fu;
     info.usage_page = 0x0001u; info.usage = 0x0006u;
-    info.interface_num = 0; info.feature_len = 65u; info.is_system_exclusive = 1;
-    ASSERT_EQ_INT((int)VAR_KB_RONGYUAN_F7, first_matching_variant_info(&info));
-    /* Standard 05AC:024F boot keyboard with FEAT=0 (e.g. JZ750 / A3R-U) must NOT match */
+    info.interface_num = 0; info.feature_len = 65u;
+    info.is_system_exclusive = octans_hid_is_exclusive_usage(info.usage_page, info.usage);
+    ASSERT_EQ_INT(1, info.is_system_exclusive);
+    ASSERT_EQ_INT(VAR_KB_RONGYUAN_FB, first_matching_variant_info(&info));
     info.feature_len = 0u;
     ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
-    /* Bluetooth 05AC:024F must NOT match */
-    info.feature_len = 65u; info.is_bluetooth = 1;
+    info.feature_len = 64u;
     ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
-    /* RongYuan F7 legacy & modern response frames */
-    uint8_t fl_leg[65];
-    memset(fl_leg, 0, sizeof(fl_leg));
-    fl_leg[0] = 0x00u; fl_leg[2] = 88u; fl_leg[4] = 1u; fl_leg[5] = 1u; fl_leg[7] = 1u;
+    info.feature_len = 65u; info.interface_num = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.interface_num = 0; info.is_bluetooth = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+
+    octans_proto_reading_t r;
+    uint8_t status[65] = {0u, 0u, 73u, 0u, 1u};
     octans_reading_init(&r);
-    ASSERT_EQ_INT(1, octans_proto_parse_rongyuan_f7(fl_leg, sizeof(fl_leg), &r));
-    ASSERT_EQ_INT(88, r.battery_percent);
-    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    ASSERT_EQ_INT(1, octans_proto_parse_keyboard(status, sizeof(status), VAR_KB_RONGYUAN_FB, 0u, &r));
+    ASSERT_EQ_INT(1, r.valid);
+    ASSERT_EQ_INT(73, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_UNKNOWN, r.power_state);
+
+    status[3] = 1u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_rongyuan_fb(status, sizeof(status), &r));
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
+    ASSERT_EQ_INT(0, r.valid);
+    ASSERT_EQ_INT(-1, r.battery_percent);
+
+    status[2] = 101u; status[3] = 0u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_rongyuan_fb(status, sizeof(status), &r));
+    status[2] = 0u;
+    ASSERT_EQ_INT(0, octans_proto_parse_rongyuan_fb(status, 4u, &r));
+    ASSERT_EQ_INT(1, octans_proto_parse_rongyuan_fb(status, sizeof(status), &r));
+    ASSERT_EQ_INT(0, r.battery_percent);
+    status[4] = 0u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_rongyuan_fb(status, sizeof(status), &r));
+    status[1] = 0xAAu; status[2] = 0x55u;
+    ASSERT_EQ_INT(0, octans_proto_parse_rongyuan_fb(status, sizeof(status), &r));
 }
 
 static void test_vgn_f1_v2_se_poll_and_merge(void) {
@@ -5542,6 +5567,7 @@ int main(void) {
     test_v1230_no_channel_and_leobog_live();
     test_v1230_xiaomi_m002();
     test_v1232_fixes_and_adaptations();
+    test_rongyuan_legacy_receiver();
     test_vgn_f1_v2_se_poll_and_merge();
     test_vgn_f1_v2_se_duplicate_display_labels();
     test_r98_generic_protocol_exclusion();

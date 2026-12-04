@@ -1426,6 +1426,9 @@ int octans_proto_parse_keyboard(const uint8_t *buf,
     if (var == VAR_KB_RONGYUAN_F7) {
         return octans_proto_parse_rongyuan_f7(buf, len, out);
     }
+    if (var == VAR_KB_RONGYUAN_FB) {
+        return octans_proto_parse_rongyuan_fb(buf, len, out);
+    }
 
     return 0;
 }
@@ -2333,6 +2336,22 @@ int octans_proto_parse_rongyuan_f7(const uint8_t *buf, size_t len, octans_proto_
         }
     }
     return 0;
+}
+
+int octans_proto_parse_rongyuan_fb(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    /* Report 0: read-ready, battery percent, link inactive, write-finished. */
+    if (!buf || !out || len < 5u || buf[0] != 0u || buf[1] > 1u ||
+        buf[3] > 1u || buf[4] > 1u) return 0;
+    if (buf[3] != 0u) {
+        out->asleep = 1;
+        out->power_state = OCTANS_PWR_SLEEPING;
+        return 1;
+    }
+    if (buf[2] > 100u || (buf[1] == 0u && buf[2] == 0u && buf[4] == 0u)) return 0;
+    out->battery_percent = (int8_t)buf[2];
+    out->power_state = OCTANS_PWR_UNKNOWN;
+    out->valid = 1;
+    return 1;
 }
 
 int octans_proto_parse_machenike_iton(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
@@ -4660,10 +4679,8 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
         return 0;
     }
     if (e->variant == VAR_KB_MCHOSE_BY && info->is_bluetooth) return 0;
-    /* FL-ESPORTS RongYuan keyboards (FL980 V2 Pro / FL980 V2 / CMK98 / FL750) share 05AC:024F
-     * UP=0001:0006 MI=00 with standard boot keyboards, but uniquely expose a 65B Feature report. */
-    if (e->variant == VAR_KB_RONGYUAN_F7 && info->vid == 0x05ACu && info->pid == 0x024Fu &&
-        (info->is_bluetooth || info->feature_len < 64u)) {
+    /* 05AC:024F is shared with standard boot keyboards. Require the driver's exact Feature size. */
+    if (e->variant == VAR_KB_RONGYUAN_FB && (info->is_bluetooth || info->feature_len != 65u)) {
         return 0;
     }
     if (e->variant == VAR_COMPX_A_OUTPUT) {
@@ -5291,6 +5308,34 @@ static int tb_poll_stream(octans_hid_dev_t *dev,
         }
     }
     return 0;
+}
+
+static int parse_rongyuan_legacy_receiver(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    (void)out;
+    return len >= 3u && buf[0] == 0u && buf[1] == 0xAAu && buf[2] == 0x55u;
+}
+
+static int run_rongyuan_fb_live(const proto_entry_t *e, const octans_hid_info_t *info,
+                                octans_proto_reading_t *out) {
+    if (!octans_proto_matches_iface(e, info)) return 0;
+
+    /* Windows owns this keyboard collection. Only Feature reports use this handle. */
+    octans_hid_dev_t dev;
+    if (octans_hid_open(info->path, 0, 0, &dev) < 0) return 0;
+
+    int ok = 0;
+    if (dev.feature_len == 65u) {
+        uint8_t req[65] = {0};
+        req[1] = octans_dec8(OCTANS_ENC8(0xFDu, 153), 153u);
+        if (hid_query_feat_parse(&dev, req, sizeof(req), 0u, 3, 25u, 3,
+                                 parse_rongyuan_legacy_receiver, out)) {
+            req[1] = octans_dec8(OCTANS_ENC8(0xFBu, 154), 154u);
+            ok = hid_query_feat_parse(&dev, req, sizeof(req), 0u, 3, 25u, 5,
+                                      octans_proto_parse_rongyuan_fb, out);
+        }
+    }
+    octans_hid_close(&dev);
+    return ok;
 }
 
 static int run_feature_or_output_live(const proto_entry_t *e,
@@ -7451,6 +7496,9 @@ int octans_proto_query_iface_ex(const proto_entry_t *e,
     }
     if (e->variant == VAR_INDEP_EWEADN_YDX) {
         return run_eweadn_ydx_live(e, info, ifaces, iface_count, debug_log, out);
+    }
+    if (e->variant == VAR_KB_RONGYUAN_FB) {
+        return run_rongyuan_fb_live(e, info, out);
     }
     if (e->tx == TX_LISTEN || (e->flags & PROTO_F_PASSIVE_ONLY)) {
         return run_passive_listen_live(e, info, listen_ms, out);
