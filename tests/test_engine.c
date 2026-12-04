@@ -9,6 +9,7 @@
 #include "../core/xinput.h"
 #include "../engine/family_request.h"
 #include "../engine/frame.h"
+#include "../engine/sony_h9.h"
 #include "../engine/hidpp.h"
 #include "../engine/merge.h"
 #include "../engine/user_rules.h"
@@ -5436,7 +5437,62 @@ static void test_ikf_v11_pro_2_feature_battery(void) {
     ASSERT_EQ_INT(0, octans_proto_parse_indep(short_reply, sizeof(short_reply), VAR_INDEP_IKF_V11_PRO_2, &r));
 }
 
+static void test_sony_h9(void) {
+    ASSERT_EQ_INT(1, octans_h9_matches_port(L"usb\\vid_054c&pid_0e53&mi_06\\sample"));
+    ASSERT_EQ_INT(0, octans_h9_matches_port(L"USB\\VID_054C&PID_0E53&MI_03\\sample"));
+    ASSERT_EQ_INT(0, octans_h9_matches_port(L"USB\\VID_054C&PID_FFFF&MI_06\\sample"));
+    ASSERT_EQ_INT(0, octans_h9_matches_port(L"USB\\VID_054C&PID_0E53&MI_060\\sample"));
+
+    uint8_t link[] = {4, 255, 10, 0, 0x96, 0xc3, 0x12, 1, 0x10, 1, 0, 0, 0x7d};
+    ASSERT_EQ_INT(0, octans_h9_connected(link, sizeof(link)));
+    link[11] = 1;
+    ASSERT_EQ_INT(-1, octans_h9_connected(link, sizeof(link)));
+    link[12] = 0x7e;
+    ASSERT_EQ_INT(1, octans_h9_connected(link, sizeof(link)));
+    ASSERT_EQ_INT(-1, octans_h9_connected(link, sizeof(link) - 1));
+    /* Captured on the 054C:0E53 receiver, with two unrelated leading bytes. */
+    uint8_t b[] = {9, 8, 4, 255, 11, 0, 0x96, 0xc3, 0x14, 4, 0x10, 1, 0, 0, 0x32, 0xb4};
+    octans_proto_reading_t r;
+    ASSERT_EQ_INT(1, octans_h9_parse(b, sizeof(b), &r));
+    ASSERT_EQ_INT(50, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(OCTANS_DEV_HEADSET, r.kind);
+    ASSERT_EQ_INT(1, r.is_estimated);
+    for (size_t n = 0; n < sizeof(b); ++n) ASSERT_EQ_INT(0, octans_h9_parse(b, n, &r));
+    b[13] = 1;
+    ASSERT_EQ_INT(0, octans_h9_parse(b, sizeof(b), &r));
+    b[15]++;
+    ASSERT_EQ_INT(1, octans_h9_parse(b, sizeof(b), &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    octans_merge_state_t m;
+    octans_device_view_t view;
+    octans_merge_init(&m);
+    octans_merge_apply(&m, &r, 1, 1000);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, &view, 1));
+    octans_merge_apply(&m, NULL, 0, 16000);
+    ASSERT_EQ_INT(0, octans_merge_export(&m, &view, 1));
+    octans_merge_apply(&m, &r, 1, 31000);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, &view, 1));
+    b[14] = 255;
+    b[15] = octans_crc_sum_range(b, 6, 14);
+    ASSERT_EQ_INT(0, octans_h9_parse(b, sizeof(b), &r));
+    /* A malformed event must not hide the next complete reply. */
+    uint8_t stream[32];
+    memcpy(stream, b, sizeof(b));
+    b[13] = 0;
+    b[14] = 100;
+    b[15] = octans_crc_sum_range(b, 6, 14);
+    memcpy(stream + sizeof(b), b, sizeof(b));
+    ASSERT_EQ_INT(1, octans_h9_parse(stream, sizeof(stream), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    b[13] = 2;
+    b[15] = octans_crc_sum_range(b, 6, 14);
+    ASSERT_EQ_INT(0, octans_h9_parse(b, sizeof(b), &r));
+}
+
 int main(void) {
+    test_sony_h9();
     test_checksums_and_curves();
     test_hidpp();
     test_razer_and_sinowealth();

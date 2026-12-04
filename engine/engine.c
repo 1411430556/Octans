@@ -12,6 +12,7 @@
 #include "../core/xinput.h"
 #include "family_request.h"
 #include "hidpp.h"
+#include "sony_h9.h"
 #include "merge.h"
 #include "prototable.h"
 #include "user_rules.h"
@@ -271,6 +272,19 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
             }
         }
     }
+
+    /* First-generation INZONE receivers expose multiple HID collections and
+       one serial battery interface. Query once, unless a user rule matched. */
+    int h9_present = 0, h9_claimed = 0;
+    for (size_t i = 0; i < eng->iface_count; ++i) {
+        const octans_hid_info_t *info = &eng->ifaces[i];
+        if (info->is_bluetooth || info->vid != 0x054cu || info->pid != 0x0e53u) continue;
+        h9_present = 1;
+        h9_claimed |= group_hit[i];
+        group_hit[i] = 1;
+    }
+    if (h9_present && !h9_claimed && rcount < 64 && octans_h9_poll(&readings[rcount]))
+        ++rcount;
 
     /* Family 2: Logitech HID++ */
     rcount += octans_hidpp_poll_all(eng->ifaces, eng->iface_count, readings + rcount, 64u - rcount);

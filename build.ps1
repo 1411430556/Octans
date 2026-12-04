@@ -44,6 +44,7 @@ $coreSources = @(
 )
 $engineSources = @(
     "engine\frame.c",
+    "engine\sony_h9.c",
     "engine\hidpp.c",
     "engine\family_request.c",
     "engine\user_rules.c",
