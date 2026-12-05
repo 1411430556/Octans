@@ -5491,8 +5491,68 @@ static void test_sony_h9(void) {
     ASSERT_EQ_INT(0, octans_h9_parse(b, sizeof(b), &r));
 }
 
+static void test_atk_phantom_8k(void) {
+    octans_hid_info_t info = {0};
+    info.vid = 0x373Bu;
+    info.pid = 0x12F5u;
+    info.usage_page = 0xFF05u;
+    info.usage = 0x0001u;
+    info.interface_num = 3;
+    info.input_len = 64u;
+    info.output_len = 64u;
+    ASSERT_EQ_INT(VAR_ATK_PHANTOM_8K, first_matching_variant_info(&info));
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (g_protocols[i].variant == VAR_ATK_54L15_64B) {
+            ASSERT_EQ_INT(0, octans_proto_matches_iface(&g_protocols[i], &info));
+        }
+    }
+    info.interface_num = 2;
+    ASSERT_EQ_INT(VAR_ATK_54L15_64B, first_matching_variant_info(&info));
+    info.interface_num = 3;
+    info.input_len = 20u;
+    ASSERT_EQ_INT(VAR_ATK_54L15_64B, first_matching_variant_info(&info));
+    info.input_len = 64u;
+    info.pid = 0x1299u;
+    ASSERT_EQ_INT(VAR_ATK_54L15_64B, first_matching_variant_info(&info));
+
+    const uint8_t battery_request[64] = {0x08, 0x7D, 0x72, 0x02, 0, 1, 0x07, 1};
+    const uint8_t charging_request[64] = {0x08, 0x85, 0x72, 0x02, 0, 1, 0x0F, 1};
+    uint8_t req[64];
+    octans_proto_build_atk_phantom(0x07u, req);
+    ASSERT_TRUE(memcmp(req, battery_request, sizeof(req)) == 0);
+    octans_proto_build_atk_phantom(0x0Fu, req);
+    ASSERT_TRUE(memcmp(req, charging_request, sizeof(req)) == 0);
+
+    octans_proto_reading_t r;
+    octans_reading_init(&r);
+    uint8_t battery[] = {0x08, 0x72, 0, 0x3A, 0, 0x07, 1, 99};
+    const uint8_t ack[] = {0x08, 0x72, 2, 0, 1, 0x07, 1, 0};
+    ASSERT_EQ_INT(0, octans_proto_parse_atk_phantom_battery(ack, sizeof(ack), &r));
+    ASSERT_EQ_INT(1, octans_proto_parse_atk_54l15(ack, sizeof(ack), &r));
+    ASSERT_EQ_INT(1, octans_proto_parse_atk_phantom_battery(battery, sizeof(battery), &r));
+    ASSERT_EQ_INT(99, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    battery[7] = 101;
+    ASSERT_EQ_INT(0, octans_proto_parse_atk_phantom_battery(battery, sizeof(battery), &r));
+    battery[7] = 56;
+    battery[6] = 2;
+    ASSERT_EQ_INT(0, octans_proto_parse_atk_phantom_battery(battery, sizeof(battery), &r));
+    battery[6] = 0;
+    ASSERT_EQ_INT(0, octans_proto_parse_atk_phantom_battery(battery, sizeof(battery), &r));
+
+    uint8_t charging[] = {0x00, 0x08, 0x72, 0, 0x3A, 0, 0x0F, 1, 1};
+    ASSERT_EQ_INT(0, octans_proto_parse_atk_phantom_charging(ack, sizeof(ack), &r));
+    ASSERT_EQ_INT(1, octans_proto_parse_atk_phantom_charging(charging, sizeof(charging), &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    ASSERT_EQ_INT(99, r.battery_percent);
+    charging[8] = 0;
+    ASSERT_EQ_INT(1, octans_proto_parse_atk_phantom_charging(charging, sizeof(charging), &r));
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+}
+
 int main(void) {
     test_sony_h9();
+    test_atk_phantom_8k();
     test_checksums_and_curves();
     test_hidpp();
     test_razer_and_sinowealth();

@@ -34,6 +34,9 @@ int octans_proto_parse_compx_link(const uint8_t *buf, size_t len, int *out_onlin
 
 void octans_proto_build_atk_54l15(uint8_t out64[64]);
 int octans_proto_parse_atk_54l15(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_atk_phantom(uint8_t cmd, uint8_t out64[64]);
+int octans_proto_parse_atk_phantom_battery(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_atk_phantom_charging(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_atk_52840(uint8_t out17[17]);
 int octans_proto_parse_atk_52840(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_atk_mouseinfo(const uint8_t *buf, size_t len, octans_proto_reading_t *out);

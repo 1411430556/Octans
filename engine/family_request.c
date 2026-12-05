@@ -200,6 +200,41 @@ int octans_proto_parse_atk_54l15(const uint8_t *buf, size_t len, octans_proto_re
     return 1;
 }
 
+void octans_proto_build_atk_phantom(uint8_t cmd, uint8_t out64[64]) {
+    octans_proto_build_atk_54l15(out64);
+    out64[6] = cmd;
+    out64[1] = octans_crc_sum_range(out64, 2u, 7u);
+}
+
+static int parse_atk_phantom_data(const uint8_t *buf, size_t len, uint8_t cmd, uint8_t *value) {
+    if (!buf || len < 8u) return 0;
+    if (buf[0] == 0x00u && len >= 9u) {
+        ++buf;
+        --len;
+    }
+    /* A 0x02 ACK precedes the actual reply. Only accept the matching data packet. */
+    if (len < 8u || buf[0] != 0x08u || buf[1] != 0x72u || buf[2] != 0x00u ||
+        buf[5] != cmd || buf[6] == 0u || buf[6] > len - 7u) return 0;
+    *value = buf[7];
+    return 1;
+}
+
+int octans_proto_parse_atk_phantom_battery(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    uint8_t percent;
+    if (!out || !parse_atk_phantom_data(buf, len, 0x07u, &percent) || percent > 100u) return 0;
+    out->battery_percent = (int8_t)percent;
+    out->power_state = OCTANS_PWR_DISCHARGING;
+    out->valid = 1;
+    return 1;
+}
+
+int octans_proto_parse_atk_phantom_charging(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    uint8_t charging;
+    if (!out || !parse_atk_phantom_data(buf, len, 0x0Fu, &charging)) return 0;
+    out->power_state = charging ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
+    return 1;
+}
+
 void octans_proto_build_atk_52840(uint8_t out17[17]) {
     memset(out17, 0, 17);
     out17[0] = 0x08u;
@@ -4572,6 +4607,13 @@ int octans_proto_skip_generic(uint16_t vid, uint16_t pid) {
     }
 }
 
+static int is_atk_phantom_8k_interface(const octans_hid_info_t *info) {
+    return info->vid == 0x373Bu && info->pid == 0x12F5u && info->interface_num == 3 &&
+           info->usage_page == 0xFF05u && info->usage == 0x0001u && !info->is_bluetooth &&
+           !info->is_system_exclusive && info->input_len == 64u && info->output_len == 64u &&
+           info->feature_len == 0u;
+}
+
 int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *info) {
     if (!e || !info) return 0;
     uint16_t vid = octans_dec16(e->vid, 1u);
@@ -4583,6 +4625,8 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     if (pid == 0xFFFFu && !info->is_bluetooth && octans_proto_skip_generic(info->vid, info->pid)) return 0;
     if (up != 0u && up != info->usage_page) return 0;
     if (u != 0u && u != info->usage) return 0;
+    if (e->variant == VAR_ATK_PHANTOM_8K) return is_atk_phantom_8k_interface(info);
+    if (e->variant == VAR_ATK_54L15_64B && is_atk_phantom_8k_interface(info)) return 0;
     if (e->variant == VAR_INDEP_LENOVO_M6X && info->usage != 0x0000u) return 0;
     if (e->variant == VAR_INDEP_VGN_YJX &&
         (info->is_bluetooth || info->is_system_exclusive ||
@@ -5373,7 +5417,15 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             ok = send_and_read_loop(&dev, 0, req, olen, 4, 120u, wrap_plain_parse, (void *)octans_proto_parse_compx, out);
         }
     } else if (e->family == FAM_ATK_NORDIC) {
-        if (e->variant == VAR_ATK_54L15_64B && dev.output_len >= 64) {
+        if (e->variant == VAR_ATK_PHANTOM_8K && dev.input_len == 64u && dev.output_len == 64u && dev.can_read) {
+            octans_proto_build_atk_phantom(0x07u, req);
+            ok = hid_query_out_parse(&dev, req, 64u, 6, 150u, 8, octans_proto_parse_atk_phantom_battery, out);
+            if (ok) {
+                octans_proto_build_atk_phantom(0x0Fu, req);
+                (void)hid_query_tx_ctx(&dev, 2, req, 64u, 6, 120u, -8, wrap_plain_parse,
+                                       (void *)octans_proto_parse_atk_phantom_charging, out);
+            }
+        } else if (e->variant == VAR_ATK_54L15_64B && dev.output_len >= 64) {
             size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 64u;
             octans_proto_build_atk_54l15(req);
             ok = send_and_read_loop(&dev, 0, req, olen, 4, 120u, wrap_plain_parse, (void *)octans_proto_parse_atk_54l15, out);
@@ -7441,6 +7493,9 @@ int octans_proto_query_iface_ex(const proto_entry_t *e,
                                 int debug_log,
                                 octans_proto_reading_t *out) {
     if (!e || !info || !out) return 0;
+    /* Auto-discovery can call the old template directly after the exact query
+     * times out. Do not report the PHANTOM's ACK as a battery reading. */
+    if (e->variant == VAR_ATK_54L15_64B && is_atk_phantom_8k_interface(info)) return 0;
     init_reading_from_entry(e, info, out);
 
     if (e->family == FAM_RAZER90 && e->variant != VAR_RAZER_BSV2_2020 && e->variant != VAR_RAZER_PA_HEADSET) {
