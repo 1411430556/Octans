@@ -216,7 +216,8 @@ typedef enum octans_proto_variant {
     VAR_INDEP_LENOVO_M6X_PRO_8K,
     VAR_INDEP_IKF_V11_PRO_2,
     VAR_INDEP_XIBERIA_K03S,
-    VAR_ATK_PHANTOM_8K
+    VAR_ATK_PHANTOM_8K,
+    VAR_INDEP_AULA_X5_ULTRA
 } octans_proto_variant_t;
 
 enum {
@@ -2226,6 +2227,10 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("Amazon", "Amazon Luna Controller", 0x0171, 0x0419, 0x0001, 0x0005, -1,
      OCTANS_DEV_GAMEPAD, OCTANS_CONN_BLUETOOTH, FAM_INDEP, VAR_INDEP_LUNA,
      TX_LISTEN, 0x04, 64, 0x04, CURVE_NONE, PROTO_F_PASSIVE_ONLY),
+    /* AULA HUB uses the FFA8:0002 control collection on this shared receiver. */
+    OCTANS_PROTO("AULA", "AULA Kunlun X5 Ultra", 0x38A6, 0x28F9, 0xFFA8, 0x0002, 2,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_AULA_X5_ULTRA,
+     TX_OUTPUT_INTR, 0x0B, 64, 0x0A, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),
     /* XIBERIA HUB 0.3.1.22 status query and #74 standard K03S receiver probe. */
     OCTANS_PROTO("XIBERIA", "XIBERIA K03S", 0x10D6, 0x4801, 0xFF90, 0x0001, 0,
      OCTANS_DEV_HEADSET, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_XIBERIA_K03S,

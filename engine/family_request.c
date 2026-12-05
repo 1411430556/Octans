@@ -2520,6 +2520,24 @@ int octans_proto_parse_incott(const uint8_t *buf, size_t len, octans_proto_readi
     return 1;
 }
 
+int octans_proto_parse_aula_x5_ultra(const uint8_t *buf, size_t len, uint8_t cmd,
+                                    octans_proto_reading_t *out) {
+    if (!buf || !out || len < 5u || buf[0] != 0x0Au || buf[1] != cmd || buf[3] != 0u) return 0;
+    const uint8_t *payload = buf + 4;
+    if (cmd == 0xD0u) return payload[0] == 1u;
+    if (cmd == 0xA0u) {
+        /* This receiver is shared with other AULA mice. Use the paired mouse's VID/PID. */
+        static const uint8_t x5_id[] = {0xA6u, 0x38u, 0x08u, 0x2Fu};
+        return len >= 4u + sizeof(x5_id) && memcmp(payload, x5_id, sizeof(x5_id)) == 0;
+    }
+    if (cmd != 0x81u || len < 20u || payload[14] > 100u) return 0;
+    out->battery_percent = (int8_t)payload[14];
+    out->power_state = payload[15] == 1u ? OCTANS_PWR_FULL :
+                       payload[13] == 1u ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
+    out->valid = 1;
+    return 1;
+}
+
 int octans_proto_parse_aula_sc900(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
     /* Vendor Input report 0x09 (33B): byte 1 = (charging<<7)|(pct&0x7F), byte 2 = (dpi<<4)|rate. */
     if (!buf || !out || len < 3u || buf[0] != 0x09u ||
@@ -4701,6 +4719,9 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     if (u != 0u && u != info->usage) return 0;
     if (e->variant == VAR_ATK_PHANTOM_8K) return is_atk_phantom_8k_interface(info);
     if (e->variant == VAR_ATK_54L15_64B && is_atk_phantom_8k_interface(info)) return 0;
+    if (e->variant == VAR_INDEP_AULA_X5_ULTRA &&
+        (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u ||
+         info->output_len != 64u || info->feature_len != 0u)) return 0;
     if (e->variant == VAR_INDEP_LENOVO_M6X && info->usage != 0x0000u) return 0;
     if (e->variant == VAR_INDEP_VGN_YJX &&
         (info->is_bluetooth || info->is_system_exclusive ||
@@ -5352,6 +5373,23 @@ static int wrap_plain_parse(const uint8_t *b, size_t l, void *c, octans_proto_re
     int (*fn)(const uint8_t *, size_t, octans_proto_reading_t *) =
         (int (*)(const uint8_t *, size_t, octans_proto_reading_t *))c;
     return fn(b, l, o);
+}
+
+static int parse_aula_x5_reply(const uint8_t *buf, size_t len, void *ctx, octans_proto_reading_t *out) {
+    return octans_proto_parse_aula_x5_ultra(buf, len, *(const uint8_t *)ctx, out);
+}
+
+static int query_aula_x5_ultra(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
+    /* Windows AULA HUB: IsConnectMouse, DevGetMouseConfigExt, then DevGetInfo.
+     * The desktop client uses interrupt OUT (ID 0x0B), with replies on ID 0x0A. */
+    const uint8_t commands[] = {0xD0u, 0xA0u, 0x81u};
+    uint8_t request[64] = {0x0Bu};
+    for (size_t i = 0; i < sizeof(commands); ++i) {
+        request[1] = commands[i];
+        if (!hid_query_tx_ctx(dev, 3, request, sizeof(request), 4, 120u, -5,
+                              parse_aula_x5_reply, &request[1], out)) return 0;
+    }
+    return 1;
 }
 
 #define send_and_read_loop(dev, feat, req, len, att, tms, fn, ctx, out) \
@@ -6670,6 +6708,9 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                 req[off + 2u] = 0x38u;
                 ok = hid_query_out_ctx(&dev, req, olen, 4, 180u, 27, wrap_parse_family, (void *)e, out);
             }
+        } else if (e->variant == VAR_INDEP_AULA_X5_ULTRA && dev.input_len == 64u &&
+                   dev.output_len == 64u && dev.can_read) {
+            ok = query_aula_x5_ultra(&dev, out);
         } else if (e->variant == VAR_INDEP_AULA_24G_RX && dev.output_len >= 3u && dev.can_read) {
             size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 64u;
             memset(req, 0, olen);

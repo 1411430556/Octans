@@ -5681,9 +5681,53 @@ static void test_atk_phantom_8k(void) {
     ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
 }
 
+static void test_aula_kunlun_x5_ultra(void) {
+    octans_hid_info_t info = {0};
+    info.vid = 0x38A6u; info.pid = 0x28F9u;
+    info.usage_page = 0xFFA8u; info.usage = 2u; info.interface_num = 2;
+    info.input_len = 64u; info.output_len = 64u;
+    wcscpy(info.product, L"AULA Receiver");
+    ASSERT_EQ_INT(VAR_INDEP_AULA_X5_ULTRA, first_matching_variant_info(&info));
+    info.usage_page = 0xFF80u; info.usage = 1u;
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_AULA_X5_ULTRA);
+    info.usage_page = 0xFF02u; info.feature_len = 64u;
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_AULA_X5_ULTRA);
+    info.usage_page = 0xFFA8u; info.usage = 2u; info.feature_len = 0u;
+    info.pid = 0x28FDu;
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_AULA_X5_ULTRA);
+
+    octans_proto_reading_t r;
+    octans_reading_init(&r);
+    uint8_t online[64] = {0x0A, 0xD0, 1, 0, 1};
+    ASSERT_TRUE(octans_proto_parse_aula_x5_ultra(online, sizeof(online), 0xD0u, &r));
+    online[4] = 0;
+    ASSERT_TRUE(!octans_proto_parse_aula_x5_ultra(online, sizeof(online), 0xD0u, &r));
+    uint8_t identity[64] = {0x0A, 0xA0, 18, 0, 0xA6, 0x38, 0x08, 0x2F};
+    ASSERT_TRUE(octans_proto_parse_aula_x5_ultra(identity, sizeof(identity), 0xA0u, &r));
+    identity[6] = 0xF7; identity[7] = 0x28; /* L9 on the same receiver. */
+    ASSERT_TRUE(!octans_proto_parse_aula_x5_ultra(identity, sizeof(identity), 0xA0u, &r));
+
+    uint8_t battery[64] = {0x0A, 0x81, 18, 0, [18] = 72};
+    ASSERT_TRUE(octans_proto_parse_aula_x5_ultra(battery, sizeof(battery), 0x81u, &r));
+    ASSERT_EQ_INT(72, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    battery[17] = 1;
+    ASSERT_TRUE(octans_proto_parse_aula_x5_ultra(battery, sizeof(battery), 0x81u, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    battery[18] = 100; battery[19] = 1;
+    ASSERT_TRUE(octans_proto_parse_aula_x5_ultra(battery, sizeof(battery), 0x81u, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    ASSERT_TRUE(!octans_proto_parse_aula_x5_ultra(battery, 19u, 0x81u, &r));
+    battery[18] = 101;
+    ASSERT_TRUE(!octans_proto_parse_aula_x5_ultra(battery, sizeof(battery), 0x81u, &r));
+    battery[18] = 72; battery[3] = 1;
+    ASSERT_TRUE(!octans_proto_parse_aula_x5_ultra(battery, sizeof(battery), 0x81u, &r));
+}
+
 int main(void) {
     test_sony_h9();
     test_atk_phantom_8k();
+    test_aula_kunlun_x5_ultra();
     test_checksums_and_curves();
     test_hidpp();
     test_razer_and_sinowealth();
