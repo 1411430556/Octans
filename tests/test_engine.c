@@ -5801,7 +5801,106 @@ static void test_hp_e1lv_24g(void) {
     ASSERT_EQ_INT(0, octans_proto_parse_hp_e1lv(power, sizeof(power), 0, &r));
 }
 
+static void test_delux_m900_and_cmk75(void) {
+    octans_hid_info_t info = {
+        .vid = 0x320Fu, .usage_page = 0xFF1Cu, .usage = 0x0092u,
+        .input_len = 64u, .output_len = 64u, .interface_num = 1
+    };
+    const uint16_t delux_pids[] = {0x2260u, 0x226Du, 0x225Bu, 0x225Au, 0x2271u, 0x2289u};
+    for (size_t i = 0; i < sizeof(delux_pids) / sizeof(delux_pids[0]); ++i) {
+        info.pid = delux_pids[i];
+        ASSERT_EQ_INT(VAR_INDEP_DELUX_M618, first_matching_variant_info(&info));
+        info.input_len = 33u;
+        ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_DELUX_M618);
+        info.input_len = 64u;
+        info.is_bluetooth = 1;
+        ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_DELUX_M618);
+        info.is_bluetooth = 0;
+    }
+    info.pid = 0x5088u; /* Existing ATK keyboard on a shared vendor ID. */
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_DELUX_M618);
+    info.pid = 0x221Du;
+    info.input_len = 33u;
+    ASSERT_EQ_INT(VAR_INDEP_DELUX_M618, first_matching_variant_info(&info));
+
+    octans_proto_reading_t r;
+    octans_reading_init(&r);
+    r.vid = 0x320Fu;
+    r.pid = 0x2260u;
+    const uint8_t mouse_awake[64] = {0x04, 0xD4, 0x6E, 0x1A, 0x06, 0, 0, 0, 0x33};
+    const uint8_t mouse_sleep[64] = {0x04, 0, 0, 0x50, 0x06, 0, 0, 0, 0x31};
+    ASSERT_EQ_INT(1, octans_proto_parse_delux_m618(mouse_awake, sizeof(mouse_awake), &r));
+    ASSERT_EQ_INT(51, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    octans_reading_init(&r);
+    r.vid = 0x320Fu;
+    r.pid = 0x2260u;
+    ASSERT_EQ_INT(1, octans_proto_parse_delux_m618(mouse_sleep, sizeof(mouse_sleep), &r));
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
+    ASSERT_EQ_INT(-1, r.battery_percent);
+    r.pid = 0x221Du;
+    ASSERT_EQ_INT(0, octans_proto_parse_delux_m618(mouse_sleep, sizeof(mouse_sleep), &r));
+
+    uint8_t keyboard[65] = {0x00, 0x00, 0x4E, 0x00, 0x01, 0x01, 0x01, 0x01};
+    octans_reading_init(&r);
+    r.vid = 0x3151u;
+    r.pid = 0x4011u;
+    ASSERT_EQ_INT(1, octans_proto_parse_rongyuan_f7(keyboard, sizeof(keyboard), &r));
+    ASSERT_EQ_INT(1, r.asleep);
+    ASSERT_EQ_INT(0, r.valid);
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
+    octans_reading_init(&r);
+    r.vid = 0x3151u;
+    r.pid = 0x4012u;
+    ASSERT_EQ_INT(1, octans_proto_parse_rongyuan_f7(keyboard, sizeof(keyboard), &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    keyboard[4] = 0u;
+    octans_reading_init(&r);
+    r.vid = 0x3151u;
+    r.pid = 0x4011u;
+    ASSERT_EQ_INT(1, octans_proto_parse_rongyuan_f7(keyboard, sizeof(keyboard), &r));
+    ASSERT_EQ_INT(78, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+}
+
+static void test_togar_t9_wired(void) {
+    octans_hid_info_t info = {.vid = 0x258Au, .usage_page = 0xFF00u, .usage = 1u, .feature_len = 520u};
+    const uint16_t pids[] = {0x00FDu, 0x013Du, 0x018Fu, 0x01A1u};
+    for (size_t i = 0; i < sizeof(pids) / sizeof(pids[0]); ++i) {
+        info.pid = pids[i];
+        ASSERT_EQ_INT(VAR_KB_TOGAR_T9, first_matching_variant_info(&info));
+        info.usage_page = 0xFF02u;
+        ASSERT_EQ_INT(VAR_KB_TOGAR_T9, first_matching_variant_info(&info));
+        info.usage = 2u;
+        ASSERT_EQ_INT(VAR_KB_TOGAR_T9, first_matching_variant_info(&info));
+        info.feature_len = 0u;
+        info.input_len = info.output_len = 20u;
+        ASSERT_EQ_INT(VAR_KB_MCHOSE_BY, first_matching_variant_info(&info));
+        info.input_len = info.output_len = 0u;
+        info.feature_len = 520u;
+        info.usage_page = 0xFF00u;
+        info.usage = 1u;
+    }
+    info.is_system_exclusive = 1;
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_KB_TOGAR_T9);
+    info.is_system_exclusive = 0;
+    info.is_bluetooth = 1;
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_KB_TOGAR_T9);
+    info.is_bluetooth = 0;
+    info.usage = 3u;
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_KB_TOGAR_T9);
+    info.usage = 1u;
+    info.pid = 0x014Au;
+    ASSERT_EQ_INT(VAR_KB_MCHOSE_BY, first_matching_variant_info(&info));
+    info.vid = 0x25A7u;
+    info.pid = 0xFA70u;
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_KB_TOGAR_T9);
+}
+
 int main(void) {
+    test_delux_m900_and_cmk75();
+    test_togar_t9_wired();
     test_hp_e1lv_24g();
     test_sony_h9();
     test_atk_phantom_8k();

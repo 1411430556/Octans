@@ -2360,8 +2360,10 @@ int octans_proto_parse_rongyuan_f7(const uint8_t *buf, size_t len, octans_proto_
         return 0;
     }
     if (n < 7u) return 0;
-    /* Legacy keyboard report (d[4]==1, d[6]==1: d[1]=pct, d[3]=charging) */
-    if (d[4] == 0x01u && d[6] == 0x01u) {
+    /* The CMK75 receiver reuses the legacy flags in its newer link status. */
+    int cmk75_status = out->vid == 0x3151u && out->pid == 0x4011u &&
+                       d[0] <= 0x01u && d[5] == 0x01u;
+    if (d[4] == 0x01u && d[6] == 0x01u && !cmk75_status) {
         if (d[1] > 100u || d[3] > 1u) return 0;
         if (d[1] == 0u && d[3] == 0u) return 0; /* uninitialized dongle SRAM */
         out->battery_percent = (int8_t)d[1];
@@ -3859,8 +3861,14 @@ void octans_proto_build_delux_m618(uint8_t out64[64]) {
 }
 
 int octans_proto_parse_delux_m618(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
-    if (!buf || !out || len < 10u) return 0;
-    if (buf[0] != 0x04u || buf[3] != 0x1Au) return 0;
+    if (!buf || !out || len < 10u || buf[0] != 0x04u) return 0;
+    if (out->vid == 0x320Fu && out->pid == 0x2260u && len == 64u &&
+        buf[1] == 0u && buf[2] == 0u && buf[3] == 0x50u && buf[4] == 0x06u) {
+        out->asleep = 1;
+        out->power_state = OCTANS_PWR_SLEEPING;
+        return 1;
+    }
+    if (buf[3] != 0x1Au) return 0;
     if (buf[8] == 0u) {
         out->offline = 1;
         out->power_state = OCTANS_PWR_OFFLINE;
@@ -4825,6 +4833,10 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
         return 0;
     }
     if (e->variant == VAR_KB_MCHOSE_BY && info->is_bluetooth) return 0;
+    if (e->variant == VAR_KB_TOGAR_T9 &&
+        (info->is_bluetooth || info->is_system_exclusive || info->feature_len != 520u ||
+         !((info->usage_page == 0xFF00u && info->usage == 0x0001u) ||
+           (info->usage_page == 0xFF02u && (info->usage == 0x0001u || info->usage == 0x0002u))))) return 0;
     /* 05AC:024F is shared with standard boot keyboards. Require the driver's exact Feature size. */
     if (e->variant == VAR_KB_RONGYUAN_FB && (info->is_bluetooth || info->feature_len != 65u)) {
         return 0;
@@ -4926,6 +4938,8 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
         (info->is_system_exclusive || info->output_len < 64u || info->input_len < 10u)) {
         return 0;
     }
+    if (e->variant == VAR_INDEP_DELUX_M618 && vid == 0x320Fu && pid != 0x221Du &&
+        (info->is_bluetooth || info->input_len != 64u || info->output_len != 64u)) return 0;
     if (e->variant == VAR_INDEP_BYCOMBO_G5MS &&
         (info->is_system_exclusive || info->feature_len < 519u || info->feature_len > 520u)) {
         return 0;
@@ -6307,13 +6321,14 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                 int n = octans_hid_get_feature(&dev, 0x00u, resp, flen);
                 if (n >= 4 && octans_proto_parse_keyboard(resp, (size_t)n, var, 0u, out)) { ok = 1; }
             }
-        } else if (e->variant == VAR_KB_MCHOSE_BY && !info->is_bluetooth &&
-                   (is_mchose_by_exact_pid(info->vid, info->pid) ||
-                    is_mchose_by_kb_name(info->product) ||
-                    ((info->vid == 0x3837u || info->vid == 0x41E4u) &&
-                     wstr_has_any_ascii(info->product, "mchose 2.4g wireless\0" "2.4g wireless receiver\0")) ||
-                    (info->vid == 0x258Au && dev.feature_len >= 519u && dev.feature_len <= 520u) ||
-                    (dev.output_len == 20u && dev.input_len == 20u && info->usage_page == 0xFF02u))) {
+        } else if ((e->variant == VAR_KB_TOGAR_T9 && dev.feature_len == 520u) ||
+                   (e->variant == VAR_KB_MCHOSE_BY && !info->is_bluetooth &&
+                    (is_mchose_by_exact_pid(info->vid, info->pid) ||
+                     is_mchose_by_kb_name(info->product) ||
+                     ((info->vid == 0x3837u || info->vid == 0x41E4u) &&
+                      wstr_has_any_ascii(info->product, "mchose 2.4g wireless\0" "2.4g wireless receiver\0")) ||
+                     (info->vid == 0x258Au && dev.feature_len >= 519u && dev.feature_len <= 520u) ||
+                     (dev.output_len == 20u && dev.input_len == 20u && info->usage_page == 0xFF02u)))) {
             if (dev.feature_len >= 519u && dev.feature_len <= 520u) {
                 uint8_t by_req[520];
                 uint8_t by_resp[600];
@@ -6330,7 +6345,9 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                         }
                     }
                 }
-                if (try_cnt == 0u) { try_rids[0] = 0x09u; try_rids[1] = 0x06u; try_cnt = 2u; }
+                if (try_cnt == 0u && e->variant != VAR_KB_TOGAR_T9) {
+                    try_rids[0] = 0x09u; try_rids[1] = 0x06u; try_cnt = 2u;
+                }
                 /* Match official RK V4.6 CDevG5KB::ReadPower timing & 3x SetFeature retry loop. */
                 for (size_t ri = 0; ri < try_cnt && !ok; ++ri) {
                     size_t flen = (dev.feature_len <= sizeof(by_req)) ? dev.feature_len : 520u;
@@ -7808,6 +7825,7 @@ int octans_proto_query_iface_ex(const proto_entry_t *e,
                                 int debug_log,
                                 octans_proto_reading_t *out) {
     if (!e || !info || !out) return 0;
+    if (e->variant == VAR_KB_TOGAR_T9 && !octans_proto_matches_iface(e, info)) return 0;
     /* Auto-discovery can call the old template directly after the exact query
      * times out. Do not report the PHANTOM's ACK as a battery reading. */
     if (e->variant == VAR_ATK_54L15_64B && is_atk_phantom_8k_interface(info)) return 0;
