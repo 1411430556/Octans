@@ -1866,6 +1866,15 @@ void octans_proto_build_mchose_by_wireless(uint8_t out20[20]) {
     out20[19] = octans_crc_sum_range(out20, 0u, 18u); /* 0x5E checksum */
 }
 
+int octans_proto_is_b87_psd(const uint8_t *buf, size_t len) {
+    /* B87's two model signatures in the official Windows driver's KB.ini files. */
+    static const uint8_t prefix[] = {0x13u, 0x05u, 0x01u, 0x00u, 0x0Au,
+                                     0x03u, 0x00u, 0x00u, 0x00u, 0x01u};
+    return buf && len == 20u && memcmp(buf, prefix, sizeof(prefix)) == 0 &&
+           (buf[10] == 0x54u || buf[10] == 0xC5u) &&
+           buf[19] == octans_crc_sum_range(buf, 0u, 18u);
+}
+
 int octans_proto_parse_mchose_by(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out) {
     if (!buf || !out) return 0;
     uint8_t lvl = 0;
@@ -4629,6 +4638,8 @@ int octans_proto_skip_generic(uint16_t vid, uint16_t pid) {
     switch (pid) {
     case 0x0070u: case 0x00B3u: case 0x00C1u: case 0x00D8u:
     case 0x015Du: case 0x0167u: case 0x0173u:
+    /* iLovbee B87's USB Feature writes flash its lights and return no usable battery data. */
+    case 0x0199u: case 0x01CEu:
         return 1;
     default:
         return 0;
@@ -4830,6 +4841,70 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     }
     if (e->interface_num >= 0 && e->interface_num != info->interface_num) return 0;
     return 1;
+}
+
+/* Match collections on one USB interface. The last &NNNN in the HID instance
+ * varies by collection. group_key alone would also match another FA09 receiver. */
+static size_t usb_hid_instance_prefix(const wchar_t *path, const wchar_t **start) {
+    const wchar_t *device = wcschr(path, L'#');
+    const wchar_t *instance = device ? wcschr(device + 1, L'#') : NULL;
+    const wchar_t *end = instance ? wcschr(instance + 1, L'#') : NULL;
+    if (!end) return 0;
+
+    const wchar_t *collection = end;
+    while (collection > instance && *collection != L'&') --collection;
+    if (end - collection != 5 || collection <= instance + 1) return 0;
+    *start = instance + 1;
+    return (size_t)(collection - *start);
+}
+
+int octans_proto_is_b87_receiver(const octans_hid_info_t *info,
+                                 const octans_hid_info_t *ifaces, size_t count) {
+    if (info->vid != 0x3554u || info->pid != 0xFA09u || info->is_bluetooth ||
+        info->interface_num != 1 || info->usage_page != 0xFF02u || info->usage != 0x0002u ||
+        info->input_len != 20u || info->output_len != 20u || info->feature_len ||
+        _wcsicmp(info->manufacturer, L"CX") != 0 ||
+        _wcsicmp(info->product, L"2.4G Wireless Receiver") != 0) return 0;
+
+    const wchar_t *instance;
+    size_t instance_len = usb_hid_instance_prefix(info->path, &instance);
+    if (!instance_len) return 0;
+
+    for (size_t i = 0; i < count; ++i) {
+        const octans_hid_info_t *sibling = &ifaces[i];
+        if (sibling->vid != info->vid || sibling->pid != info->pid ||
+            sibling->interface_num != 1 || sibling->usage_page != 0xFF04u ||
+            sibling->usage != 0x0002u || sibling->feature_len != 8u ||
+            sibling->input_len || sibling->output_len || sibling->is_bluetooth) continue;
+
+        const wchar_t *sibling_instance;
+        if (usb_hid_instance_prefix(sibling->path, &sibling_instance) != instance_len ||
+            _wcsnicmp(instance, sibling_instance, instance_len) != 0) continue;
+
+        /* Check the read-only Feature report observed on the B87 hardware before
+         * sending its GetPSD request. The model in the reply decides whether to skip polling. */
+        static const uint8_t receiver_feature[] = {0x06, 0x00, 0x02, 0x00, 0xF0, 0x00, 0x7C, 0xEB};
+        octans_hid_dev_t dev;
+        if (octans_hid_open(sibling->path, 0, 0, &dev) != 0) return 0;
+        uint8_t feature[sizeof(receiver_feature)];
+        int n = octans_hid_get_feature(&dev, 0x06u, feature, sizeof(feature));
+        octans_hid_close(&dev);
+        if (n != (int)sizeof(feature) || memcmp(feature, receiver_feature, sizeof(feature)) != 0) return 0;
+
+        if (octans_hid_open(info->path, 1, 1, &dev) != 0) return 0;
+        const uint8_t get_psd[20] = {0x13u, 0x05u, 0x01u, [19] = 0x19u};
+        uint8_t reply[20];
+        n = -1;
+        if (dev.input_len == sizeof(reply) && dev.output_len == sizeof(get_psd) && dev.can_read) {
+            octans_hid_drain(&dev, 2);
+            if (octans_hid_write_output_intr_only(&dev, get_psd, sizeof(get_psd)) == 0) {
+                n = octans_hid_read_input(&dev, reply, sizeof(reply), 160u);
+            }
+        }
+        octans_hid_close(&dev);
+        return n > 0 && octans_proto_is_b87_psd(reply, (size_t)n);
+    }
+    return 0;
 }
 
 static void copy_ascii_to_wide(wchar_t *dst, size_t cap, const char *src) {

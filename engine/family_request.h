@@ -121,6 +121,7 @@ void octans_proto_build_mchose_g7max(uint8_t report_id, uint8_t out64[64]);
 int octans_proto_parse_mchose_g7max(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_mchose_by_wireless(uint8_t out20[20]);
 int octans_proto_parse_mchose_by(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out);
+int octans_proto_is_b87_psd(const uint8_t *buf, size_t len);
 void octans_proto_build_leobog_20b(uint8_t out20[20]);
 int octans_proto_parse_leobog_20b(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_leobog_bytech(uint8_t report_id, uint8_t out64[64]);
@@ -256,6 +257,8 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
 
 /** Exact USB IDs whose vendor protocol is incompatible with generic probes. */
 int octans_proto_skip_generic(uint16_t vid, uint16_t pid);
+int octans_proto_is_b87_receiver(const octans_hid_info_t *info,
+                                 const octans_hid_info_t *ifaces, size_t count);
 
 /**
  * Execute one protocol table entry against an enumerated HID interface.

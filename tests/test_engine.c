@@ -4945,6 +4945,29 @@ static void test_v1231_issues_batch(void) {
     }
     ASSERT_EQ_INT(0, hits_compx);
 
+    uint8_t b87_psd[20] = {0x13, 0x05, 0x01, 0, 0x0A, 0x03, 0, 0, 0, 0x01, 0x54,
+                           0, 0, 0x10, 0, 0, 0, 0, 0, 0x8B};
+    ASSERT_TRUE(octans_proto_is_b87_psd(b87_psd, sizeof(b87_psd)));
+    ASSERT_TRUE(!octans_proto_is_b87_psd(b87_psd, sizeof(b87_psd) - 1));
+    b87_psd[10] = 0xC5;
+    ASSERT_TRUE(!octans_proto_is_b87_psd(b87_psd, sizeof(b87_psd)));
+    b87_psd[19] = octans_crc_sum_range(b87_psd, 0, 18);
+    ASSERT_TRUE(octans_proto_is_b87_psd(b87_psd, sizeof(b87_psd)));
+    b87_psd[10] = 0x55;
+    b87_psd[19] = octans_crc_sum_range(b87_psd, 0, 18);
+    ASSERT_TRUE(!octans_proto_is_b87_psd(b87_psd, sizeof(b87_psd)));
+
+    info.vid = 0x258Au; info.pid = 0x0199u;
+    info.usage_page = 0xFF00u; info.usage = 1;
+    info.input_len = 0; info.output_len = 0; info.feature_len = 520;
+    ASSERT_EQ_INT(1, octans_proto_skip_generic(info.vid, info.pid));
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.pid = 0x01CEu;
+    ASSERT_EQ_INT(1, octans_proto_skip_generic(info.vid, info.pid));
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.pid = 0x0143u;
+    ASSERT_EQ_INT(VAR_KB_MCHOSE_BY, first_matching_variant_info(&info));
+
     /* 2. #52 CROCIRIS X7: reject non-zero status (0xFF fail) and short/malformed payload lengths */
     const uint8_t x7_err[10] = {0x00, 0x55, 0x12, 0x05, 0xFF, 0x01, 48, 0x00, 0x01, 0x01};
     octans_reading_init(&r);
