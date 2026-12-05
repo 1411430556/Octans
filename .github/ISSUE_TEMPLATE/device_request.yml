@@ -49,8 +49,8 @@ body:
     attributes:
       label: 诊断输出（可选）/ CLI Output (Optional)
       description: |
-        在安装目录打开终端运行 `.\octans-cli.exe probe --dump`，粘贴相关输出即可（不方便可留空）。
-        Open a terminal in the Octans install folder, run `.\octans-cli.exe probe --dump`, and paste the output here (optional).
+        按上面选的方式连好设备，在 Windows 开始菜单搜索并打开 **Octans 设备诊断 (Diagnostics)**。等记事本打开后，按 Ctrl+A、Ctrl+C，然后回到这里按 Ctrl+V。也可以双击安装目录里的 `Octans-Diagnostics.cmd`。
+        Connect the device using the selected connection. Open **Octans 设备诊断 (Diagnostics)** from the Windows Start menu, or double-click `Octans-Diagnostics.cmd` in the install folder. When Notepad opens, press Ctrl+A, Ctrl+C, then Ctrl+V here.
       render: text
     validations:
       required: false

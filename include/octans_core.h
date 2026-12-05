@@ -32,6 +32,7 @@ typedef struct octans_probe_opts {
     int dump_caps;         /**< Dump HidP value capabilities per interface. */
     int raw_feature_dump;  /**< Safely read Feature reports + brief passive read-only listen. */
     int include_bluetooth; /**< Include SetupDi Bluetooth battery scan. */
+    int redact_instance_ids; /**< Omit Bluetooth instance IDs from shareable output. */
 } octans_probe_opts_t;
 
 /** Optional callback signature matching octans_ui_on_devices_changed(). */

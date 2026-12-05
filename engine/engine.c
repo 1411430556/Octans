@@ -764,7 +764,7 @@ static void print_hex_line(FILE *out, const uint8_t *data, size_t len) {
 
 int octans_probe_run(const octans_probe_opts_t *opts, FILE *out) {
     if (!out) out = stdout;
-    octans_probe_opts_t def = {1, 0, 1};
+    const octans_probe_opts_t def = {1, 0, 1, 0};
     const octans_probe_opts_t *o = opts ? opts : &def;
 
     octans_hid_info_t ifaces[OCTANS_MAX_HID_IFACES];
@@ -837,12 +837,17 @@ int octans_probe_run(const octans_probe_opts_t *opts, FILE *out) {
         size_t bt_n = octans_bt_enumerate(bts, OCTANS_MAX_BT_DEVICES);
         fprintf(out, "\nOctans Bluetooth Probe: %zu device(s) with DEVPKEY_Bluetooth_Battery\n", bt_n);
         for (size_t i = 0; i < bt_n; ++i) {
-            char name_u8[192], id_u8[256];
+            char name_u8[192];
             octans_wide_to_utf8(bts[i].name, name_u8, sizeof(name_u8));
-            octans_wide_to_utf8(bts[i].instance_id, id_u8, sizeof(id_u8));
-            fprintf(out, "  [BT %zu] name=\"%s\" batt=%d%% ble=%d hf=%d cod=0x%06X id=%s\n",
+            fprintf(out, "  [BT %zu] name=\"%s\" batt=%d%% ble=%d hf=%d cod=0x%06X",
                     i, name_u8, (int)bts[i].battery_percent, bts[i].is_ble,
-                    bts[i].is_handsfree, (unsigned)bts[i].class_of_device, id_u8);
+                    bts[i].is_handsfree, (unsigned)bts[i].class_of_device);
+            if (!o->redact_instance_ids) {
+                char id_u8[256];
+                octans_wide_to_utf8(bts[i].instance_id, id_u8, sizeof(id_u8));
+                fprintf(out, " id=%s", id_u8);
+            }
+            fputc('\n', out);
         }
     }
 
@@ -850,6 +855,6 @@ int octans_probe_run(const octans_probe_opts_t *opts, FILE *out) {
 }
 
 int octans_probe_dump(int raw_feature_dump, FILE *out) {
-    octans_probe_opts_t opts = {1, raw_feature_dump, 1};
+    octans_probe_opts_t opts = {1, raw_feature_dump, 1, 0};
     return octans_probe_run(&opts, out);
 }

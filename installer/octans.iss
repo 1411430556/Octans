@@ -34,6 +34,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 LaunchAfterInstall=立即启动 Octans
 TaskAutostart=开机自动启动 Octans（静默驻留托盘）
 TaskDesktopIcon=创建桌面快捷方式
+DiagnosticsShortcut=Octans 设备诊断 (Diagnostics)
 UninstallShortcut=卸载 Octans
 
 [Tasks]
@@ -47,10 +48,12 @@ Type: files; Name: "{autoprograms}\Octans\Octans 添加设备向导.lnk"
 [Files]
 Source: "..\build\Octans.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\build\octans-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "Octans-Diagnostics.cmd"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\build\fonts\AnthropicSerifWebText.ttf"; DestDir: "{app}\fonts"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
 Name: "{autoprograms}\Octans\Octans"; Filename: "{app}\Octans.exe"
+Name: "{autoprograms}\Octans\{cm:DiagnosticsShortcut}"; Filename: "{cmd}"; Parameters: "/d /c .\Octans-Diagnostics.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\Octans.exe"
 Name: "{autoprograms}\Octans\{cm:UninstallShortcut}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Octans"; Filename: "{app}\Octans.exe"; Tasks: desktopicon
 

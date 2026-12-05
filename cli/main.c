@@ -65,7 +65,8 @@ static void print_usage(void) {
     printf(
         "Octans Backend CLI v%s (UI ABI v%d)\n"
         "Usage:\n"
-        "  octans-cli.exe probe [--dump] [--raw]          Enumerate HID/BT interfaces safely\n"
+        "  octans-cli.exe probe [--dump] [--raw] [--redact]\n"
+        "                                  Enumerate HID/BT interfaces (--redact omits Bluetooth IDs)\n"
         "  octans-cli.exe list [--json] [--debug]         Query all peripherals once\n"
         "  octans-cli.exe watch [--interval MS] [--json]  Poll continuously on hotplug/timer\n"
         "  octans-cli.exe discover                        Broad-scan unknown vendor HIDs\n"
@@ -250,6 +251,7 @@ int main(int argc, char **argv) {
     const char *rule_arg = NULL;
     int dump_caps = 0;
     int raw_dump = 0;
+    int redact_ids = 0;
     int json_mode = 0;
     int debug_mode = 0;
     uint32_t interval_ms = 15000u;
@@ -268,6 +270,8 @@ int main(int argc, char **argv) {
             dump_caps = 1;
         } else if (strcmp(arg, "--raw") == 0) {
             raw_dump = 1;
+        } else if (strcmp(arg, "--redact") == 0) {
+            redact_ids = 1;
         } else if (strcmp(arg, "--json") == 0) {
             json_mode = 1;
         } else if (strcmp(arg, "--debug") == 0) {
@@ -289,7 +293,7 @@ int main(int argc, char **argv) {
     if (!cmd) cmd = "list";
 
     if (strcmp(cmd, "probe") == 0) {
-        octans_probe_opts_t opts = {dump_caps || !raw_dump, raw_dump, 1};
+        octans_probe_opts_t opts = {dump_caps || !raw_dump, raw_dump, 1, redact_ids};
         return (octans_probe_run(&opts, stdout) == OCTANS_OK) ? 0 : 1;
     }
     if (strcmp(cmd, "discover") == 0) {
