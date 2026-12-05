@@ -1,9 +1,9 @@
 {
-  "version": "1.2.33",
-  "notes": "v1.2.33 修复 VGN 蜻蜓 F1 V2 SE 插线充电时的双卡，并优先显示 2.4G。停用部分 RK R98 批次上不适用的通用电量查询。修正 Windows BLE 在线查询并限制罗技蓝牙 HID++ 写入回退。新增联想 M6X Pro / Pro 8K 及 iKF V11 Pro 2.0 升级版接收器的电量读取，待真机复测。面板底部居中显示任务栏固定提示。",
-  "sha256": "FC142608116F44B5720A4BE0448DCCB843FC35AF9894C44BC04397706304B00D",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v1.2.33/Octans-Setup-v1.2.33.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v1.2.33/Octans-Setup-v1.2.33.exe",
+  "version": "1.2.34",
+  "notes": "安装包新增一键设备诊断。修复腹灵 FL980 V2 Pro 2.4G 识别，并停止对已识别的 iLovbee B87 有线及 2.4G 设备主动查电。改善狼蛛 F87 Pro V2、HECATE G5 Max、雷柏 VT7 Pro V2 和索尼 INZONE H9 II 的识别。新增狼蛛昆仑 X5 Ultra、西伯利亚 K03S 标准版、达摩鲨 M3 V2 8K、索尼 INZONE H9 初代和 ATK 烈空幻影 8K 的 2.4G 电量读取。",
+  "sha256": "D7CF64C30BB504D0C8763D765B71726E016A003A29514A80509905ABE289A4D9",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v1.2.34/Octans-Setup-v1.2.34.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v1.2.34/Octans-Setup-v1.2.34.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }
