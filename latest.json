@@ -1,9 +1,9 @@
 {
-  "version": "1.2.34",
-  "notes": "安装包新增一键设备诊断。修复腹灵 FL980 V2 Pro 2.4G 识别，并停止对已识别的 iLovbee B87 有线及 2.4G 设备主动查电。改善狼蛛 F87 Pro V2、HECATE G5 Max、雷柏 VT7 Pro V2 和索尼 INZONE H9 II 的识别。新增狼蛛昆仑 X5 Ultra、西伯利亚 K03S 标准版、达摩鲨 M3 V2 8K、索尼 INZONE H9 初代和 ATK 烈空幻影 8K 的 2.4G 电量读取。",
-  "sha256": "D7CF64C30BB504D0C8763D765B71726E016A003A29514A80509905ABE289A4D9",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v1.2.34/Octans-Setup-v1.2.34.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v1.2.34/Octans-Setup-v1.2.34.exe",
+  "version": "1.2.35",
+  "notes": "调整雷蛇萌猫 V3 Pro 和前行者 X23 SE 的电量与充电状态读取，改善 iLovbee B87 的 2.4G 刷新闪灯和断连，修正腹灵 CMK75 休眠时的充电误报。新增前行者 S9 系列 8K 接收器、高斯 GS3108T PRO 旧版、盖世小鸡 G7 Pro 8K PC《仁王 3》版、多彩 M900 Pro+ 与同系鼠标、图阁 T9 系列有线、艾酷 V9 Ultra 和惠普工程师 1 的电量读取。",
+  "sha256": "41BF108F98429B5F727867A74A7BD2CFE680D0691E7450C19E0A4F83F1D02B9C",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v1.2.35/Octans-Setup-v1.2.35.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v1.2.35/Octans-Setup-v1.2.35.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }

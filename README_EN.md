@@ -17,15 +17,15 @@
   ·
   <b>English</b>
   ·
-  <a href="https://github.com/s0ng1v/Octans/releases/download/v1.2.34/Octans-Setup-v1.2.34.exe"><b>Download (v1.2.34)</b></a>
+  <a href="https://github.com/s0ng1v/Octans/releases/download/v1.2.35/Octans-Setup-v1.2.35.exe"><b>Download (v1.2.35)</b></a>
   ·
-  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v1.2.34/Octans-Setup-v1.2.34.exe">CN Mirror</a>
+  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v1.2.35/Octans-Setup-v1.2.35.exe">CN Mirror</a>
   ·
   <a href="#supported-brands--devices">Supported Devices</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/s0ng1v/Octans/releases/download/v1.2.34/Octans-Setup-v1.2.34.exe"><img alt="Download v1.2.34" src="https://img.shields.io/badge/download-v1.2.34-E05D44"></a>
+  <a href="https://github.com/s0ng1v/Octans/releases/download/v1.2.35/Octans-Setup-v1.2.35.exe"><img alt="Download v1.2.35" src="https://img.shields.io/badge/download-v1.2.35-E05D44"></a>
   <a href="https://github.com/s0ng1v/Octans/releases"><img alt="Total Downloads" src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/s0ng1v/Octans/badges/downloads-en.json"></a>
   <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-007EC6"></a>
   <img alt="Platform Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%2F11-007EC6">
@@ -53,12 +53,12 @@
 
 ## Download & Install
 
-Download the installer **`Octans-Setup-v1.2.34.exe`** and double-click to install (supports silent startup at login and standard Windows uninstallation):
+Download the installer **`Octans-Setup-v1.2.35.exe`** and double-click to install (supports silent startup at login and standard Windows uninstallation):
 
 | Channel | Description | Link |
 |---|---|---|
-| **GitHub Releases (Recommended)** | Official global releases & version archive | [Download Octans-Setup-v1.2.34.exe](https://github.com/s0ng1v/Octans/releases/download/v1.2.34/Octans-Setup-v1.2.34.exe) · [Releases Page](https://github.com/s0ng1v/Octans/releases/latest) |
-| **CN Mirror (AtomGit)** | High-speed direct download in Mainland China without login | [Download Octans-Setup-v1.2.34.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v1.2.34/Octans-Setup-v1.2.34.exe) · [All Releases](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
+| **GitHub Releases (Recommended)** | Official global releases & version archive | [Download Octans-Setup-v1.2.35.exe](https://github.com/s0ng1v/Octans/releases/download/v1.2.35/Octans-Setup-v1.2.35.exe) · [Releases Page](https://github.com/s0ng1v/Octans/releases/latest) |
+| **CN Mirror (AtomGit)** | High-speed direct download in Mainland China without login | [Download Octans-Setup-v1.2.35.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v1.2.35/Octans-Setup-v1.2.35.exe) · [All Releases](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
 
 > **Tips**:
 > 1. If Windows hides the newly installed tray icon inside the `^` overflow menu, drag it out to the taskbar once to keep it permanently visible.
@@ -70,24 +70,25 @@ Download the installer **`Octans-Setup-v1.2.34.exe`** and double-click to instal
 
 ## Supported Brands & Devices
 
-Supports wireless mice, keyboards, headsets, and gamepads from **80+ mainstream brands** (**87 named brand protocols** + 5 ODM platforms + standard HID / Bluetooth / XInput fallbacks) out of the box (some models have not been hardware-tested yet and may not be detected — feel free to open an Issue):
+Supports wireless mice, keyboards, headsets, and gamepads from **80+ mainstream brands** (**89 named brand protocols** + 5 ODM platforms + standard HID / Bluetooth / XInput fallbacks) out of the box (some models have not been hardware-tested yet and may not be detected — feel free to open an Issue):
 
 | Brand | Supported Devices & Popular Models |
 |---|---|
 | **Logitech** | G PRO / GPW series, G502 / G903 / G304, MX series mice; G915 / MX Keys keyboards; G435 / G533 / G535 / G733 / G935 / PRO X, Astro A50 wireless headsets |
-| **Razer** | DeathAdder V3/V4 Pro, Viper V2/V3/V4 Pro, Basilisk wireless mice; BlackWidow / DeathStalker wireless keyboards; BlackShark V2 Pro / V3 and Barracuda headsets |
+| **Razer** | DeathAdder V3/V4 Pro, Viper V2/V3/V4 Pro, Basilisk wireless mice; BlackWidow / DeathStalker wireless keyboards; BlackShark V2 Pro / V3, Barracuda, and Kraken Kitty V3 Pro headsets |
 | **Corsair / SteelSeries / HyperX** | Corsair Dark Core Pro SE / M75 mice, **K65 PLUS keyboard**, **Void v2 / Void Elite / Virtuoso SE·XT·Max / HS80 Max·RGB headsets**; SteelSeries Aerox / Rival 3 mice, **Apex Pro TKL / Mini Wireless keyboards**, Arctis 1 / 7 / 7+ / 9 / Pro / Nova 3·5·7·Pro·Elite / **GameBuds & GameBuds X**; HyperX Cloud II (HP & **Kingston**) / III / Alpha / Flight & Pulsefire mice |
 | **ASUS ROG & TUF / Lenovo / MSI / Cooler Master** | ASUS ROG **Harpe Ace Mini / OMNI Receiver** / Keris / Gladius mice, Strix Scope RX TKL / Scope II 96 / Azoth / Claymore II / Falchion keyboards, **ROG Strix Go 2.4 / TUF H3 Wireless headsets**; Lenovo **Legion M6X series (M6X S / SE / L)** and **M6X Pro / Pro 8K (2.4G)** & VoIP headsets; **MSI VERSA 300 Elite / VERSA PRO**; **Cooler Master MM712 / MM731** |
 | **Sony / Jabra / Poly / Turtle Beach / Skullcandy / JBL / iKF / EPOS / MOONDROP / FIFINE** | Sony **INZONE Buds / INZONE H9 (1st generation) / INZONE H9 II·H5·H6 Air** / PULSE 3D; **Jabra Link 380 / 390**; **Poly BT600**; **Turtle Beach Stealth Pro II / 700 Gen 3 / Atlas Air**; **Skullcandy PLYR / 720**; JBL **Quantum 810 / 910**; **iKF (V11 Pro / V11 Pro 2.0 / King G / A30 etc.)**; EPOS H3PRO; **MOONDROP GM01 Pro**; FIFINE HT6; Audeze Maxwell |
-| **Cherry / Colorful / FL-ESPORTS / DURGOD / GANSS / LANGTU / KZZI / JamesDonkey / WEIKAV / IQUNIX / Keychron / Lofree / Red Square** | **CHERRY MX 8.3 TKL / MX 3.0S Wireless**; **Colorful Qingyu 98 Pro**; **FL-ESPORTS FL980 V2 Pro / FL980 V2 / FL980 V3 / CMK98 / FL750**; DURGOD wireless keyboards; **GANSS GS3075T / GS3104T PRO**; **LANGTU LT95 (V2) / LT75 (Pro) / F88**; **KZZI (K75 V2 / I75 / Z75 / Z98)**; **JamesDonkey**; **WEIKAV NUT75**; IQUNIX keyboards & mice; **Keychron M3 (1K/4K/8K) series mice** & wireless keyboards, Lofree Flow Lite84 / Hyzen, **Red Square Alumix TKL**, and generic VIA/QMK battery keyboards |
+| **Cherry / Colorful / FL-ESPORTS / DURGOD / GANSS / LANGTU / KZZI / JamesDonkey / WEIKAV / IQUNIX / Keychron / Lofree / Red Square** | **CHERRY MX 8.3 TKL / MX 3.0S Wireless**; **Colorful Qingyu 98 Pro**; **FL-ESPORTS FL980 V2 Pro / FL980 V2 / FL980 V3 / CMK75 / CMK98 / FL750**; DURGOD wireless keyboards; **GANSS GS3075T / GS3104T PRO / GS3108T PRO (older 2.4G revision)**; **LANGTU LT95 (V2) / LT75 (Pro) / F88**; **KZZI (K75 V2 / I75 / Z75 / Z98)**; **JamesDonkey**; **WEIKAV NUT75**; IQUNIX keyboards & mice; **Keychron M3 (1K/4K/8K) series mice** & wireless keyboards, Lofree Flow Lite84 / Hyzen, **Red Square Alumix TKL**, and generic VIA/QMK battery keyboards |
 | **Rapoo** | **MT760 NL NearLink / MT760 / Mini / MT560 / MT550 / MT750 / VT7ULTRA NL**, **VT9 Air / VT9 Pro (1K & 4K V2M) / VT1 Pro / VT3 Pro Gen-1 series** (2.4G/wired) & **VT0 / VT0 MAX / VT0 Air MAX / VT3S MAX (V2) / VT7 (Pro / MAX / Air MAX) V2 / VT9 MAX V2 / VT9 Pro V2 Gen-2** wireless mice, V700DIY keyboards |
 | **EDIFIER / HECATE** | HECATE G5 MAX / V2 / Dock / G4 MAX / G3 MAX / G3 / G2 MAX / V5 MAX / V3 MAX wireless headsets, GX03 ULTRA / GX05 Master TWS earbuds, G5M / G3M / G2M mice; EDIFIER Halo Space / Evo Space headphones & TempoHub peripherals (plus direct Bluetooth headphone battery readout) |
 | **ATK / VXE / VGN / Scyrox / LAMZU / Ninjutso / Pulsar / WLmouse / Waizowl** | ATK PHANTOM (8K receiver), ATK / VXE Dragonfly R1, F1, A9, X1, U2 Pro, V3 Nearlink mice, **VGN Dragonfly F1 V2 SE**, and **VGN Dragonfly King / Falcon 3 Extreme / ZHOU (Pro) & Siren V2 wireless headsets**, **VGN N75 Pro / N75 V2 / V108 / VXE75 V2** / **ATK A87 Ultra / A98 Ultra / V75X Ultra** keyboards; **Scyrox** (2.4G/wired); LAMZU Maya X / Inca / Atlantis; Ninjutso **Sora V3** / Sora V2; Pulsar X2 / Xlite; WLmouse Beast X; **Waizowl OGM 8K**; G-Wolves / VAXEE / NZXT / Hitscan / Glorious / Endgame Gear / Zaopin Z1 Pro·Z2 |
 | **MCHOSE** | A7 / M7 / L7 / G3 / G7 / G7 MAX / A5 / K5 / R7 mice; G87 V3 / K87 V3 / G98 V3 / K99 V3 / G87 V2 / G75 V2 / K87S / X75 / Z75 & magnetic/mechanical keyboards; **G9 Pro / R9 / X9** / V9 / V9 Pro / V9 Turbo / V9 Pro 2 / S9 headsets |
-| **LEOBOG / AULA / WOB / PMO / Akko / MonsGeek** | LEOBOG Hi75C Pro / Hi98 Pro / Hi87 Pro / Hi8 / AMG65 keyboards and GM2 mice; AULA **SC580 / SC900 Pro / Kunlun X5 Ultra wireless mice**, **F98Pro V3 / F87 Pro V2** / F75 / F87 / F99; WOB Rainy75 V2 / Zen65 / Rainy S1; **PMO Aurora80 / WAVE 75 / PMO 80 / P75**; Akko / MonsGeek tri-mode keyboards (including FUN60 Pro) |
-| **Xiaomi / VALKYRIE / RAWM / CHAOS / EWEADN / Darmoshark / Delux / Inphic / AJAZZ / Dareu / Redragon / ELECOM** | **Xiaomi Wireless Mouse 4 Pro**; **VALKYRIE VK75 / VK99 keyboards & VK M3 Pro / M3 Lite / M3 / M1 / M2 / M5 / M7 Pro mice**; **RAWM SA-MH01 / MH01 Pro / SH01 / ES21**; **CHAOS M1 / M1 PRO / M2 PRO / M3 PRO**; **EWEADN A5 / A5 Pro / A5 Ultra / X23 Pro / S9 / H2**; Darmoshark M3 V2 (8K receiver) / M3 / M3S / M2 / M5 / N3 / N5; **Delux M618XSD / M800 Pro**; **Inphic IN10 / In9 Pro / KP 8K**; AJAZZ **AJ199** / AJ179 / AK820; **Dareu A98 / A955 / A950** / A900; Redragon **M690 PRO** / M991 / M918; **ELECOM BlueLED**; **XIBERIA K03S Standard (2.4G) / CROCIRIS X7 / X7 Pro Max / Ultra Max / DARKRIM SHADOW / Zebronics** |
+| **LEOBOG / AULA / WOB / PMO / Akko / MonsGeek** | LEOBOG Hi75C Pro / Hi98 Pro / Hi87 Pro / Hi8 / AMG65 keyboards and GM2 mice; AULA **SC580 / SC900 Pro / Kunlun X5 Ultra wireless mice**, **F98Pro V3 / F87 Pro V2** / F75 / F87 / F99; WOB Rainy75 V2 / Zen65 / Rainy S1; **PMO Aurora80 / WAVE 75 / PMO 80 / P75**; Akko / MonsGeek tri-mode keyboards (including FUN60 Pro) and the Akko V9 Ultra mouse (2.4G / Bluetooth) |
+| **Xiaomi / VALKYRIE / RAWM / CHAOS / EWEADN / Darmoshark / Delux / Inphic / AJAZZ / Dareu / Redragon / ELECOM** | **Xiaomi Wireless Mouse 4 Pro**; **VALKYRIE VK75 / VK99 keyboards & VK M3 Pro / M3 Lite / M3 / M1 / M2 / M5 / M7 Pro mice**; **RAWM SA-MH01 / MH01 Pro / SH01 / ES21**; **CHAOS M1 / M1 PRO / M2 PRO / M3 PRO**; **EWEADN A5 / A5 Pro / A5 Ultra / X23 Pro / X23 SE / S9 series / H2**; Darmoshark M3 V2 (8K receiver) / M3 / M3S / M2 / M5 / N3 / N5; **Delux M618XSD / M800 Pro / M900 Pro+**; **Inphic IN10 / In9 Pro / KP 8K**; AJAZZ **AJ199** / AJ179 / AK820; **Dareu A98 / A955 / A950** / A900; Redragon **M690 PRO** / M991 / M918; **ELECOM BlueLED**; **XIBERIA K03S Standard (2.4G) / CROCIRIS X7 / X7 Pro Max / Ultra Max / DARKRIM SHADOW / Zebronics** |
 | **Machenike / ThundeRobot / INCOTT / Attack Shark / Bloody / Royal Kludge & Bytech 916** | Machenike L8 MAX, ThundeRobot **ML903 NearLink** / ML9 mini / X7s Pro·Max·Ultra; INCOTT **G23 Pro** / G23 / G24 / Ghero / Zero; Attack Shark X11 / X3 / **X3 Max** / X6 / R1; A4Tech Bloody SG5 Pro 8K; **Royal Kludge (RK R65 / RK987 / R98Pro V2 / M87)** & Bytech 916 tri-mode keyboards (VGN V98Pro V3 / V87 V2 / V108, GravaStar) |
-| **Controllers & Bluetooth Peripherals** | **Flydigi** Vader 2/3/4/5 Pro · Apex 3/4/5/6 · Direwolf 2/4, **GameSir Super Nova (T4 Nova Pro) / Tarantula Pro (T3 Pro) / Cyclone 2 / Nova 2 Lite**, **Beitong KP40D / KunPeng**, **Sony PlayStation DualSense / Edge (PS5 USB+BT) & DualShock 4 (PS4 USB+BT+Official Wireless Adapter)**, **NVIDIA SHIELD**, **Amazon Luna**, **SInput (ProGCC etc.)**, Xbox / XInput ecosystem, 8BitDo, Nintendo Switch Pro / Joy-Con, Steam Controller; plus most standard Bluetooth mice, keyboards, and headsets |
+| **TOGAR / HP** | **TOGAR T9 / T9 2.0 / T9-TFT / T9 RGB** keyboards (wired) and the **HP Engineer 1** mouse (2.4G) |
+| **Controllers & Bluetooth Peripherals** | **Flydigi** Vader 2/3/4/5 Pro · Apex 3/4/5/6 · Direwolf 2/4, **GameSir Super Nova (T4 Nova Pro) / Tarantula Pro (T3 Pro) / Cyclone 2 / Nova 2 Lite / G7 Pro 8K PC (Nioh 3 Edition)**, **Beitong KP40D / KunPeng**, **Sony PlayStation DualSense / Edge (PS5 USB+BT) & DualShock 4 (PS4 USB+BT+Official Wireless Adapter)**, **NVIDIA SHIELD**, **Amazon Luna**, **SInput (ProGCC etc.)**, Xbox / XInput ecosystem, 8BitDo, Nintendo Switch Pro / Joy-Con, Steam Controller; plus most standard Bluetooth mice, keyboards, and headsets |
 
 See [docs/当前已支持外设清单.md](docs/当前已支持外设清单.md) for the detailed device list and hardware verification notes (in Chinese).
 
@@ -100,7 +101,7 @@ See [docs/当前已支持外设清单.md](docs/当前已支持外设清单.md) f
 ### Architecture & Lightweight Design
 
 - **Pure Native Zero-Dependency Stack**: C11 backend protocol engine with Win32 + Direct2D / DirectWrite lightweight software rendering (avoiding persistent D3D11/GPU module loading and unbinding IME from non-input windows); zero Electron / Chromium / WebView2 / .NET / `libstdc++` runtime dependencies.
-- **Tiny Footprint**: `Octans.exe` is only ~**434 KB**, and the standalone CLI `octans-cli.exe` is ~**197 KB**.
+- **Tiny Footprint**: `Octans.exe` is only ~**439.5 KiB**, and the standalone CLI `octans-cli.exe` is ~**202 KiB**.
 - **On-Demand Cleanup & Zero Static Network Imports**: Releases off-screen panel surfaces and trims working set when collapsed; zero static network DLL imports in PE tables (`winhttp.dll` and `bcrypt.dll` are dynamically loaded only during update checks/downloads and immediately unloaded afterward).
 
 ### Repository Layout
@@ -114,7 +115,7 @@ cli/        Standalone headless CLI tool (list --json, test-rule, probe --dump)
 include/    Stable C ABI headers and version definitions
 assets/     Octans brand visual assets and multi-DPI icons
 installer/  Inno Setup script and one-click packaging script
-tests/      Unit tests covering protocol parsing, table lookup, deduplication & ABI (2154 assertions)
+tests/      Unit tests covering protocol parsing, table lookup, deduplication & ABI (2317 assertions)
 ```
 
 ### Build from Source
@@ -122,10 +123,10 @@ tests/      Unit tests covering protocol parsing, table lookup, deduplication & 
 Requires Windows 10/11 and the LLVM-MinGW (UCRT) toolchain (plus Inno Setup 6 for packaging):
 
 ```powershell
-# Build CLI, run all 2154 unit test assertions, and build build\Octans.exe
+# Build CLI, run all 2317 unit test assertions, and build build\Octans.exe
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-# Build and package the Windows installer (outputs dist\Octans-Setup-v1.2.34.exe)
+# Build and package the Windows installer (outputs dist\Octans-Setup-v1.2.35.exe)
 powershell -ExecutionPolicy Bypass -File .\installer\package.ps1
 
 # Build and launch the hardware-free UI preview demo
