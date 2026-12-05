@@ -5205,6 +5205,35 @@ static void test_v1230_xiaomi_m002(void) {
     ASSERT_EQ_INT(0, octans_proto_parse_xiaomi(nomark, sizeof(nomark), &r));
 }
 
+static void test_akko_v9_ultra(void) {
+    octans_hid_info_t info = {
+        .vid = 0x38EEu, .pid = 0x000Fu, .usage_page = 0xFF1Cu, .usage = 0x0092u,
+        .input_len = 64u, .output_len = 64u, .interface_num = 1
+    };
+    wcscpy(info.product, L"Akko 8K Receiver");
+    ASSERT_EQ_INT(VAR_INDEP_HECATE_MOUSE_04, first_matching_variant_info(&info));
+    wcscpy(info.product, L"Other 8K Receiver");
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_HECATE_MOUSE_04);
+    wcscpy(info.product, L"Akko 8K Receiver");
+    info.interface_num = 2;
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_HECATE_MOUSE_04);
+    info.interface_num = 1;
+    info.output_len = 65u;
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_HECATE_MOUSE_04);
+    ASSERT_EQ_INT(VAR_KB_RONGYUAN_F7, first_matching_variant(0x38EEu, 0x0010u, 0xFFFFu, 0x0002u, 2));
+
+    octans_proto_reading_t r;
+    octans_reading_init(&r);
+    uint8_t response[64] = {0x04, 0x20, 0x00, 0x1A, 0x06, 0, 0, 0x00, 72, 0x01};
+    ASSERT_EQ_INT(1, octans_proto_parse_hecate_mouse04(response, sizeof(response), &r));
+    ASSERT_EQ_INT(72, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    response[7] = 0xFE;
+    ASSERT_EQ_INT(0, octans_proto_parse_hecate_mouse04(response, sizeof(response), &r));
+    response[7] = 0xFF;
+    ASSERT_EQ_INT(0, octans_proto_parse_hecate_mouse04(response, sizeof(response), &r));
+}
+
 static void test_v1232_fixes_and_adaptations(void) {
     octans_proto_reading_t r;
 
@@ -5777,6 +5806,7 @@ int main(void) {
     test_v1230_no_channel_and_leobog_live();
     test_v1230_xiaomi_m002();
     test_v1232_fixes_and_adaptations();
+    test_akko_v9_ultra();
     test_rongyuan_legacy_receiver();
     test_vgn_f1_v2_se_poll_and_merge();
     test_vgn_f1_v2_se_duplicate_display_labels();

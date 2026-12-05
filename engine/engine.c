@@ -445,6 +445,20 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
 
         if (bts[i].mac[0]) {
             snprintf(r.stable_id, sizeof(r.stable_id), "bt:%s", bts[i].mac);
+            if (_wcsicmp(bts[i].name, L"Akko BT5.1") == 0) {
+                for (size_t h = 0; h < eng->iface_count; ++h) {
+                    const octans_hid_info_t *hi = &eng->ifaces[h];
+                    char hid_mac[16];
+                    if (!hi->is_bluetooth || hi->vid != 0x320Fu || hi->pid != 0x6523u ||
+                        hi->usage_page != 0x0001u || hi->usage != 0x0002u ||
+                        !octans_bt_extract_mac(hi->path, hid_mac) ||
+                        strcmp(hid_mac, bts[i].mac) != 0) continue;
+                    r.vid = hi->vid;
+                    r.pid = hi->pid;
+                    r.kind = OCTANS_DEV_MOUSE;
+                    break;
+                }
+            }
         } else {
             char inst_utf8[96];
             octans_wide_to_utf8(bts[i].instance_id, inst_utf8, sizeof(inst_utf8));

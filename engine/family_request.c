@@ -4841,6 +4841,9 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
             return 0;
         }
     }
+    if (e->variant == VAR_INDEP_HECATE_MOUSE_04 && vid == 0x38EEu && pid == 0x000Fu &&
+        (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u ||
+         info->output_len != 64u || _wcsicmp(info->product, L"Akko 8K Receiver") != 0)) return 0;
     if (e->variant == VAR_INDEP_HECATE_MOUSE_04 && up == 0u &&
         (info->is_system_exclusive || info->usage_page < 0xFF00u ||
          info->input_len < 64u || info->output_len < 64u)) {
