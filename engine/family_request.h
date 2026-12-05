@@ -27,6 +27,25 @@ void octans_proto_build_razer_kitty_v3(uint8_t cmd_id, int wireless, uint8_t out
 int octans_proto_parse_razer_kitty_v3(const uint8_t *buf, size_t len, uint8_t cmd_id, uint8_t *out_val);
 int octans_proto_parse_razer_bsv2_2020(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 
+/* Razer Barracuda X 2.4G dongle (1532:0552, Macronix bridge -> Airoha RACE, Report ID 0x01). */
+void octans_proto_build_razer_race(uint8_t group, uint8_t seq, const uint8_t body[3], uint8_t out64[64]);
+/** Find the "PI" answer to (group, seq); fills status and, when present, the battery millivolts. */
+int octans_proto_parse_razer_race(const uint8_t *buf,
+                                  size_t len,
+                                  uint8_t group,
+                                  uint8_t seq,
+                                  uint8_t *out_status,
+                                  uint16_t *out_mv);
+/** Plausible cell voltage. With the headset off the dongle still answers, with ~250 mV. */
+int octans_proto_razer_race_mv_ok(uint16_t mv);
+/** Charging evidence from the sample spread (no flag travels over the 2.4G link):
+ * 0 = on battery, 1 = weak (spread only: needs two consecutive polls), 2 = strong (top-of-charge). */
+int octans_proto_razer_race_charge_evidence(const uint16_t *mv, size_t n);
+/** Charging state for the next poll; *weak_seen carries the unconfirmed weak evidence over. */
+int octans_proto_razer_race_charge_next(int prev_charging, int *weak_seen, int evidence);
+/** Keep the last discharging level while the charge lift would read too high. */
+int octans_proto_razer_race_baseline(int baseline, int level, int charging);
+
 void octans_proto_build_sinowealth(uint8_t page, uint8_t cmd, uint8_t out65[65]);
 int octans_proto_parse_sinowealth(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 

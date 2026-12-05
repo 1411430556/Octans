@@ -69,7 +69,7 @@ static void test_checksums_and_curves(void) {
     ASSERT_EQ_INT(35, octans_mv_to_percent(3765, CURVE_SOLAAR_13PT)); /* midpoint between 3751(30) and 3778(40) */
     ASSERT_EQ_INT(45, octans_mv_to_percent(3795, CURVE_SOLAAR_13PT)); /* midpoint between 3778(40) and 3811(50) */
     ASSERT_EQ_INT(50, octans_mv_to_percent(3817, CURVE_LOGI_G535));
-    ASSERT_EQ_INT(35, octans_mv_to_percent(3780, CURVE_AIROHA_BARRACUDA));
+    ASSERT_EQ_INT(28, octans_mv_to_percent(3780, CURVE_AIROHA_BARRACUDA));
 }
 
 static void test_hidpp(void) {
