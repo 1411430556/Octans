@@ -35,6 +35,7 @@ typedef struct octans_proto_reading {
     int8_t signal_percent;   /**< 0..100, or -1 if unavailable */
     uint8_t is_estimated;    /**< 1 if curve/step estimated */
     uint8_t link_online;     /**< Receiver confirmed the wireless link even without a battery reply. */
+    uint8_t merge_by_stable_id; /**< Use the receiver identity when the model name depends on a live reply. */
     char source_tag[32];     /**< Diagnostic protocol tag */
 } octans_proto_reading_t;
 

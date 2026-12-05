@@ -2693,6 +2693,37 @@ static void test_tier2_70plus_brands(void) {
     ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
     uint8_t gs_idle[64] = {0x12}; /* all-zero sticks = idle dongle, must reject */
     ASSERT_EQ_INT(0, octans_proto_parse_gamesir_c2(gs_idle, sizeof(gs_idle), &r));
+    octans_hid_info_t g7 = {
+        .vid = 0x3537u, .pid = 0x10C8u, .interface_num = 1,
+        .usage_page = 0xFFF0u, .usage = 0x0040u, .input_len = 64u, .output_len = 64u
+    };
+    ASSERT_EQ_INT(VAR_INDEP_GAMESIR_C2, first_matching_variant_info(&g7));
+    g7.interface_num = 0;
+    ASSERT_TRUE(first_matching_variant_info(&g7) != VAR_INDEP_GAMESIR_C2);
+    g7.interface_num = 1;
+    g7.pid = 0x10C7u;
+    ASSERT_TRUE(first_matching_variant_info(&g7) != VAR_INDEP_GAMESIR_C2);
+    g7.pid = 0x10C8u;
+    g7.output_len = 65u;
+    ASSERT_TRUE(first_matching_variant_info(&g7) != VAR_INDEP_GAMESIR_C2);
+    g7.output_len = 64u;
+    g7.feature_len = 64u;
+    ASSERT_TRUE(first_matching_variant_info(&g7) != VAR_INDEP_GAMESIR_C2);
+    octans_reading_init(&r);
+    r.vid = g7.vid; r.pid = g7.pid;
+    ASSERT_EQ_INT(1, octans_proto_parse_gamesir_c2(gs_c2, sizeof(gs_c2), &r));
+    ASSERT_EQ_INT(64, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    gs_c2[35] = 2u;
+    ASSERT_EQ_INT(1, octans_proto_parse_gamesir_c2(gs_c2, sizeof(gs_c2), &r));
+    ASSERT_EQ_INT(OCTANS_PWR_UNKNOWN, r.power_state);
+    r.pid = 0x100Bu;
+    ASSERT_EQ_INT(1, octans_proto_parse_gamesir_c2(gs_c2, sizeof(gs_c2), &r));
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    r.pid = g7.pid;
+    gs_c2[36] = 0xFFu;
+    ASSERT_EQ_INT(0, octans_proto_parse_gamesir_c2(gs_c2, sizeof(gs_c2), &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_gamesir_c2(gs_idle, sizeof(gs_idle), &r));
     uint8_t gs_n2l[65] = {0};
     gs_n2l[1] = 0x01u; gs_n2l[19] = 78u;
     octans_reading_init(&r);
@@ -3116,6 +3147,28 @@ static void test_v1213_valkyrie_eweadn_rapoo(void) {
     octans_reading_init(&r);
     ASSERT_EQ_INT(1, octans_proto_parse_eweadn_freq(fq_c_any, sizeof(fq_c_any), &r));
     ASSERT_EQ_INT(53, r.battery_percent);
+
+    /* #91 X23 SE has two 64-byte F0 revisions. Their battery replies have different offsets. */
+    uint8_t se_a[64] = {0xF0, 0xAA, 0x30, 0x01, 0x0B, 0x2E, 0x01, 0x01, 0x01, 82u, 0u};
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn_x23se(se_a, sizeof(se_a), 0, &r));
+    ASSERT_EQ_INT(82, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn_x23se(se_a, sizeof(se_a), 1, &r));
+    ASSERT_EQ_INT(1, octans_proto_parse_eweadn_x23se(fq_c_rid, sizeof(fq_c_rid), 1, &r));
+    ASSERT_EQ_INT(64, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn_x23se(fq_c_rid, sizeof(fq_c_rid), 0, &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn_x23se(fq_c_any, sizeof(fq_c_any), 1, &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn_x23se(fq_c_rid, sizeof(fq_c_rid) - 1, 1, &r));
+    fq_c_rid[1] = 0xEDu; /* Mouse status notification, not a battery sample. */
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn_x23se(fq_c_rid, sizeof(fq_c_rid), 1, &r));
+    se_a[9] = 0xFFu;
+    ASSERT_EQ_INT(0, octans_proto_parse_eweadn_x23se(se_a, sizeof(se_a), 0, &r));
+    octans_hid_info_t se = {.vid = 0xA8A5u, .pid = 0x2255u, .usage_page = 0xFF01u, .usage = 0x0010u};
+    wcscpy(se.product, L"EWEADN X23SE");
+    ASSERT_EQ_INT(1, octans_proto_skip_generic_iface(&se));
+    wcscpy(se.product, L"EWEADN X23 Pro");
+    ASSERT_EQ_INT(0, octans_proto_skip_generic_iface(&se));
 
     /* 6. EWEADN X23 Pro yuandaxin (04F3:026F / 026E) Input Report 0x04 */
     /* Real receiver descriptor: the 0x04 push lives on the 0x000A input collection (IN=32, MI=01);
@@ -4095,6 +4148,24 @@ static void test_v1224_issues_batch(void) {
     info.interface_num = 3; info.input_len = 33u; info.output_len = 33u;
     wcscpy(info.product, L"GS3104T-PRO 2.4G");
     ASSERT_EQ_INT((int)VAR_INDEP_LANGTU_20, first_matching_variant_info(&info));
+
+    /* #81 GS3108T-PRO old receiver shares the ID with the USB keyboard and other models. */
+    octans_hid_info_t gs3108 = {
+        .vid = 0x05ACu, .pid = 0x024Fu, .usage_page = 0xFF60u, .usage = 0x0061u,
+        .input_len = 33u, .output_len = 33u, .interface_num = 3
+    };
+    wcscpy(gs3108.product, L"GS3108T-PRO 2.4G");
+    ASSERT_EQ_INT(VAR_INDEP_LANGTU_20, first_matching_variant_info(&gs3108));
+    wcscpy(gs3108.product, L"GS3108T-PRO");
+    ASSERT_TRUE(first_matching_variant_info(&gs3108) != VAR_INDEP_LANGTU_20);
+    wcscpy(gs3108.product, L"2.4G Dongle");
+    ASSERT_TRUE(first_matching_variant_info(&gs3108) != VAR_INDEP_LANGTU_20);
+    wcscpy(gs3108.product, L"GS3108T-PRO 2.4G");
+    gs3108.interface_num = 4;
+    ASSERT_TRUE(first_matching_variant_info(&gs3108) != VAR_INDEP_LANGTU_20);
+    gs3108.interface_num = 3;
+    gs3108.output_len = 65u;
+    ASSERT_TRUE(first_matching_variant_info(&gs3108) != VAR_INDEP_LANGTU_20);
     info.interface_num = 4; info.usage_page = 0xFF59u; info.input_len = 65u; info.output_len = 65u;
     ASSERT_EQ_INT((int)VAR_INDEP_AULA_KBD_AA, first_matching_variant_info(&info));
     const uint8_t ganss_reply[33] = {0x00u, 0x20u, 0x01u, 0x00u, 75u};
@@ -4945,17 +5016,13 @@ static void test_v1231_issues_batch(void) {
     }
     ASSERT_EQ_INT(0, hits_compx);
 
-    uint8_t b87_psd[20] = {0x13, 0x05, 0x01, 0, 0x0A, 0x03, 0, 0, 0, 0x01, 0x54,
-                           0, 0, 0x10, 0, 0, 0, 0, 0, 0x8B};
-    ASSERT_TRUE(octans_proto_is_b87_psd(b87_psd, sizeof(b87_psd)));
-    ASSERT_TRUE(!octans_proto_is_b87_psd(b87_psd, sizeof(b87_psd) - 1));
-    b87_psd[10] = 0xC5;
-    ASSERT_TRUE(!octans_proto_is_b87_psd(b87_psd, sizeof(b87_psd)));
-    b87_psd[19] = octans_crc_sum_range(b87_psd, 0, 18);
-    ASSERT_TRUE(octans_proto_is_b87_psd(b87_psd, sizeof(b87_psd)));
-    b87_psd[10] = 0x55;
-    b87_psd[19] = octans_crc_sum_range(b87_psd, 0, 18);
-    ASSERT_TRUE(!octans_proto_is_b87_psd(b87_psd, sizeof(b87_psd)));
+    uint8_t b87_feature[8] = {0x06, 0x00, 0x02, 0x00, 0xF0, 0x00, 0x7C, 0xEB};
+    ASSERT_TRUE(octans_proto_is_b87_feature(b87_feature, sizeof(b87_feature)));
+    ASSERT_TRUE(!octans_proto_is_b87_feature(b87_feature, sizeof(b87_feature) - 1));
+    b87_feature[1] = 0x4A;
+    ASSERT_TRUE(octans_proto_is_b87_feature(b87_feature, sizeof(b87_feature)));
+    b87_feature[6] = 0x78;
+    ASSERT_TRUE(!octans_proto_is_b87_feature(b87_feature, sizeof(b87_feature)));
 
     info.vid = 0x258Au; info.pid = 0x0199u;
     info.usage_page = 0xFF00u; info.usage = 1;
@@ -5898,6 +5965,147 @@ static void test_togar_t9_wired(void) {
     ASSERT_TRUE(first_matching_variant_info(&info) != VAR_KB_TOGAR_T9);
 }
 
+static void test_eweadn_s9(void) {
+    /* DeviceDriver.exe queries link state and two information pages in order. */
+    static const uint8_t expected[][64] = {
+        {0x03u, 0x98u, 0x50u, 0x00u, 0x01u, 0x47u},
+        {0x03u, 0x21u, 0x50u, 0x00u, 0x02u, 0x4Fu, 0x80u},
+        {0x03u, 0x22u, 0x50u, 0x00u, 0x02u, 0x4Fu, 0x81u}
+    };
+    static const uint8_t pages[] = {0u, 0x80u, 0x81u};
+    uint8_t req[64];
+    for (size_t i = 0; i < sizeof(pages); ++i) {
+        octans_proto_build_eweadn_s9(pages[i], req);
+        ASSERT_EQ_INT(0, memcmp(expected[i], req, sizeof(req)));
+    }
+
+    octans_proto_reading_t r;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_decode_eweadn_s9_power(64u, &r));
+    ASSERT_EQ_INT(64, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(1, octans_proto_decode_eweadn_s9_power(0x80u | 73u, &r));
+    ASSERT_EQ_INT(73, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    ASSERT_EQ_INT(1, octans_proto_decode_eweadn_s9_power(0x80u | 100u, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(0, octans_proto_decode_eweadn_s9_power(0xFFu, &r));
+
+    /* An offline reply has only the receiver's name. It must update the same card. */
+    r.vid = 0x372Eu;
+    r.pid = 0x1026u;
+    r.kind = OCTANS_DEV_MOUSE;
+    r.conn = OCTANS_CONN_DONGLE_24G;
+    r.merge_by_stable_id = 1;
+    strcpy(r.stable_id, "372e:s9-receiver");
+    wcscpy(r.name, L"EWEADN S9 Pro");
+    octans_merge_state_t merge;
+    octans_device_view_t views[2];
+    octans_merge_init(&merge);
+    octans_merge_apply(&merge, &r, 1u, 1000u);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&merge, views, 2u));
+    ASSERT_EQ_INT(0, wcscmp(views[0].name, L"EWEADN S9 Pro"));
+    r.valid = 0;
+    r.offline = 1;
+    r.link_online = 0;
+    wcscpy(r.name, L"EWEADN S9");
+    octans_merge_apply(&merge, &r, 1u, 2000u);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&merge, views, 2u));
+    ASSERT_EQ_INT(OCTANS_PWR_OFFLINE, views[0].power_state);
+    ASSERT_EQ_INT(0, wcscmp(views[0].name, L"EWEADN S9 Pro"));
+
+    octans_hid_info_t info = {
+        .vid = 0x372Eu, .pid = 0x1026u, .interface_num = 2,
+        .usage_page = 0xFF00u, .usage = 1u, .feature_len = 64u
+    };
+    wcscpy(info.product, L"EWEADN S9");
+    ASSERT_EQ_INT(VAR_INDEP_EWEADN_S9, first_matching_variant_info(&info));
+    info.is_bluetooth = 1;
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_EWEADN_S9);
+    info.is_bluetooth = 0;
+    info.feature_len = 63;
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_EWEADN_S9);
+    info.feature_len = 64;
+    info.pid = 0x1029;
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_EWEADN_S9);
+    info.pid = 0x1026;
+    ASSERT_EQ_INT(1, octans_proto_skip_generic_iface(&info));
+    wcscpy(info.product, L"EWEADN S7Max");
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_EWEADN_S9);
+    ASSERT_EQ_INT(0, octans_proto_skip_generic_iface(&info));
+    wcscpy(info.product, L"EWEADN S9");
+    info.usage_page = 0xFF06;
+    info.feature_len = 0;
+    info.input_len = 32;
+    info.output_len = 64;
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_EWEADN_S9);
+    info.vid = 0x089D;
+    info.pid = 0x062F;
+    info.usage_page = 0xFF01;
+    info.usage = 0x0010;
+    info.input_len = 33;
+    info.output_len = 33;
+    ASSERT_EQ_INT(VAR_EWEADN_0X30, first_matching_variant_info(&info));
+}
+
+static void test_razer_kitty_v3(void) {
+    uint8_t req[64];
+    const uint8_t wireless_request[64] = {
+        0x02u, 0u, 0x60u, 0u, 0u, 0u, 0x04u, 0u, 0u, 0x80u, 0x21u, [62] = 0xC7u
+    };
+    const uint8_t wired_request[64] = {
+        0x02u, 0u, 0x60u, 0u, 0u, 0u, 0x04u, 0u, 0u, 0u, 0x2Au, [62] = 0x4Cu
+    };
+    octans_proto_build_razer_kitty_v3(0x21u, 1, req);
+    ASSERT_EQ_INT(0, memcmp(wireless_request, req, sizeof(req)));
+    octans_proto_build_razer_kitty_v3(0x2Au, 0, req);
+    ASSERT_EQ_INT(0, memcmp(wired_request, req, sizeof(req)));
+
+    uint8_t response[64] = {
+        0x02u, 0x02u, 0x60u, 0u, 0u, 0u, 0x04u, 0u, 0u, 0x80u, 0x21u, 0x01u, 0x01u, 65u
+    };
+    uint8_t value = 0u;
+    ASSERT_EQ_INT(1, octans_proto_parse_razer_kitty_v3(response, sizeof(response), 0x21u, &value));
+    ASSERT_EQ_INT(65, value);
+    ASSERT_EQ_INT(0, octans_proto_parse_razer_kitty_v3(response, sizeof(response), 0x2Au, &value));
+    response[13] = 0xFFu;
+    ASSERT_EQ_INT(0, octans_proto_parse_razer_kitty_v3(response, sizeof(response), 0x21u, &value));
+    response[10] = 0x2Au;
+    response[13] = 1u;
+    ASSERT_EQ_INT(1, octans_proto_parse_razer_kitty_v3(response, sizeof(response), 0x2Au, &value));
+    ASSERT_EQ_INT(1, value);
+    response[13] = 0u;
+    ASSERT_EQ_INT(1, octans_proto_parse_razer_kitty_v3(response, sizeof(response), 0x2Au, &value));
+    ASSERT_EQ_INT(0, value);
+    response[11] = 0x02u;
+    ASSERT_EQ_INT(0, octans_proto_parse_razer_kitty_v3(response, sizeof(response), 0x2Au, &value));
+    response[11] = 0x01u;
+    response[2] = 0xF0u;
+    ASSERT_EQ_INT(0, octans_proto_parse_razer_kitty_v3(response, sizeof(response), 0x2Au, &value));
+    response[2] = 0x60u;
+    response[1] = 0x05u;
+    ASSERT_EQ_INT(0, octans_proto_parse_razer_kitty_v3(response, sizeof(response), 0x2Au, &value));
+
+    octans_hid_info_t info = {
+        .vid = 0x1532u, .pid = 0x0588u, .interface_num = 5, .usage_page = 0xFF14u, .usage = 1u,
+        .input_len = 64u, .output_len = 64u, .feature_len = 9u
+    };
+    ASSERT_EQ_INT(VAR_RAZER_KITTY_V3, first_matching_variant_info(&info));
+    info.pid = 0x0587u;
+    ASSERT_EQ_INT(VAR_RAZER_KITTY_V3, first_matching_variant_info(&info));
+    info.interface_num = 4;
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_RAZER_KITTY_V3);
+    info.interface_num = 5;
+    info.usage_page = 0xFF13u;
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_RAZER_KITTY_V3);
+    info.usage_page = 0xFF14u;
+    info.output_len = 62u;
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_RAZER_KITTY_V3);
+    info.pid = 0x057Au;
+    info.usage = 0u;
+    ASSERT_EQ_INT(VAR_RAZER_PA_HEADSET, first_matching_variant_info(&info));
+}
+
 int main(void) {
     test_delux_m900_and_cmk75();
     test_togar_t9_wired();
@@ -5961,6 +6169,8 @@ int main(void) {
     test_r98_generic_protocol_exclusion();
     test_lenovo_m6x_pro_receivers();
     test_ikf_v11_pro_2_feature_battery();
+    test_eweadn_s9();
+    test_razer_kitty_v3();
 
     printf("test_engine: %d/%d assertions passed\n",
            g_tests_run - g_tests_failed, g_tests_run);

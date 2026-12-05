@@ -80,6 +80,29 @@ int octans_proto_parse_razer_pa(const uint8_t *buf, size_t len, uint8_t cmd_id, 
     return 0;
 }
 
+void octans_proto_build_razer_kitty_v3(uint8_t cmd_id, int wireless, uint8_t out64[64]) {
+    /* Synapse AudioBastet inherits the AudioBillieT2 USB battery queries. */
+    memset(out64, 0, 64u);
+    out64[0] = 0x02u;
+    out64[2] = 0x60u;
+    out64[6] = 0x04u;
+    out64[9] = wireless ? 0x80u : 0u;
+    out64[10] = cmd_id;
+    out64[62] = octans_crc_xor(out64, 0u, 61u);
+}
+
+static int is_razer_kitty_v3_reply(const uint8_t *buf, size_t len, uint8_t cmd_id) {
+    return buf && len == 64u && buf[0] == 0x02u && buf[2] == 0x60u &&
+           buf[10] == cmd_id && buf[11] == 0x01u;
+}
+
+int octans_proto_parse_razer_kitty_v3(const uint8_t *buf, size_t len, uint8_t cmd_id, uint8_t *out_val) {
+    if (!out_val || !is_razer_kitty_v3_reply(buf, len, cmd_id) || buf[1] != 0x02u || buf[12] != 1u) return 0;
+    if ((cmd_id == 0x21u && buf[13] > 100u) || (cmd_id == 0x2Au && buf[13] > 1u)) return 0;
+    *out_val = buf[13];
+    return 1;
+}
+
 int octans_proto_parse_razer_bsv2_2020(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
     static const uint8_t enc_prefix[9] = {
         OCTANS_ENC8(0xFF, 20), OCTANS_ENC8(0x0F, 21), OCTANS_ENC8(0x05, 22),
@@ -1899,15 +1922,6 @@ void octans_proto_build_mchose_by_wireless(uint8_t out20[20]) {
     out20[1] = 0x4Au; /* getBattery command */
     out20[2] = 0x01u;
     out20[19] = octans_crc_sum_range(out20, 0u, 18u); /* 0x5E checksum */
-}
-
-int octans_proto_is_b87_psd(const uint8_t *buf, size_t len) {
-    /* B87's two model signatures in the official Windows driver's KB.ini files. */
-    static const uint8_t prefix[] = {0x13u, 0x05u, 0x01u, 0x00u, 0x0Au,
-                                     0x03u, 0x00u, 0x00u, 0x00u, 0x01u};
-    return buf && len == 20u && memcmp(buf, prefix, sizeof(prefix)) == 0 &&
-           (buf[10] == 0x54u || buf[10] == 0xC5u) &&
-           buf[19] == octans_crc_sum_range(buf, 0u, 18u);
 }
 
 int octans_proto_parse_mchose_by(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out) {
@@ -3768,11 +3782,18 @@ int octans_proto_parse_moondrop_gm01(const uint8_t *buf, size_t len, uint8_t cmd
 int octans_proto_parse_gamesir_c2(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
     if (!buf || !out || len < 37u || buf[0] != 0x12u) return 0;
     if ((buf[1] | buf[2] | buf[3] | buf[4]) == 0u) return 0;
+    int g7_receiver = out->vid == 0x3537u && out->pid == 0x10C8u;
+    if (g7_receiver && (len != 64u || buf[36] > 100u)) return 0;
     uint8_t chg = buf[35];
     uint8_t lvl = buf[36] > 100u ? 100u : buf[36];
     out->battery_percent = (int8_t)lvl;
-    out->power_state = (chg == 0u) ? OCTANS_PWR_DISCHARGING
-                     : ((chg == 2u) ? OCTANS_PWR_FULL : OCTANS_PWR_CHARGING);
+    if (g7_receiver) {
+        out->power_state = chg == 1u ? OCTANS_PWR_CHARGING : OCTANS_PWR_UNKNOWN;
+        if (chg == 0u) out->power_state = OCTANS_PWR_DISCHARGING;
+    } else {
+        out->power_state = (chg == 0u) ? OCTANS_PWR_DISCHARGING
+                         : ((chg == 2u) ? OCTANS_PWR_FULL : OCTANS_PWR_CHARGING);
+    }
     out->valid = 1;
     return 1;
 }
@@ -4081,6 +4102,26 @@ int octans_proto_parse_valkyrie_par(const uint8_t *buf, size_t len, octans_proto
     return 1;
 }
 
+void octans_proto_build_eweadn_s9(uint8_t page, uint8_t out64[64]) {
+    memset(out64, 0, 64u);
+    out64[0] = 0x03u;
+    out64[2] = 0x50u;
+    out64[4] = page ? 0x02u : 0x01u;
+    out64[5] = page ? 0x4Fu : 0x47u;
+    out64[6] = page;
+    out64[1] = octans_crc_sum_range(out64, 2u, 63u);
+}
+
+int octans_proto_decode_eweadn_s9_power(uint8_t raw, octans_proto_reading_t *out) {
+    uint8_t level = raw & 0x7Fu;
+    if (level > 100u) return 0;
+    out->battery_percent = (int8_t)level;
+    out->power_state = (raw & 0x80u) ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
+    out->link_online = 1;
+    out->valid = 1;
+    return 1;
+}
+
 void octans_proto_build_eweadn_freq(int scheme_c, uint8_t out65[65]) {
     if (!out65) return;
     memset(out65, 0, 65u);
@@ -4129,6 +4170,20 @@ int octans_proto_parse_eweadn_freq(const uint8_t *buf, size_t len, octans_proto_
     if (lvl == 0u || lvl > 100u || chg > 2u) return 0;
     out->battery_percent = (int8_t)lvl;
     out->power_state = (chg != 0u) ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
+    out->valid = 1;
+    return 1;
+}
+
+int octans_proto_parse_eweadn_x23se(const uint8_t *buf, size_t len, int scheme_c, octans_proto_reading_t *out) {
+    if (!buf || !out || len != 64u || buf[0] != 0xF0u) return 0;
+    /* Both revisions use report ID F0. The older revision also has an inner AA/F0 header. */
+    size_t cmd = scheme_c ? 1u : 2u;
+    if (buf[cmd] != 0x30u || (!scheme_c && buf[1] != 0xAAu && buf[1] != 0xF0u)) return 0;
+    uint8_t level = buf[cmd + 7u];
+    uint8_t charging = buf[cmd + 8u];
+    if (level > 100u || charging == 0xFFu) return 0;
+    out->battery_percent = (int8_t)level;
+    out->power_state = charging ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
     out->valid = 1;
     return 1;
 }
@@ -4706,6 +4761,7 @@ int octans_proto_parse_indep(const uint8_t *buf,
 /* ---- Live interface matcher & runner ---- */
 
 int octans_proto_skip_generic(uint16_t vid, uint16_t pid) {
+    if (vid == 0x1532u) return pid == 0x0587u || pid == 0x0588u;
     if (vid == 0x391Du) return pid == 0x1A16u || pid == 0x1019u;
     if (vid == 0x17EFu) return pid == 0x61B8u || pid == 0x61E0u;
     if (vid == 0x25A7u) return pid == 0xFA70u;
@@ -4726,6 +4782,16 @@ int octans_proto_skip_generic(uint16_t vid, uint16_t pid) {
     }
 }
 
+static int is_eweadn_x23se(const octans_hid_info_t *info) {
+    return info->vid == 0xA8A5u && info->pid == 0x2255u &&
+           _wcsicmp(info->product, L"EWEADN X23SE") == 0;
+}
+
+int octans_proto_skip_generic_iface(const octans_hid_info_t *info) {
+    return octans_proto_skip_generic(info->vid, info->pid) || is_eweadn_x23se(info) ||
+           (info->vid == 0x372Eu && info->pid == 0x1026u && _wcsicmp(info->product, L"EWEADN S9") == 0);
+}
+
 static int is_atk_phantom_8k_interface(const octans_hid_info_t *info) {
     return info->vid == 0x373Bu && info->pid == 0x12F5u && info->interface_num == 3 &&
            info->usage_page == 0xFF05u && info->usage == 0x0001u && !info->is_bluetooth &&
@@ -4741,7 +4807,7 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     uint16_t u   = octans_dec16(e->usage, 4u);
     if (vid != 0xFFFFu && vid != info->vid) return 0;
     if (pid != 0xFFFFu && pid != info->pid) return 0;
-    if (pid == 0xFFFFu && !info->is_bluetooth && octans_proto_skip_generic(info->vid, info->pid)) return 0;
+    if (pid == 0xFFFFu && !info->is_bluetooth && octans_proto_skip_generic_iface(info)) return 0;
     if (up != 0u && up != info->usage_page) return 0;
     if (u != 0u && u != info->usage) return 0;
     if (e->variant == VAR_ATK_PHANTOM_8K) return is_atk_phantom_8k_interface(info);
@@ -4757,6 +4823,12 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
         (info->is_bluetooth || info->is_system_exclusive || info->feature_len != 33u)) return 0;
     if (e->variant == VAR_INDEP_LENOVO_M6X_PRO_8K &&
         (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u || info->output_len != 64u)) return 0;
+    if (e->variant == VAR_INDEP_GAMESIR_C2 && vid == 0x3537u && pid == 0x10C8u &&
+        (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u ||
+         info->output_len != 64u || info->feature_len != 0u)) return 0;
+    if (e->variant == VAR_RAZER_KITTY_V3 &&
+        (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u ||
+         info->output_len != 64u || info->feature_len != 9u)) return 0;
     if (e->variant == VAR_INDEP_DARMOSHARK_V2 &&
         (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u || info->output_len != 64u)) return 0;
     if (e->variant == VAR_INDEP_HP_E1LV &&
@@ -4775,6 +4847,10 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
         return 0;
     }
     if (e->variant == VAR_ROG_AVNERA_HS && info->usage_page < 0xFF00u && info->feature_len < 64u) return 0;
+    if (e->variant == VAR_INDEP_EWEADN_S9 &&
+        (info->is_bluetooth || info->is_system_exclusive || info->feature_len != 64u ||
+         info->input_len != 0u || info->output_len != 0u ||
+         _wcsicmp(info->product, L"EWEADN S9") != 0)) return 0;
     /* EWEADN yuandaxin: the 0x04 push needs an Input report; the Feature-only trigger sibling is
      * located by the runner, and the system-exclusive mouse/keyboard collections are rejected there. */
     if (e->variant == VAR_INDEP_EWEADN_YDX && info->input_len < 6u) return 0;
@@ -4901,7 +4977,13 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     if (e->variant == VAR_INDEP_LANGTU_20) {
         if (info->is_system_exclusive || info->usage_page < 0xFF00u) return 0;
         if (strcmp(e->brand, "GANSS") == 0) {
-            if (!wstr_contains_ascii_nocase(info->product, "3104")) return 0;
+            if (up == 0xFF60u) {
+                if (info->is_bluetooth || info->interface_num != 3 || info->input_len != 33u ||
+                    info->output_len != 33u || info->feature_len != 0u ||
+                    _wcsicmp(info->product, L"GS3108T-PRO 2.4G") != 0) return 0;
+            } else if (!wstr_contains_ascii_nocase(info->product, "3104")) {
+                return 0;
+            }
         } else if (strcmp(e->brand, "AULA") == 0) {
             if (!wstr_contains_ascii_nocase(info->product, "F98")) return 0;
         } else if (strcmp(e->brand, "Valkyrie") == 0) {
@@ -4963,53 +5045,60 @@ static size_t usb_hid_instance_prefix(const wchar_t *path, const wchar_t **start
     return (size_t)(collection - *start);
 }
 
-int octans_proto_is_b87_receiver(const octans_hid_info_t *info,
-                                 const octans_hid_info_t *ifaces, size_t count) {
-    if (info->vid != 0x3554u || info->pid != 0xFA09u || info->is_bluetooth ||
-        info->interface_num != 1 || info->usage_page != 0xFF02u || info->usage != 0x0002u ||
-        info->input_len != 20u || info->output_len != 20u || info->feature_len ||
-        _wcsicmp(info->manufacturer, L"CX") != 0 ||
-        _wcsicmp(info->product, L"2.4G Wireless Receiver") != 0) return 0;
+int octans_proto_is_b87_feature(const uint8_t *buf, size_t len) {
+    /* #58 captured the same receiver identifier with the previous query stored in byte 1. */
+    static const uint8_t id[] = {0x02, 0x00, 0xF0, 0x00, 0x7C, 0xEB};
+    return buf && len == 8u && buf[0] == 0x06u && (buf[1] == 0u || buf[1] == 0x4Au) &&
+           memcmp(buf + 2, id, sizeof(id)) == 0;
+}
 
-    const wchar_t *instance;
-    size_t instance_len = usb_hid_instance_prefix(info->path, &instance);
-    if (!instance_len) return 0;
+static int is_b87_receiver_interface(const octans_hid_info_t *info) {
+    return info->vid == 0x3554u && info->pid == 0xFA09u && !info->is_bluetooth &&
+           info->interface_num == 1;
+}
 
+static int is_b87_receiver_collection(const octans_hid_info_t *info,
+                                      const wchar_t *instance, size_t instance_len) {
+    const wchar_t *candidate;
+    return is_b87_receiver_interface(info) &&
+           usb_hid_instance_prefix(info->path, &candidate) == instance_len &&
+           _wcsnicmp(instance, candidate, instance_len) == 0;
+}
+
+void octans_proto_exclude_b87_receivers(const octans_hid_info_t *ifaces,
+                                        size_t count, uint8_t *excluded) {
+    memset(excluded, 0, count * sizeof(*excluded));
     for (size_t i = 0; i < count; ++i) {
-        const octans_hid_info_t *sibling = &ifaces[i];
-        if (sibling->vid != info->vid || sibling->pid != info->pid ||
-            sibling->interface_num != 1 || sibling->usage_page != 0xFF04u ||
-            sibling->usage != 0x0002u || sibling->feature_len != 8u ||
-            sibling->input_len || sibling->output_len || sibling->is_bluetooth) continue;
+        const octans_hid_info_t *control = &ifaces[i];
+        if (excluded[i] || !is_b87_receiver_interface(control) ||
+            control->usage_page != 0xFF02u || control->usage != 0x0002u ||
+            control->input_len != 20u || control->output_len != 20u || control->feature_len ||
+            _wcsicmp(control->manufacturer, L"CX") != 0 ||
+            _wcsicmp(control->product, L"2.4G Wireless Receiver") != 0) continue;
 
-        const wchar_t *sibling_instance;
-        if (usb_hid_instance_prefix(sibling->path, &sibling_instance) != instance_len ||
-            _wcsnicmp(instance, sibling_instance, instance_len) != 0) continue;
+        const wchar_t *instance;
+        size_t instance_len = usb_hid_instance_prefix(control->path, &instance);
+        if (!instance_len) continue;
+        for (size_t j = 0; j < count; ++j) {
+            const octans_hid_info_t *feature_iface = &ifaces[j];
+            if (feature_iface->usage_page != 0xFF04u || feature_iface->usage != 0x0002u ||
+                feature_iface->feature_len != 8u || feature_iface->input_len || feature_iface->output_len ||
+                !is_b87_receiver_collection(feature_iface, instance, instance_len)) continue;
 
-        /* Check the read-only Feature report observed on the B87 hardware before
-         * sending its GetPSD request. The model in the reply decides whether to skip polling. */
-        static const uint8_t receiver_feature[] = {0x06, 0x00, 0x02, 0x00, 0xF0, 0x00, 0x7C, 0xEB};
-        octans_hid_dev_t dev;
-        if (octans_hid_open(sibling->path, 0, 0, &dev) != 0) return 0;
-        uint8_t feature[sizeof(receiver_feature)];
-        int n = octans_hid_get_feature(&dev, 0x06u, feature, sizeof(feature));
-        octans_hid_close(&dev);
-        if (n != (int)sizeof(feature) || memcmp(feature, receiver_feature, sizeof(feature)) != 0) return 0;
+            /* GetPSD flashes this keyboard. Only read the validated Feature collection. */
+            octans_hid_dev_t dev;
+            if (octans_hid_open(feature_iface->path, 0, 0, &dev) != 0) continue;
+            uint8_t feature[8];
+            int n = octans_hid_get_feature(&dev, 0x06u, feature, sizeof(feature));
+            octans_hid_close(&dev);
+            if (n != (int)sizeof(feature) || !octans_proto_is_b87_feature(feature, sizeof(feature))) continue;
 
-        if (octans_hid_open(info->path, 1, 1, &dev) != 0) return 0;
-        const uint8_t get_psd[20] = {0x13u, 0x05u, 0x01u, [19] = 0x19u};
-        uint8_t reply[20];
-        n = -1;
-        if (dev.input_len == sizeof(reply) && dev.output_len == sizeof(get_psd) && dev.can_read) {
-            octans_hid_drain(&dev, 2);
-            if (octans_hid_write_output_intr_only(&dev, get_psd, sizeof(get_psd)) == 0) {
-                n = octans_hid_read_input(&dev, reply, sizeof(reply), 160u);
+            for (size_t k = 0; k < count; ++k) {
+                if (is_b87_receiver_collection(&ifaces[k], instance, instance_len)) excluded[k] = 1;
             }
+            break;
         }
-        octans_hid_close(&dev);
-        return n > 0 && octans_proto_is_b87_psd(reply, (size_t)n);
     }
-    return 0;
 }
 
 static void copy_ascii_to_wide(wchar_t *dst, size_t cap, const char *src) {
@@ -5032,6 +5121,7 @@ static void init_reading_from_entry(const proto_entry_t *e,
     r->kind = e->kind;
     r->conn = (e->flags & PROTO_F_WIRED) ? OCTANS_CONN_WIRED
             : (info->is_bluetooth ? OCTANS_CONN_BLUETOOTH : e->conn);
+    r->merge_by_stable_id = e->variant == VAR_INDEP_EWEADN_S9 && info->group_key[0];
     copy_ascii_to_wide(r->brand, 32, e->brand);
     if (e->variant == VAR_ROG_OMNI_RX || e->variant == VAR_ROG_OMNI_KB) {
         copy_ascii_to_wide(r->name, 64, e->name);
@@ -5442,6 +5532,62 @@ static int wrap_plain_parse(const uint8_t *b, size_t l, void *c, octans_proto_re
     return fn(b, l, o);
 }
 
+static int read_razer_kitty_v3_value(octans_hid_dev_t *dev, int wireless, uint8_t command, uint8_t *value) {
+    uint8_t req[64], resp[64];
+    octans_proto_build_razer_kitty_v3(command, wireless, req);
+    int retry = 1;
+    for (int attempt = 0; attempt < 2 && retry; ++attempt) {
+        if (octans_hid_write_output_intr_only(dev, req, sizeof(req)) != 0) return 0;
+        retry = 0;
+        for (int i = 0; i < 4; ++i) {
+            int n = octans_hid_read_input(dev, resp, sizeof(resp), 80u);
+            if (n < 0) return 0;
+            if (octans_proto_parse_razer_kitty_v3(resp, (size_t)n, command, value)) return 1;
+            if (is_razer_kitty_v3_reply(resp, (size_t)n, command) && (resp[1] == 1u || resp[1] == 3u)) {
+                retry = 1;
+                break;
+            }
+        }
+    }
+    return 0;
+}
+
+static int query_razer_kitty_v3(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
+    int wireless = out->conn == OCTANS_CONN_DONGLE_24G;
+    uint8_t level, charging;
+    int has_charging = read_razer_kitty_v3_value(dev, wireless, 0x2Au, &charging);
+    if (!read_razer_kitty_v3_value(dev, wireless, 0x21u, &level)) return 0;
+    out->battery_percent = (int8_t)level;
+    out->valid = 1;
+    if (has_charging) {
+        out->power_state = charging ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
+    }
+    return 1;
+}
+
+static int parse_eweadn_x23se_reply(const uint8_t *buf, size_t len, void *ctx, octans_proto_reading_t *out) {
+    return octans_proto_parse_eweadn_x23se(buf, len, *(const int *)ctx, out);
+}
+
+static int query_eweadn_x23se(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
+    uint8_t rids[8];
+    size_t rid_count = octans_hid_collect_output_rids(dev, rids, sizeof(rids));
+    if (!memchr(rids, 0xF0, rid_count)) return 0;
+
+    /* E HUB ships two X23 SE revisions under the same name. Try their distinct battery replies only. */
+    uint8_t req[65];
+    int scheme_c = 1;
+    octans_proto_build_eweadn_freq(scheme_c, req);
+    if (hid_query_tx_ctx(dev, 3, req + 1, 64u, 4, 200u, -64,
+                         parse_eweadn_x23se_reply, &scheme_c, out)) return 1;
+
+    scheme_c = 0;
+    octans_proto_build_eweadn_freq(scheme_c, req);
+    req[0] = 0xF0u;
+    return hid_query_tx_ctx(dev, 3, req, 64u, 4, 200u, -64,
+                            parse_eweadn_x23se_reply, &scheme_c, out);
+}
+
 static int parse_aula_x5_reply(const uint8_t *buf, size_t len, void *ctx, octans_proto_reading_t *out) {
     return octans_proto_parse_aula_x5_ultra(buf, len, *(const uint8_t *)ctx, out);
 }
@@ -5532,6 +5678,69 @@ static int hid_query_feat_parse(octans_hid_dev_t *dev,
                                 int (*parse)(const uint8_t *, size_t, octans_proto_reading_t *),
                                 octans_proto_reading_t *out) {
     return hid_query_feat_ctx(dev, req, flen, rid, tries, sleep_ms, min_len, wrap_plain_parse, (void *)parse, out);
+}
+
+typedef struct eweadn_s9_reply {
+    uint8_t page;
+    uint8_t value;
+    const char *name;
+} eweadn_s9_reply_t;
+
+static const uint8_t eweadn_s9_model_prefix[] = {0x09u, 0u, 0u, 0u, 0u};
+
+static const char *eweadn_s9_model_name(uint8_t id) {
+    switch (id) {
+        case 0x0Eu: return "EWEADN S9 Pro";
+        case 0x10u: return "EWEADN S9 Ultra";
+        case 0x2Au: return "EWEADN S9 Max";
+        case 0x4Au: return "EWEADN S9 Ultra+";
+        default: return NULL;
+    }
+}
+
+static int read_eweadn_s9_reply(const uint8_t *buf, size_t len, void *ctx, octans_proto_reading_t *out) {
+    (void)out;
+    eweadn_s9_reply_t *reply = (eweadn_s9_reply_t *)ctx;
+    uint8_t command = reply->page ? 0x02u : 0x01u;
+    if (len != 64u || buf[0] != 0x03u || buf[2] != 0u || buf[4] != command) return 0;
+    if (reply->page) {
+        /* Both information pages echo the same command. Only the model page carries this prefix. */
+        int is_model = memcmp(buf + 8, eweadn_s9_model_prefix, sizeof(eweadn_s9_model_prefix)) == 0;
+        if (reply->page == 0x80u) {
+            reply->name = is_model ? eweadn_s9_model_name(buf[13]) : NULL;
+            return reply->name != NULL;
+        }
+        if (is_model || (buf[6] & 0x7Fu) > 100u) return 0;
+    } else if (buf[6] > 1u) {
+        return 0;
+    }
+    reply->value = buf[6];
+    return 1;
+}
+
+static int query_eweadn_s9(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
+    uint8_t req[64];
+    eweadn_s9_reply_t reply = {0};
+    octans_proto_build_eweadn_s9(0u, req);
+    if (!hid_query_feat_ctx(dev, req, sizeof(req), req[0], 5, 50u, 64, read_eweadn_s9_reply, &reply, out)) return 0;
+    if (reply.value == 0u) {
+        out->offline = 1;
+        out->power_state = OCTANS_PWR_OFFLINE;
+        return 1;
+    }
+
+    Sleep(30u);
+    reply.page = 0x80u;
+    octans_proto_build_eweadn_s9(reply.page, req);
+    if (!hid_query_feat_ctx(dev, req, sizeof(req), req[0], 5, 50u, 64, read_eweadn_s9_reply, &reply, out)) return 0;
+
+    Sleep(30u);
+    reply.page = 0x81u;
+    octans_proto_build_eweadn_s9(reply.page, req);
+    if (!hid_query_feat_ctx(dev, req, sizeof(req), req[0], 5, 50u, 64, read_eweadn_s9_reply, &reply, out) ||
+        !octans_proto_decode_eweadn_s9_power(reply.value, out)) return 0;
+    copy_ascii_to_wide(out->name, 64, reply.name);
+    return 1;
 }
 
 static void bytech_w8k_ack_append(octans_hid_dev_t *dev,
@@ -5676,6 +5885,9 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             };
             octans_dec_bytes(req, enc_req_hdr, sizeof(enc_req_hdr), 30u);
             ok = hid_query_feat_parse(&dev, req, 64u, 0xFFu, 1, 20u, 64, octans_proto_parse_razer_bsv2_2020, out);
+        } else if (e->variant == VAR_RAZER_KITTY_V3 &&
+                   dev.input_len == 64u && dev.output_len == 64u && dev.feature_len == 9u && dev.can_read) {
+            ok = query_razer_kitty_v3(&dev, out);
         } else if (e->variant == VAR_RAZER_PA_HEADSET) {
             octans_proto_build_razer_pa(0xE1u, 0x02u, req); /* wake remote mode */
             octans_hid_write_output(&dev, req, 64u);
@@ -7272,7 +7484,14 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 64u;
             memset(req, 0, olen);
             req[0] = 0x0Fu; req[1] = 0xF2u;
-            ok = hid_query_out_parse(&dev, req, olen, 10, 80u, 37, octans_proto_parse_gamesir_c2, out);
+            if (info->pid == 0x10C8u && info->vid == 0x3537u) {
+                if (dev.input_len == 64u && dev.output_len == 64u) {
+                    ok = hid_query_tx_ctx(&dev, 3, req, olen, 10, 80u, 64,
+                                          wrap_plain_parse, (void *)octans_proto_parse_gamesir_c2, out);
+                }
+            } else {
+                ok = hid_query_out_parse(&dev, req, olen, 10, 80u, 37, octans_proto_parse_gamesir_c2, out);
+            }
         } else if (e->variant == VAR_INDEP_GAMESIR_N2L && dev.output_len >= 65u && dev.can_read) {
             size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 65u;
             memset(req, 0, olen);
@@ -7477,8 +7696,18 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             size_t flen = (dev.feature_len <= 65u) ? dev.feature_len : 65u;
             octans_proto_build_mchose_g7max(0x03u, req);
             ok = hid_query_feat_parse(&dev, req, flen, 0x03u, 3, 25u, 7, octans_proto_parse_valkyrie_par, out);
+        } else if (e->variant == VAR_INDEP_EWEADN_S9 &&
+                   dev.feature_len == 64u && !dev.input_len && !dev.output_len) {
+            ok = query_eweadn_s9(&dev, out);
         } else if (e->variant == VAR_INDEP_VGN_YJX && dev.output_len == 65u && dev.can_read) {
             ok = query_vgn_yjx(&dev, out);
+        } else if (e->variant == VAR_INDEP_EWEADN_FREQ && is_eweadn_x23se(info) &&
+                   info->usage_page == 0xFF01u && info->usage == 0x0010u && info->interface_num == 2 &&
+                   info->input_len == 64u && info->output_len == 64u && info->feature_len == 0u &&
+                   !info->is_bluetooth) {
+            if (dev.input_len == 64u && dev.output_len == 64u && dev.can_read) {
+                ok = query_eweadn_x23se(&dev, out);
+            }
         } else if (e->variant == VAR_INDEP_EWEADN_FREQ &&
                    dev.output_len >= 16u && dev.output_len <= sizeof(req) && dev.can_read) {
             size_t olen = dev.output_len;
@@ -7826,12 +8055,15 @@ int octans_proto_query_iface_ex(const proto_entry_t *e,
                                 octans_proto_reading_t *out) {
     if (!e || !info || !out) return 0;
     if (e->variant == VAR_KB_TOGAR_T9 && !octans_proto_matches_iface(e, info)) return 0;
+    if ((e->variant == VAR_INDEP_EWEADN_S9 || e->variant == VAR_RAZER_KITTY_V3) &&
+        !octans_proto_matches_iface(e, info)) return 0;
     /* Auto-discovery can call the old template directly after the exact query
      * times out. Do not report the PHANTOM's ACK as a battery reading. */
     if (e->variant == VAR_ATK_54L15_64B && is_atk_phantom_8k_interface(info)) return 0;
     init_reading_from_entry(e, info, out);
 
-    if (e->family == FAM_RAZER90 && e->variant != VAR_RAZER_BSV2_2020 && e->variant != VAR_RAZER_PA_HEADSET) {
+    if (e->family == FAM_RAZER90 && e->variant != VAR_RAZER_BSV2_2020 &&
+        e->variant != VAR_RAZER_PA_HEADSET && e->variant != VAR_RAZER_KITTY_V3) {
         return run_razer90_live(e, info, out);
     }
     if (e->family == FAM_COMPX && e->tx == TX_FEATURE) {

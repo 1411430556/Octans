@@ -298,7 +298,7 @@ static void compute_merge_key(const octans_proto_reading_t *r, char *out, size_t
         out[cap - 1] = '\0';
         return;
     }
-    if (is_bt_id(r->stable_id)) {
+    if (is_bt_id(r->stable_id) || (r->merge_by_stable_id && r->stable_id[0])) {
         strncpy(out, r->stable_id, cap - 1);
         out[cap - 1] = '\0';
         return;
@@ -377,6 +377,7 @@ static int find_matching_slot(const octans_merge_state_t *m,
             int diff_bus = (r->conn != OCTANS_CONN_UNKNOWN &&
                             s->view.conn != OCTANS_CONN_UNKNOWN &&
                             r->conn != s->view.conn);
+            if (r->merge_by_stable_id && !diff_bus) continue;
             if (strcmp(r_core, s_core) == 0) {
                 if (diff_bus || !r_exact_hidpp || !s_exact_hidpp) {
                     return (int)i;

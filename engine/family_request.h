@@ -23,6 +23,8 @@ int octans_proto_parse_razer90(const uint8_t *buf,
                                uint8_t *out_val);
 void octans_proto_build_razer_pa(uint8_t cmd_id, uint8_t cmd_type, uint8_t out64[64]);
 int octans_proto_parse_razer_pa(const uint8_t *buf, size_t len, uint8_t cmd_id, uint8_t *out_val);
+void octans_proto_build_razer_kitty_v3(uint8_t cmd_id, int wireless, uint8_t out64[64]);
+int octans_proto_parse_razer_kitty_v3(const uint8_t *buf, size_t len, uint8_t cmd_id, uint8_t *out_val);
 int octans_proto_parse_razer_bsv2_2020(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 
 void octans_proto_build_sinowealth(uint8_t page, uint8_t cmd, uint8_t out65[65]);
@@ -124,7 +126,7 @@ void octans_proto_build_mchose_g7max(uint8_t report_id, uint8_t out64[64]);
 int octans_proto_parse_mchose_g7max(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_mchose_by_wireless(uint8_t out20[20]);
 int octans_proto_parse_mchose_by(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out);
-int octans_proto_is_b87_psd(const uint8_t *buf, size_t len);
+int octans_proto_is_b87_feature(const uint8_t *buf, size_t len);
 void octans_proto_build_leobog_20b(uint8_t out20[20]);
 int octans_proto_parse_leobog_20b(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_leobog_bytech(uint8_t report_id, uint8_t out64[64]);
@@ -240,8 +242,11 @@ int octans_proto_parse_darkrim_shadow(const uint8_t *buf, size_t len, octans_pro
 void octans_proto_build_ikf_battery(uint8_t out64[64]);
 int octans_proto_parse_ikf_linkcodec(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_valkyrie_par(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_eweadn_s9(uint8_t page, uint8_t out64[64]);
+int octans_proto_decode_eweadn_s9_power(uint8_t raw, octans_proto_reading_t *out);
 void octans_proto_build_eweadn_freq(int scheme_c, uint8_t out65[65]);
 int octans_proto_parse_eweadn_freq(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_eweadn_x23se(const uint8_t *buf, size_t len, int scheme_c, octans_proto_reading_t *out);
 void octans_proto_build_vgn_yjx(uint8_t command, uint8_t out65[65]);
 int octans_proto_parse_vgn_yjx(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_eweadn_ydx(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
@@ -263,8 +268,9 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
 
 /** Exact USB IDs whose vendor protocol is incompatible with generic probes. */
 int octans_proto_skip_generic(uint16_t vid, uint16_t pid);
-int octans_proto_is_b87_receiver(const octans_hid_info_t *info,
-                                 const octans_hid_info_t *ifaces, size_t count);
+int octans_proto_skip_generic_iface(const octans_hid_info_t *info);
+void octans_proto_exclude_b87_receivers(const octans_hid_info_t *ifaces,
+                                        size_t count, uint8_t *excluded);
 
 /**
  * Execute one protocol table entry against an enumerated HID interface.

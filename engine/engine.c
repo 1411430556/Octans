@@ -237,10 +237,7 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
     if (force_rescan || hp_changed) {
         eng->iface_count = octans_hid_enumerate(eng->ifaces, OCTANS_MAX_HID_IFACES);
         octans_broad_cache_clear(&eng->broad_cache);
-        for (size_t i = 0; i < eng->iface_count; ++i) {
-            eng->skip_b87_receiver_query[i] = (uint8_t)octans_proto_is_b87_receiver(
-                &eng->ifaces[i], eng->ifaces, eng->iface_count);
-        }
+        octans_proto_exclude_b87_receivers(eng->ifaces, eng->iface_count, eng->skip_b87_receiver_query);
         if (eng->cfg.debug_log) {
             fprintf(stderr, "[octans] enumerated %zu HID interface(s)\n", eng->iface_count);
         }
@@ -251,6 +248,9 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
 
     int group_hit[OCTANS_MAX_HID_IFACES];
     memset(group_hit, 0, sizeof(group_hit));
+    for (size_t i = 0; i < eng->iface_count; ++i) {
+        if (eng->skip_b87_receiver_query[i]) group_hit[i] = 1;
+    }
 
     /* Priority 0: User/Auto external rules from devices.ini */
     for (size_t i = 0; i < eng->iface_count && rcount < 64; ++i) {
@@ -258,8 +258,7 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
         if (info->vid == 0u || group_hit[i]) continue;
         for (size_t u = 0; u < eng->user_rule_count && rcount < 64; ++u) {
             if (eng->user_rules[u].is_auto && !info->is_bluetooth &&
-                (eng->skip_b87_receiver_query[i] ||
-                 octans_proto_skip_generic(info->vid, info->pid))) continue;
+                octans_proto_skip_generic_iface(info)) continue;
             if (!octans_user_rule_matches_iface(&eng->user_rules[u], info)) continue;
             octans_proto_reading_t r;
             if (octans_user_rule_query_iface(&eng->user_rules[u], info,
@@ -277,10 +276,6 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
                 break;
             }
         }
-    }
-
-    for (size_t i = 0; i < eng->iface_count; ++i) {
-        if (eng->skip_b87_receiver_query[i]) group_hit[i] = 1;
     }
 
     /* First-generation INZONE receivers expose multiple HID collections and

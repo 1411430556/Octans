@@ -244,7 +244,7 @@ size_t octans_broad_scan_unknowns(const octans_hid_info_t *ifaces,
         if (group_hit[i] || info->vid == 0u || info->is_system_exclusive || info->is_bluetooth) continue;
         if (info->vid == OCTANS_LOGITECH_VID) continue;
         if (info->usage_page < 0xFF00u) continue;
-        if (octans_proto_skip_generic(info->vid, info->pid)) continue;
+        if (octans_proto_skip_generic_iface(info)) continue;
         if (octans_broad_group_has_lighting(ifaces, iface_count, info->group_key)) continue;
 
         uint64_t gh = hash_group_key(info->group_key);

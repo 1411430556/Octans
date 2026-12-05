@@ -141,11 +141,13 @@ static int run_list(octans_engine_t *eng, int json_mode) {
 static int run_discover(int debug_mode) {
     octans_hid_info_t ifaces[OCTANS_MAX_HID_IFACES];
     size_t n = octans_hid_enumerate(ifaces, OCTANS_MAX_HID_IFACES);
+    uint8_t excluded[OCTANS_MAX_HID_IFACES];
+    octans_proto_exclude_b87_receivers(ifaces, n, excluded);
     int group_hit[OCTANS_MAX_HID_IFACES];
     memset(group_hit, 0, sizeof(group_hit));
 
     for (size_t i = 0; i < n; ++i) {
-        if (ifaces[i].vid == OCTANS_LOGITECH_VID) {
+        if (excluded[i] || ifaces[i].vid == OCTANS_LOGITECH_VID) {
             group_hit[i] = 1;
             continue;
         }
