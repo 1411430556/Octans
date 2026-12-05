@@ -155,6 +155,7 @@ int octans_proto_parse_darmoshark_telink(const uint8_t *buf, size_t len, octans_
  * Battery comes from op=5 (CMD_BASE_GET_MOUSE_INFO): reply byte at index 19
  * of the JS payload (Win32 buffer index 20) — bit7 = charging, bits6:0 = %. */
 void octans_proto_build_darmoshark_v2(uint8_t opcode, uint8_t out64[64]);
+int octans_proto_parse_hp_e1lv(const uint8_t *buf, size_t len, int link_offline, octans_proto_reading_t *out);
 int octans_proto_parse_darmoshark_v2(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_mchose_audio_mc(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_dareu_tg(const uint8_t *buf, size_t len, octans_proto_reading_t *out);

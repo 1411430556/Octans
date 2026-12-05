@@ -5753,7 +5753,56 @@ static void test_aula_kunlun_x5_ultra(void) {
     ASSERT_TRUE(!octans_proto_parse_aula_x5_ultra(battery, sizeof(battery), 0x81u, &r));
 }
 
+static void test_hp_e1lv_24g(void) {
+    octans_hid_info_t info = {
+        .vid = 0x276Du, .pid = 0x3507u, .usage_page = 0xFFB5u, .usage = 0x0001u,
+        .input_len = 8u, .output_len = 8u, .interface_num = -1
+    };
+    wcscpy(info.product, L"HP Engineer 1 Mouse");
+    ASSERT_EQ_INT(VAR_INDEP_HP_E1LV, first_matching_variant_info(&info));
+    info.output_len = 64u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.output_len = 8u;
+    info.is_bluetooth = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.is_bluetooth = 0;
+    info.usage = 0x0002u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.usage = 0x0001u;
+    wcscpy(info.product, L"Other Mouse");
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+
+    /* Contributor's captured discharging frame, with charge and link variants below. */
+    uint8_t power[8] = {0xB5, 0x05, 0x20, 0x04, 0x28, 0x18, 0x00, 0x00};
+    octans_proto_reading_t r;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_hp_e1lv(power, sizeof(power), 0, &r));
+    ASSERT_EQ_INT(40, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(1, r.link_online);
+
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_hp_e1lv(power, sizeof(power), 1, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
+    ASSERT_EQ_INT(0, r.link_online);
+
+    power[6] = 1u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_hp_e1lv(power, sizeof(power), 0, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    power[4] = 100u;
+    ASSERT_EQ_INT(1, octans_proto_parse_hp_e1lv(power, sizeof(power), 0, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    ASSERT_EQ_INT(0, octans_proto_parse_hp_e1lv(power, sizeof(power) - 1u, 0, &r));
+    power[4] = 101u;
+    ASSERT_EQ_INT(0, octans_proto_parse_hp_e1lv(power, sizeof(power), 0, &r));
+    power[4] = 40u;
+    power[2] = 0x24u;
+    ASSERT_EQ_INT(0, octans_proto_parse_hp_e1lv(power, sizeof(power), 0, &r));
+}
+
 int main(void) {
+    test_hp_e1lv_24g();
     test_sony_h9();
     test_atk_phantom_8k();
     test_aula_kunlun_x5_ultra();

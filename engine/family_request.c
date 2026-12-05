@@ -2179,6 +2179,25 @@ int octans_proto_parse_darmoshark_v2(const uint8_t *buf, size_t len, octans_prot
     return 1;
 }
 
+int octans_proto_parse_hp_e1lv(const uint8_t *buf, size_t len, int link_offline, octans_proto_reading_t *out) {
+    /* Captured register reply for the four-byte power block. */
+    if (!buf || !out || len != 8u || buf[0] != 0xB5u || buf[1] != 0x05u ||
+        buf[2] != 0x20u || buf[3] != 4u || buf[4] > 100u || buf[6] > 1u) return 0;
+
+    uint8_t pct = buf[4];
+    int charging = buf[6] == 1u;
+    out->link_online = !link_offline;
+    out->asleep = link_offline && !charging;
+    out->battery_percent = (out->asleep && pct == 0u) ? -1 : (int8_t)pct;
+    if (charging) {
+        out->power_state = pct == 100u ? OCTANS_PWR_FULL : OCTANS_PWR_CHARGING;
+    } else {
+        out->power_state = out->asleep ? OCTANS_PWR_SLEEPING : OCTANS_PWR_DISCHARGING;
+    }
+    out->valid = 1;
+    return 1;
+}
+
 int octans_proto_parse_mchose_audio_mc(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
     if (!buf || len < 9u || !out) return 0;
     size_t base = 0;
@@ -4732,6 +4751,10 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
         (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u || info->output_len != 64u)) return 0;
     if (e->variant == VAR_INDEP_DARMOSHARK_V2 &&
         (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u || info->output_len != 64u)) return 0;
+    if (e->variant == VAR_INDEP_HP_E1LV &&
+        (info->is_bluetooth || info->is_system_exclusive || info->input_len != 8u ||
+         info->output_len != 8u || info->feature_len != 0u ||
+         _wcsicmp(info->product, L"HP Engineer 1 Mouse") != 0)) return 0;
     if (e->variant == VAR_INDEP_XIBERIA_K03S &&
         (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u || info->output_len != 64u ||
          _wcsicmp(info->product, L"XIBERIA K03S") != 0)) return 0;
@@ -5289,6 +5312,33 @@ typedef int (*octans_parse_fn_t)(const uint8_t *buf, size_t len, void *ctx, octa
 static int hid_write_intr_or_out(octans_hid_dev_t *dev, const uint8_t *buf, size_t len) {
     if (octans_hid_write_output_intr(dev, buf, len) == 0) return 0;
     return octans_hid_write_output(dev, buf, len);
+}
+
+static int query_hp_e1lv(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
+    static const uint8_t link_query[8] = {0xB5u, 0x01u};
+    static const uint8_t registers_query[8] = {0xB5u, 0x05u, 0x00u, 0x60u};
+    uint8_t resp[8];
+    int link_offline = -1;
+    if (octans_hid_write_output_intr_only(dev, link_query, sizeof(link_query)) != 0) return 0;
+    for (unsigned i = 0; i < 3u; ++i) {
+        int n = octans_hid_read_input(dev, resp, sizeof(resp), 80u);
+        if (n <= 0) return 0;
+        if (n == (int)sizeof(resp) && resp[0] == 0xB5u && resp[1] == 0x01u &&
+            resp[2] == 0x01u && resp[3] == 0x38u && (resp[4] == 0u || resp[4] == 0x1Fu)) {
+            link_offline = resp[4] == 0x1Fu;
+            break;
+        }
+    }
+    if (link_offline < 0 ||
+        octans_hid_write_output_intr_only(dev, registers_query, sizeof(registers_query)) != 0) return 0;
+
+    /* A 96-byte request produces up to 24 four-byte replies. Only 0x20 carries power. */
+    for (unsigned i = 0; i < 24u; ++i) {
+        int n = octans_hid_read_input(dev, resp, sizeof(resp), 60u);
+        if (n <= 0) break;
+        if (octans_proto_parse_hp_e1lv(resp, (size_t)n, link_offline, out)) return 1;
+    }
+    return 0;
 }
 
 static int query_vgn_yjx(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
@@ -6863,6 +6913,9 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                 ok = hid_query_out_parse(&dev, req, 64u, 2, 150u, 22,
                                          octans_proto_parse_darmoshark_v2, out);
             }
+        } else if (e->variant == VAR_INDEP_HP_E1LV && dev.input_len == 8u &&
+                   dev.output_len == 8u && dev.can_read) {
+            ok = query_hp_e1lv(&dev, out);
         } else if ((e->variant == VAR_INDEP_HECATE_HEADSET || e->variant == VAR_INDEP_HECATE_TWS) &&
                    dev.output_len >= 64u && dev.input_len >= 64u && dev.can_read) {
             const int g5_max_receiver = info->vid == 0x35BBu && info->pid == 0xA00Bu;
