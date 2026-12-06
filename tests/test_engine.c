@@ -2652,6 +2652,73 @@ static void test_v124_rog_kb_and_kind_infer(void) {
     ASSERT_EQ_INT((int)OCTANS_DEV_KEYBOARD, (int)octans_infer_kind_from_group(&kb_ifaces[2], kb_ifaces, 3));
 }
 
+static void test_rog_pelta_status(void) {
+    uint8_t reply[64] = {0xCCu, 0x12u, 0x07u, 0, 0, 5, 52u};
+    octans_proto_reading_t reading;
+    octans_reading_init(&reading);
+    ASSERT_EQ_INT(1, octans_proto_parse_rog_pelta(reply, sizeof(reply), 0x07u, &reading));
+    ASSERT_EQ_INT(1, reading.valid);
+    ASSERT_EQ_INT(52, reading.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_UNKNOWN, reading.power_state);
+    ASSERT_EQ_INT(0, octans_proto_parse_rog_pelta(reply, sizeof(reply), 0x08u, &reading));
+
+    reply[2] = 0x08u;
+    reply[5] = 1u;
+    ASSERT_EQ_INT(1, octans_proto_parse_rog_pelta(reply, sizeof(reply), 0x08u, &reading));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, reading.power_state);
+    reading.battery_percent = 100;
+    ASSERT_EQ_INT(1, octans_proto_parse_rog_pelta(reply, sizeof(reply), 0x08u, &reading));
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, reading.power_state);
+    reply[5] = 0u;
+    ASSERT_EQ_INT(1, octans_proto_parse_rog_pelta(reply, sizeof(reply), 0x08u, &reading));
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, reading.power_state);
+    reply[5] = 2u;
+    ASSERT_EQ_INT(0, octans_proto_parse_rog_pelta(reply, sizeof(reply), 0x08u, &reading));
+    ASSERT_EQ_INT(0, octans_proto_parse_rog_pelta(reply, sizeof(reply) - 1u, 0x08u, &reading));
+
+    octans_reading_init(&reading);
+    reply[2] = 0x07u;
+    reply[5] = 5u;
+    reply[6] = 0xFEu;
+    ASSERT_EQ_INT(1, octans_proto_parse_rog_pelta(reply, sizeof(reply), 0x07u, &reading));
+    ASSERT_EQ_INT(-1, reading.battery_percent);
+    reply[6] = 101u;
+    ASSERT_EQ_INT(0, octans_proto_parse_rog_pelta(reply, sizeof(reply), 0x07u, &reading));
+    reply[4] = 1u;
+    reply[6] = 52u;
+    ASSERT_EQ_INT(0, octans_proto_parse_rog_pelta(reply, sizeof(reply), 0x07u, &reading));
+    reply[4] = 0u;
+
+    octans_reading_init(&reading);
+    reply[5] = 0xFFu;
+    reply[6] = 0xAAu;
+    ASSERT_EQ_INT(1, octans_proto_parse_rog_pelta(reply, sizeof(reply), 0x07u, &reading));
+    ASSERT_EQ_INT(1, reading.asleep);
+    ASSERT_EQ_INT(0, reading.valid);
+    octans_reading_init(&reading);
+    reply[1] = 0xFFu;
+    reply[2] = 0xAAu;
+    ASSERT_EQ_INT(1, octans_proto_parse_rog_pelta(reply, sizeof(reply), 0x07u, &reading));
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, reading.power_state);
+
+    octans_hid_info_t info = {
+        .vid = 0x0B05u, .pid = 0x1B84u, .usage_page = 0xFF00u, .usage = 1u,
+        .interface_num = 3, .input_len = 64u, .output_len = 64u
+    };
+    ASSERT_EQ_INT(VAR_INDEP_ROG_PELTA, first_matching_variant_info(&info));
+    ASSERT_EQ_INT(1, octans_proto_skip_generic_iface(&info));
+    info.interface_num = 2;
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_ROG_PELTA);
+    info.interface_num = 3;
+    info.output_len = 65u;
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_ROG_PELTA);
+    info.output_len = 64u;
+    info.pid = 0x1B82u;
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_ROG_PELTA);
+    info.pid = 0x18D6u;
+    ASSERT_EQ_INT(VAR_ROG_AVNERA_HS, first_matching_variant_info(&info));
+}
+
 static void test_v128_legion_m6x_and_vxe75v2(void) {
     octans_proto_reading_t r;
 
@@ -5111,10 +5178,14 @@ static void test_v1228_issues_batch(void) {
     info.input_len = 33u; info.output_len = 33u;
     wcscpy(info.product, L"AULA F87ProV2D Dongle");
     ASSERT_EQ_INT((int)VAR_INDEP_AULA_KBD_AA, first_matching_variant_info(&info));
+    ASSERT_EQ_INT(1, octans_proto_skip_generic_iface(&info));
 
-    /* MI=04 UP=FF59 aux endpoint must NOT match VAR_INDEP_AULA_KBD_AA */
+    /* The auxiliary collection must also skip generic probes after a timeout. */
     info.interface_num = 4; info.usage_page = 0xFF59u; info.input_len = 65u; info.output_len = 65u;
     ASSERT_TRUE(first_matching_variant_info(&info) != (int)VAR_INDEP_AULA_KBD_AA);
+    ASSERT_EQ_INT(1, octans_proto_skip_generic_iface(&info));
+    wcscpy(info.product, L"2.4G Dongle");
+    ASSERT_EQ_INT(0, octans_proto_skip_generic_iface(&info));
 
     /* Wired F87ProV2D (38A6:2711 UP=FF68:0061 65B) matches VAR_INDEP_AULA_KBD_AA */
     memset(&info, 0, sizeof(info));
@@ -6504,6 +6575,7 @@ int main(void) {
     test_v120_edifier_hecate();
     test_v123_mchose_qhw_glw_and_flydigi();
     test_v124_rog_kb_and_kind_infer();
+    test_rog_pelta_status();
     test_v128_legion_m6x_and_vxe75v2();
     test_tier1_verified_brands();
     test_tier2_70plus_brands();

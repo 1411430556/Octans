@@ -4041,6 +4041,30 @@ int octans_proto_parse_redsquare(const uint8_t *buf, size_t len, octans_proto_re
     return 1;
 }
 
+/* Armoury Crate Gear Pelta status frames cross-checked against the pelta-control capture notes. */
+int octans_proto_parse_rog_pelta(const uint8_t *buf, size_t len, uint8_t command,
+                                octans_proto_reading_t *out) {
+    if (!buf || !out || len != 64u || buf[0] != 0xCCu) return 0;
+    const int echoed = buf[1] == 0x12u && buf[2] == command && buf[3] == 0u && buf[4] == 0u;
+    if (command == 0x07u && ((buf[1] == 0xFFu && buf[2] == 0xAAu) ||
+                            (echoed && buf[5] == 0xFFu && buf[6] == 0xAAu))) {
+        out->asleep = 1;
+        out->power_state = OCTANS_PWR_SLEEPING;
+        return 1;
+    }
+    if (!echoed) return 0;
+    if (command == 0x07u) {
+        if (buf[6] > 100u && buf[6] != 0xFEu) return 0;
+        out->battery_percent = buf[6] == 0xFEu ? -1 : (int8_t)buf[6];
+        out->valid = 1;
+        return 1;
+    }
+    if (command != 0x08u || buf[5] > 1u) return 0;
+    out->power_state = buf[5] == 0u ? OCTANS_PWR_DISCHARGING :
+                       (out->battery_percent == 100 ? OCTANS_PWR_FULL : OCTANS_PWR_CHARGING);
+    return 1;
+}
+
 int octans_proto_parse_crociris_x7(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
     if (!buf || !out || len < 9u) return 0;
     const uint8_t *d = (buf[0] == 0x00u && len >= 10u && buf[1] == 0x55u && buf[2] == 0x12u) ? (buf + 1) : buf;
@@ -4861,6 +4885,7 @@ int octans_proto_parse_indep(const uint8_t *buf,
 /* ---- Live interface matcher & runner ---- */
 
 int octans_proto_skip_generic(uint16_t vid, uint16_t pid) {
+    if (vid == 0x0B05u && pid == 0x1B84u) return 1;
     /* MCHOSE V9 Turbo+ charging dock (3837:6008) uses Report 0 / 0xAA dock frames.
      * It must never be probed with the headset 55 65 battery protocol. */
     if (vid == 0x3837u && pid == 0x6008u) return 1;
@@ -4909,8 +4934,12 @@ static int is_cherry_mw5500(const octans_hid_info_t *info) {
 }
 
 int octans_proto_skip_generic_iface(const octans_hid_info_t *info) {
+    /* Keep the F87ProV2D receiver on its official block read after a timeout. */
+    const int f87v2d_dongle = !info->is_bluetooth && info->vid == 0x0C45u && info->pid == 0xFEFEu &&
+                             _wcsicmp(info->product, L"AULA F87ProV2D Dongle") == 0;
     return octans_proto_skip_generic(info->vid, info->pid) || is_eweadn_x23se(info) ||
-           is_eweadn_s9(info) || octans_proto_is_barracuda_dongle(info) || is_cherry_mw5500(info);
+           is_eweadn_s9(info) || octans_proto_is_barracuda_dongle(info) ||
+           is_cherry_mw5500(info) || f87v2d_dongle;
 }
 
 static int is_atk_phantom_8k_interface(const octans_hid_info_t *info) {
@@ -4965,6 +4994,9 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     if (e->variant == VAR_INDEP_XIBERIA_K03S &&
         (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u || info->output_len != 64u ||
          _wcsicmp(info->product, L"XIBERIA K03S") != 0)) return 0;
+    if (e->variant == VAR_INDEP_ROG_PELTA &&
+        (info->is_bluetooth || info->is_system_exclusive ||
+         info->input_len != 64u || info->output_len != 64u)) return 0;
     if (e->variant == VAR_INDEP_CHERRY_MW5500 &&
         (!is_cherry_mw5500(info) || info->is_system_exclusive || info->input_len != 65u ||
          info->output_len != 65u || info->feature_len != 9u)) return 0;
@@ -5799,6 +5831,20 @@ static int wrap_plain_parse(const uint8_t *b, size_t l, void *c, octans_proto_re
     int (*fn)(const uint8_t *, size_t, octans_proto_reading_t *) =
         (int (*)(const uint8_t *, size_t, octans_proto_reading_t *))c;
     return fn(b, l, o);
+}
+
+static int parse_rog_pelta_reply(const uint8_t *buf, size_t len, void *ctx, octans_proto_reading_t *out) {
+    return octans_proto_parse_rog_pelta(buf, len, *(const uint8_t *)ctx, out);
+}
+
+static int query_rog_pelta(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
+    uint8_t req[64] = {0xCCu, 0x12u, 0x07u};
+    if (!hid_query_tx_ctx(dev, 2, req, sizeof(req), 5, 160u, 64, parse_rog_pelta_reply, req + 2, out)) return 0;
+    if (out->valid) {
+        req[2] = 0x08u;
+        (void)hid_query_tx_ctx(dev, 2, req, sizeof(req), 2, 120u, 64, parse_rog_pelta_reply, req + 2, out);
+    }
+    return 1;
 }
 
 static int read_razer_kitty_v3_value(octans_hid_dev_t *dev, int wireless, uint8_t command, uint8_t *value) {
@@ -7848,6 +7894,9 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             req[1] = 0x82u;
             ok = hid_query_tx_ctx(&dev, 1, req, 9u, 1, 200u, -65, wrap_plain_parse,
                                   (void *)octans_proto_parse_cherry_mw5500, out);
+        } else if (e->variant == VAR_INDEP_ROG_PELTA && dev.input_len == 64u &&
+                   dev.output_len == 64u && dev.can_read) {
+            ok = query_rog_pelta(&dev, out);
         } else if (e->variant == VAR_INDEP_CROCIRIS_X7 && dev.output_len >= 64u && dev.can_read) {
             size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 65u;
             size_t off = (olen >= 65u) ? 1u : 0u;
@@ -8334,7 +8383,7 @@ int octans_proto_query_iface_ex(const proto_entry_t *e,
     if (e->variant == VAR_RAZER_BARRACUDA_X_RACE) return 0;
     if (e->variant == VAR_KB_TOGAR_T9 && !octans_proto_matches_iface(e, info)) return 0;
     if ((e->variant == VAR_INDEP_EWEADN_S9 || e->variant == VAR_RAZER_KITTY_V3 ||
-         e->variant == VAR_INDEP_CHERRY_MW5500) &&
+         e->variant == VAR_INDEP_CHERRY_MW5500 || e->variant == VAR_INDEP_ROG_PELTA) &&
         !octans_proto_matches_iface(e, info)) return 0;
     /* Auto-discovery can call the old template directly after the exact query
      * times out. Do not report the PHANTOM's ACK as a battery reading. */
