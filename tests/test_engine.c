@@ -69,7 +69,8 @@ static void test_checksums_and_curves(void) {
     ASSERT_EQ_INT(35, octans_mv_to_percent(3765, CURVE_SOLAAR_13PT)); /* midpoint between 3751(30) and 3778(40) */
     ASSERT_EQ_INT(45, octans_mv_to_percent(3795, CURVE_SOLAAR_13PT)); /* midpoint between 3778(40) and 3811(50) */
     ASSERT_EQ_INT(50, octans_mv_to_percent(3817, CURVE_LOGI_G535));
-    ASSERT_EQ_INT(35, octans_mv_to_percent(3780, CURVE_AIROHA_BARRACUDA));
+    ASSERT_EQ_INT(28, octans_mv_to_percent(3780, CURVE_AIROHA_BARRACUDA));
+    ASSERT_EQ_INT(73, octans_mv_to_percent(3975, CURVE_AIROHA_BARRACUDA)); /* Razer app read 70 % here; 3960 mV knot = 70 */
 }
 
 static void test_hidpp(void) {
@@ -234,6 +235,257 @@ static void test_razer_and_sinowealth(void) {
     ASSERT_EQ_INT(1, octans_proto_parse_sinowealth(hb, 4, &r));
     ASSERT_EQ_INT(80, r.battery_percent);
     ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+}
+
+static void test_razer_barracuda_x_race(void) {
+    /* Frames captured on real hardware: Barracuda X 2.4G dongle 1532:0552 (Macronix), Report ID 0x01. */
+    const uint8_t f_remote[64] = {0x01,0x80,0x0D,0x50,0x49,0x01,0xC0,0xD9,0x65,0x91,0x00,0x03,0x00,
+                                  0x0E,0x81,0x00};
+    const uint8_t f_batt2[64] = {0x01,0x80,0x11,0x50,0x49,0x01,0xDB,0x7C,0x03,0x02,0x00,0x07,0x00,
+                                 0x06,0x82,0x00,0x7D,0x10,0x00,0x00}; /* 0x107D = 4221 mV */
+    const uint8_t f_batt3[64] = {0x01,0x80,0x11,0x50,0x49,0x01,0xDB,0xBD,0x06,0x02,0x00,0x07,0x00,
+                                 0x06,0x83,0x00,0x32,0x10,0x00,0x00}; /* 4146 mV */
+    const uint8_t f_event[64] = {0x01,0x80,0x0E,0x50,0x49,0x08,0xDC,0xAF,0x06,0x02,0x00,0x04,0x00,
+                                 0x21,0x02,0x01,0x61}; /* unsolicited push, not an answer */
+    uint8_t req[64], st = 0xAB;
+    uint16_t mv = 0xFFFF;
+
+    /* 1. Builder equals the captured request frames */
+    octans_proto_build_razer_race(0x0Eu, 0x01u, (const uint8_t[]){0x02u, 0xE1u, 0x01u}, req);
+    const uint8_t want_remote[10] = {0x01,0x80,0x07,0x50,0x41,0x0E,0x01,0x02,0xE1,0x01};
+    ASSERT_TRUE(memcmp(req, want_remote, sizeof(want_remote)) == 0);
+    octans_proto_build_razer_race(0x06u, 0x02u, (const uint8_t[]){0x01u, 0x00u, 0x31u}, req);
+    const uint8_t want_batt[10] = {0x01,0x80,0x07,0x50,0x41,0x06,0x02,0x01,0x00,0x31};
+    ASSERT_TRUE(memcmp(req, want_batt, sizeof(want_batt)) == 0);
+    int zero_tail = 1;
+    for (int i = 10; i < 64; ++i) if (req[i] != 0) zero_tail = 0;
+    ASSERT_TRUE(zero_tail);
+
+    /* 2. Parser: remote-mode ack, battery answer, sequence echo */
+    ASSERT_EQ_INT(1, octans_proto_parse_razer_race(f_remote, 64, 0x0Eu, 0x01u, &st, &mv));
+    ASSERT_EQ_INT(0x00, st);
+    ASSERT_EQ_INT(1, octans_proto_parse_razer_race(f_batt2, 64, 0x06u, 0x02u, &st, &mv));
+    ASSERT_EQ_INT(0x00, st);
+    ASSERT_EQ_INT(4221, mv);
+    /* sequence 7-bit wrap echo is exact: wrong seq / wrong group / stale event are rejected */
+    ASSERT_EQ_INT(0, octans_proto_parse_razer_race(f_batt2, 64, 0x06u, 0x03u, &st, &mv));
+    ASSERT_EQ_INT(0, octans_proto_parse_razer_race(f_batt2, 64, 0x0Eu, 0x02u, &st, &mv));
+    ASSERT_EQ_INT(0, octans_proto_parse_razer_race(f_event, 64, 0x06u, 0x02u, &st, &mv));
+    ASSERT_EQ_INT(0, octans_proto_parse_razer_race(f_remote, 12, 0x0Eu, 0x01u, &st, &mv));
+
+    /* 3. Powered off (real capture): the dongle still answers every request, but with a
+     * meaningless ~250 mV. Without the plausibility floor that would read as "0 %, charging". */
+    const uint8_t f_off[64] = {0x01,0x80,0x11,0x50,0x49,0x01,0xC0,0x65,0xB2,0xA0,0x00,0x07,0x00,
+                               0x06,0x82,0x00,0xF6,0x00,0x00,0x00};
+    ASSERT_EQ_INT(1, octans_proto_parse_razer_race(f_off, 64, 0x06u, 0x02u, &st, &mv));
+    ASSERT_EQ_INT(0x00, st);
+    ASSERT_EQ_INT(246, mv);
+    ASSERT_EQ_INT(0, octans_proto_razer_race_mv_ok(mv));
+    ASSERT_EQ_INT(0, octans_proto_razer_race_mv_ok(261));
+    ASSERT_EQ_INT(0, octans_proto_razer_race_mv_ok(2499));
+    ASSERT_EQ_INT(0, octans_proto_razer_race_mv_ok(4501));
+    ASSERT_EQ_INT(1, octans_proto_razer_race_mv_ok(2500));
+    ASSERT_EQ_INT(1, octans_proto_razer_race_mv_ok(4131));
+
+    /* 4. Busy / error status is reported as such so the runner drops that sample (the remaining
+     * samples retry) and never displays it as 0% */
+    uint8_t busy[64];
+    memcpy(busy, f_batt2, sizeof(busy));
+    busy[15] = 0x01; /* payload status */
+    ASSERT_EQ_INT(1, octans_proto_parse_razer_race(busy, 64, 0x06u, 0x02u, &st, &mv));
+    ASSERT_EQ_INT(0x01, st);
+
+    /* 5. Several RACE frames in one Input report: skip the event, find the answer */
+    uint8_t multi[34] = {0x01,0x80,0x12};
+    memcpy(multi + 3, f_event + 3, 14);
+    memcpy(multi + 17, f_batt3 + 3, 17);
+    ASSERT_EQ_INT(1, octans_proto_parse_razer_race(multi, sizeof(multi), 0x06u, 0x03u, &st, &mv));
+    ASSERT_EQ_INT(0x00, st);
+    ASSERT_EQ_INT(4146, mv);
+
+    /* 6. Transport that delivers the report without its Report ID */
+    ASSERT_EQ_INT(1, octans_proto_parse_razer_race(f_batt2 + 1, 63, 0x06u, 0x02u, &st, &mv));
+    ASSERT_EQ_INT(4221, mv);
+    /* Garbage / short frame */
+    const uint8_t junk[64] = {0x01,0x80,0x02};
+    ASSERT_EQ_INT(0, octans_proto_parse_razer_race(junk, 64, 0x06u, 0x02u, &st, &mv));
+
+    /* 7. Charging inference (real discharging capture: 4131..4134 mV, 3 mV spread) */
+    const uint16_t dis[7] = {4131, 4131, 4134, 4134, 4131, 4131, 4131};
+    const uint16_t chg[7] = {4002, 4031, 4045, 4018, 4059, 4022, 4040}; /* 41 mV while charging */
+    const uint16_t top[7] = {4224, 4224, 4224, 4221, 4221, 4224, 4224}; /* real charging capture */
+    const uint16_t wake[7] = {4119, 4131, 4128, 4131, 4131, 4131, 4131}; /* 1st poll after reconnect */
+    ASSERT_EQ_INT(0, octans_proto_razer_race_charge_evidence(dis, 7));
+    ASSERT_EQ_INT(1, octans_proto_razer_race_charge_evidence(chg, 7));
+    ASSERT_EQ_INT(1, octans_proto_razer_race_charge_evidence(wake, 7));
+    ASSERT_EQ_INT(2, octans_proto_razer_race_charge_evidence(top, 7));
+    ASSERT_EQ_INT(2, octans_proto_razer_race_charge_evidence((const uint16_t[]){4185, 4186}, 2));
+    ASSERT_EQ_INT(0, octans_proto_razer_race_charge_evidence(NULL, 0));
+
+    /* 7b. Hysteresis: the wake-up spread needs two consecutive polls, top-of-charge is immediate */
+    int ch = 0, ws = 0;
+    ch = octans_proto_razer_race_charge_next(ch, &ws, 1);
+    ASSERT_EQ_INT(0, ch); ASSERT_EQ_INT(1, ws);
+    ch = octans_proto_razer_race_charge_next(ch, &ws, 0); /* single transient: forgotten */
+    ASSERT_EQ_INT(0, ch); ASSERT_EQ_INT(0, ws);
+    ch = octans_proto_razer_race_charge_next(ch, &ws, 1);
+    ASSERT_EQ_INT(0, ch); ASSERT_EQ_INT(1, ws);
+    ch = octans_proto_razer_race_charge_next(ch, &ws, 1);
+    ASSERT_EQ_INT(1, ch); ASSERT_EQ_INT(0, ws);
+    ch = octans_proto_razer_race_charge_next(ch, &ws, 1); /* while charging, weak does not flap out */
+    ASSERT_EQ_INT(1, ch); ASSERT_EQ_INT(0, ws);
+    ch = octans_proto_razer_race_charge_next(ch, &ws, 2);
+    ASSERT_EQ_INT(1, ch); ASSERT_EQ_INT(0, ws);
+    ch = octans_proto_razer_race_charge_next(ch, &ws, 0);
+    ASSERT_EQ_INT(0, ch); ASSERT_EQ_INT(0, ws);
+    ch = octans_proto_razer_race_charge_next(0, &ws, 2); /* unplugged-full battery straight to charge */
+    ASSERT_EQ_INT(1, ch); ASSERT_EQ_INT(0, ws);
+
+    /* 8. Discharging baseline wins over the charge lift; only a true 100 % reads as full
+     * (measured: 4143 mV right after plugging a 97 % headset in must not say "Full") */
+    ASSERT_EQ_INT(34, octans_proto_razer_race_baseline(34, 77, 1));
+    ASSERT_EQ_INT(34, octans_proto_razer_race_baseline(34, 99, 1));
+    ASSERT_EQ_INT(100, octans_proto_razer_race_baseline(34, 100, 1));
+    ASSERT_EQ_INT(77, octans_proto_razer_race_baseline(-1, 77, 1));
+    ASSERT_EQ_INT(99, octans_proto_razer_race_baseline(-1, 99, 1));
+    ASSERT_EQ_INT(30, octans_proto_razer_race_baseline(34, 30, 0));
+    ASSERT_EQ_INT(20, octans_proto_razer_race_baseline(34, 20, 1));
+
+    /* 9. mV -> % (real capture 4128 mV) */
+    ASSERT_EQ_INT(97, octans_mv_to_percent(4128, CURVE_AIROHA_BARRACUDA));
+    ASSERT_EQ_INT(100, octans_mv_to_percent(4221, CURVE_AIROHA_BARRACUDA));
+    ASSERT_EQ_INT(0, octans_mv_to_percent(3300, CURVE_AIROHA_BARRACUDA));
+
+    /* 10. Interface matching: only the 64B vendor collection of 1532:0552 */
+    octans_hid_info_t info;
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x1532u; info.pid = 0x0552u; info.usage_page = 0xFF00u; info.interface_num = 3;
+    info.input_len = 64u; info.output_len = 64u;
+    wcscpy(info.product, L"Razer Barracuda X 2.4");
+    int first = -1, hits = 0;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], &info)) {
+            if (first < 0) first = (int)g_protocols[i].variant;
+            ++hits;
+        }
+    }
+    ASSERT_EQ_INT((int)VAR_RAZER_BARRACUDA_X_RACE, first);
+    ASSERT_EQ_INT(1, hits);
+    info.usage_page = 0x000Cu; /* consumer-control sibling on the same interface */
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (g_protocols[i].variant == VAR_RAZER_BARRACUDA_X_RACE) {
+            ASSERT_EQ_INT(0, octans_proto_matches_iface(&g_protocols[i], &info));
+        }
+    }
+    info.usage_page = 0xFF00u; info.is_system_exclusive = 1;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (g_protocols[i].variant == VAR_RAZER_BARRACUDA_X_RACE) {
+            ASSERT_EQ_INT(0, octans_proto_matches_iface(&g_protocols[i], &info));
+        }
+    }
+    info.is_system_exclusive = 0; info.output_len = 32u; info.is_bluetooth = 1;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (g_protocols[i].variant == VAR_RAZER_BARRACUDA_X_RACE) {
+            ASSERT_EQ_INT(0, octans_proto_matches_iface(&g_protocols[i], &info));
+        }
+    }
+    /* Other Razer headset PIDs keep their "PA" rows */
+    info.is_bluetooth = 0; info.output_len = 64u; info.pid = 0x0536u;
+    first = -1;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], &info)) { first = (int)g_protocols[i].variant; break; }
+    }
+    ASSERT_EQ_INT((int)VAR_RAZER_PA_HEADSET, first);
+}
+
+static void test_razer_barracuda_background_readings(void) {
+    octans_hid_info_t info = {
+        .vid = 0x1532u, .pid = 0x0552u, .usage_page = 0xFF00u, .interface_num = 3,
+        .input_len = 64u, .output_len = 64u
+    };
+    const proto_entry_t *entry = NULL;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (g_protocols[i].variant == VAR_RAZER_BARRACUDA_X_RACE) entry = &g_protocols[i];
+    }
+    ASSERT_TRUE(entry != NULL);
+    if (!entry) return;
+    wcscpy(info.product, L"Other Receiver");
+    ASSERT_EQ_INT(0, octans_proto_matches_iface(entry, &info));
+    ASSERT_EQ_INT(0, octans_proto_skip_generic_iface(&info));
+    wcscpy(info.product, L"Razer Barracuda X 2.4");
+    ASSERT_EQ_INT(1, octans_proto_matches_iface(entry, &info));
+    info.usage = 1u;
+    ASSERT_EQ_INT(0, octans_proto_matches_iface(entry, &info));
+    info.usage = 0u;
+    info.feature_len = 1u;
+    ASSERT_EQ_INT(0, octans_proto_matches_iface(entry, &info));
+    info.feature_len = 0u;
+    info.pid = 0x0550u;
+    ASSERT_EQ_INT(0, octans_proto_matches_iface(entry, &info));
+    info.pid = 0x0552u;
+
+    octans_proto_reading_t first, second;
+    wcscpy(info.path, L"receiver-one");
+    octans_proto_razer_race_reading(entry, &info, &first);
+    wcscpy(info.path, L"receiver-two");
+    octans_proto_razer_race_reading(entry, &info, &second);
+    ASSERT_TRUE(strcmp(first.stable_id, second.stable_id) != 0);
+    ASSERT_EQ_INT(0, octans_proto_query_iface(entry, &info, 0u, 0, &second));
+
+    octans_razer_race_capture_t capture = {.samples = {4128}, .count = 1, .restored = 1};
+    int first_base = -1, first_charge = 0, first_weak = 0;
+    int second_base = -1, second_charge = 0, second_weak = 0;
+    ASSERT_TRUE(octans_proto_razer_race_finish(&capture, &first_base, &first_charge, &first_weak, &first));
+    ASSERT_EQ_INT(97, first.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_UNKNOWN, first.power_state);
+    capture.samples[0] = 4221u;
+    capture.samples[1] = 4224u;
+    capture.count = 2u;
+    ASSERT_TRUE(octans_proto_razer_race_finish(&capture, &second_base, &second_charge, &second_weak, &second));
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, second.power_state);
+    ASSERT_EQ_INT(OCTANS_PWR_UNKNOWN, first.power_state);
+
+    octans_proto_reading_t mouse;
+    octans_reading_init(&mouse);
+    mouse.valid = 1;
+    mouse.kind = OCTANS_DEV_MOUSE;
+    mouse.conn = OCTANS_CONN_DONGLE_24G;
+    mouse.power_state = OCTANS_PWR_DISCHARGING;
+    mouse.battery_percent = 54;
+    mouse.vid = 0x046Du;
+    wcscpy(mouse.name, L"Other Mouse");
+
+    octans_merge_state_t merge;
+    octans_merge_init(&merge);
+    octans_merge_apply(&merge, &mouse, 1, 1000);
+    octans_merge_apply_barracuda(&merge, &first, 2000);
+    octans_merge_apply_barracuda(&merge, &second, 3000);
+    octans_device_view_t views[3];
+    ASSERT_EQ_INT(3, (int)octans_merge_export(&merge, views, 3));
+    ASSERT_EQ_INT(54, views[0].battery_percent);
+    ASSERT_EQ_INT(1000, (int)views[0].updated_ms);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, views[0].power_state);
+    ASSERT_TRUE(views[1].battery_percent != views[2].battery_percent);
+
+    capture.restored = 0;
+    ASSERT_EQ_INT(0, octans_proto_razer_race_finish(&capture, &second_base, &second_charge, &second_weak, &second));
+    octans_merge_apply_barracuda(&merge, &second, 4000);
+    ASSERT_EQ_INT(2, (int)octans_merge_export(&merge, views, 3));
+    ASSERT_EQ_INT(54, views[0].battery_percent);
+    ASSERT_EQ_INT(97, views[1].battery_percent);
+
+    octans_proto_reading_t full[OCTANS_MAX_DEVICES];
+    for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
+        full[i] = mouse;
+        full[i].vid = (uint16_t)(0x4000u + i);
+    }
+    octans_merge_init(&merge);
+    octans_merge_apply(&merge, full, OCTANS_MAX_DEVICES, 1000);
+    octans_merge_apply_barracuda(&merge, &first, 2000);
+    ASSERT_EQ_INT(OCTANS_MAX_DEVICES, (int)octans_merge_export(&merge, NULL, 0));
+    for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
+        ASSERT_EQ_INT(i + 0x4000u, merge.slots[i].view.vid);
+    }
 }
 
 static void test_compx_and_atk(void) {
@@ -6171,6 +6423,8 @@ int main(void) {
     test_checksums_and_curves();
     test_hidpp();
     test_razer_and_sinowealth();
+    test_razer_barracuda_x_race();
+    test_razer_barracuda_background_readings();
     test_compx_and_atk();
     test_rog_corsair_steelseries_hyperx();
     test_rapoo_ajazz_eweadn_jieli();

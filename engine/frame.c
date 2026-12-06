@@ -17,8 +17,13 @@ static const mv_knot_t g_curve_g535[] = {
     {4175, 100}, {3817, 50}, {3766, 30}, {3730, 20}, {3664, 5}, {3310, 0}
 };
 
+/* Barracuda X (Airoha) discharge curve, mV at 0,10,...,100 %; same knots as the MIT-licensed
+ * mehdibouchami/razer-barracuda-x-battery and KhromotozzDevOut/razer-barracuda-battery-tray
+ * tools, whose authors checked them against the Razer mobile app (3975 mV read as 70 % there).
+ * Only a voltage travels over the 2.4G link, so the level is always an estimate. */
 static const mv_knot_t g_curve_airoha[] = {
-    {4150, 100}, {4000, 80}, {3880, 55}, {3780, 35}, {3680, 15}, {3300, 0}
+    {4150, 100}, {4080, 90}, {4020, 80}, {3960, 70}, {3910, 60}, {3870, 50},
+    {3830, 40}, {3790, 30}, {3750, 20}, {3680, 10}, {3300, 0}
 };
 
 static int interp_knots(uint16_t mv, const mv_knot_t *knots, size_t n) {

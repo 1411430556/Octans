@@ -59,6 +59,11 @@ void octans_engine_destroy(octans_engine_t *eng);
  */
 int octans_engine_poll(octans_engine_t *eng, int force_rescan);
 
+/* Service the tray's Barracuda transactions between regular scans, on the polling thread. */
+uint32_t octans_engine_barracuda_wait(const octans_engine_t *eng, uint32_t normal_wait_ms);
+void octans_engine_service_barracuda(octans_engine_t *eng);
+void octans_engine_stop_barracuda(octans_engine_t *eng);
+
 /** Reload external user rules (`devices.ini`) and reset broad-scan negative cache. */
 void octans_engine_reload_rules(octans_engine_t *eng);
 

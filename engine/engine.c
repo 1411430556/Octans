@@ -31,6 +31,16 @@ typedef struct {
     int seen;
 } octans_sc900_session_t;
 
+typedef struct octans_barracuda_receiver {
+    const octans_hid_info_t *iface;
+    octans_proto_reading_t reading;
+    uint64_t next_scan_ms;
+    uint64_t last_read_ms;
+    int baseline;
+    int charging;
+    int weak_seen;
+} octans_barracuda_receiver_t;
+
 struct octans_engine {
     octans_config_t cfg;
     octans_hotplug_snapshot_t hotplug;
@@ -47,6 +57,13 @@ struct octans_engine {
     octans_sc900_session_t sc900_sessions[OCTANS_MAX_DEVICES];
     HANDLE poll_mutex;
     int initial_poll_done;
+    HANDLE barracuda_mutex;
+    octans_barracuda_receiver_t *barracuda_receivers;
+    octans_barracuda_receiver_t *barracuda_active;
+    octans_razer_race_capture_t barracuda_capture;
+    uint64_t barracuda_step_ms;
+    uint64_t barracuda_retry_ms;
+    uint64_t barracuda_deadline_ms;
 };
 
 static const char *kind_to_str(octans_device_kind_t k) {
@@ -193,6 +210,9 @@ void octans_engine_destroy(octans_engine_t *eng) {
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         octans_hid_close(&eng->sc900_sessions[i].dev);
     }
+    octans_engine_stop_barracuda(eng);
+    if (eng->barracuda_mutex) CloseHandle(eng->barracuda_mutex);
+    free(eng->barracuda_receivers);
     if (eng->poll_mutex) {
         CloseHandle(eng->poll_mutex);
         eng->poll_mutex = NULL;
@@ -220,6 +240,149 @@ static int poll_sc900(octans_engine_t *eng, const proto_entry_t *entry,
     if (!octans_proto_poll_aula_sc900(entry, info, &session->dev, &session->latest)) return 0;
     *out = session->latest;
     return 1;
+}
+
+static int try_poll_lock(HANDLE mutex, DWORD timeout_ms) {
+    if (!mutex) return 0;
+    const DWORD result = WaitForSingleObject(mutex, timeout_ms);
+    return result == WAIT_OBJECT_0 || result == WAIT_ABANDONED;
+}
+
+static void notify_devices(octans_engine_t *eng) {
+    if (!eng->cfg.ui_notify) return;
+    octans_device_view_t views[OCTANS_MAX_DEVICES];
+    size_t count = octans_merge_export(&eng->merge, views, OCTANS_MAX_DEVICES);
+    eng->cfg.ui_notify(views, count);
+}
+
+static void create_barracuda_mutex(octans_engine_t *eng) {
+    if (!eng->barracuda_mutex) {
+        eng->barracuda_mutex = CreateMutexW(NULL, FALSE, L"Local\\OctansBarracudaHidMutex");
+    }
+}
+
+static void register_barracuda(octans_engine_t *eng, const proto_entry_t *entry,
+                               const octans_hid_info_t *info) {
+    create_barracuda_mutex(eng);
+    if (!eng->barracuda_mutex) return;
+    if (!eng->barracuda_receivers) {
+        eng->barracuda_receivers = calloc(OCTANS_MAX_DEVICES, sizeof(*eng->barracuda_receivers));
+        if (!eng->barracuda_receivers) return;
+    }
+
+    octans_proto_reading_t reading;
+    octans_proto_razer_race_reading(entry, info, &reading);
+    octans_barracuda_receiver_t *free_receiver = NULL;
+    for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
+        octans_barracuda_receiver_t *receiver = &eng->barracuda_receivers[i];
+        if (strcmp(receiver->reading.stable_id, reading.stable_id) == 0) {
+            receiver->iface = info;
+            return;
+        }
+        if (!receiver->reading.stable_id[0] && !free_receiver) free_receiver = receiver;
+    }
+    if (free_receiver) {
+        free_receiver->reading = reading;
+        free_receiver->iface = info;
+        free_receiver->baseline = -1;
+    }
+}
+
+/* The Barracuda mutex also excludes custom rules for this receiver while restoring mode. */
+static void close_barracuda_capture(octans_engine_t *eng) {
+    octans_proto_razer_race_close(&eng->barracuda_capture);
+    eng->barracuda_active = NULL;
+    ReleaseMutex(eng->barracuda_mutex);
+}
+
+void octans_engine_stop_barracuda(octans_engine_t *eng) {
+    if (eng->barracuda_active) close_barracuda_capture(eng);
+}
+
+static octans_barracuda_receiver_t *next_barracuda(const octans_engine_t *eng) {
+    octans_barracuda_receiver_t *next = NULL;
+    if (!eng->barracuda_receivers) return NULL;
+    for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
+        octans_barracuda_receiver_t *receiver = &eng->barracuda_receivers[i];
+        if (receiver->iface && (!next || receiver->next_scan_ms < next->next_scan_ms))
+            next = receiver;
+    }
+    return next;
+}
+
+uint32_t octans_engine_barracuda_wait(const octans_engine_t *eng, uint32_t normal_wait_ms) {
+    const octans_barracuda_receiver_t *receiver = eng->barracuda_active;
+    if (!receiver) receiver = next_barracuda(eng);
+    if (!receiver) return normal_wait_ms;
+    uint64_t due_ms = eng->barracuda_active ? eng->barracuda_step_ms : receiver->next_scan_ms;
+    if (eng->barracuda_retry_ms > due_ms) due_ms = eng->barracuda_retry_ms;
+    const uint64_t now_ms = GetTickCount64();
+    if (due_ms <= now_ms) return 0u;
+    const uint64_t wait_ms = due_ms - now_ms;
+    return wait_ms < normal_wait_ms ? (uint32_t)wait_ms : normal_wait_ms;
+}
+
+static void service_barracuda(octans_engine_t *eng, unsigned sample_limit) {
+    const uint64_t now_ms = GetTickCount64();
+    if (octans_engine_barracuda_wait(eng, UINT32_MAX) != 0u) return;
+    octans_barracuda_receiver_t *receiver = eng->barracuda_active;
+    if (!receiver) receiver = next_barracuda(eng);
+    if (!try_poll_lock(eng->poll_mutex, 0u)) {
+        eng->barracuda_retry_ms = now_ms + 100u;
+        return;
+    }
+    if (!eng->barracuda_active) {
+        if (!try_poll_lock(eng->barracuda_mutex, 0u)) {
+            eng->barracuda_retry_ms = now_ms + 100u;
+            ReleaseMutex(eng->poll_mutex);
+            return;
+        }
+        receiver->next_scan_ms = now_ms + eng->cfg.poll_interval_ms;
+        eng->barracuda_deadline_ms = now_ms + 7000u;
+        eng->barracuda_active = receiver;
+    }
+
+    const int ready = eng->barracuda_capture.dev.can_read ||
+                      octans_proto_razer_race_open(&eng->barracuda_capture, receiver->iface);
+    const uint32_t delay = ready && now_ms < eng->barracuda_deadline_ms
+        ? octans_proto_razer_race_step(&eng->barracuda_capture, sample_limit) : UINT32_MAX;
+    const uint64_t finished_ms = GetTickCount64();
+    if (delay == UINT32_MAX) {
+        const int valid = octans_proto_razer_race_finish(&eng->barracuda_capture, &receiver->baseline,
+                                                        &receiver->charging, &receiver->weak_seen,
+                                                        &receiver->reading);
+        receiver->last_read_ms = valid ? finished_ms : 0;
+        close_barracuda_capture(eng);
+        ReleaseMutex(eng->poll_mutex);
+        octans_merge_apply_barracuda(&eng->merge, &receiver->reading, finished_ms);
+        notify_devices(eng);
+    } else {
+        eng->barracuda_step_ms = finished_ms + delay;
+        ReleaseMutex(eng->poll_mutex);
+    }
+}
+
+void octans_engine_service_barracuda(octans_engine_t *eng) {
+    service_barracuda(eng, 7u);
+}
+
+/* A headless scan uses one settling sample, without a multi-sample charging estimate. */
+static void read_barracuda_headless(octans_engine_t *eng) {
+    unsigned remaining = OCTANS_MAX_DEVICES;
+    const uint64_t deadline = GetTickCount64() + 1500u;
+    while (remaining-- && octans_engine_barracuda_wait(eng, UINT32_MAX) == 0u &&
+           GetTickCount64() < deadline) {
+        service_barracuda(eng, 1u);
+        while (eng->barracuda_active) {
+            uint32_t delay = octans_engine_barracuda_wait(eng, UINT32_MAX);
+            if (GetTickCount64() + delay >= deadline) {
+                octans_engine_stop_barracuda(eng);
+                return;
+            }
+            if (delay) Sleep(delay);
+            service_barracuda(eng, 1u);
+        }
+    }
 }
 
 int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
@@ -258,6 +421,10 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
         if (eng->skip_b87_receiver_query[i]) group_hit[i] = 1;
     }
 
+    if (eng->barracuda_receivers) {
+        for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) eng->barracuda_receivers[i].iface = NULL;
+    }
+
     /* Priority 0: User/Auto external rules from devices.ini */
     for (size_t i = 0; i < eng->iface_count && rcount < 64; ++i) {
         const octans_hid_info_t *info = &eng->ifaces[i];
@@ -266,6 +433,12 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
             if (eng->user_rules[u].is_auto && !info->is_bluetooth &&
                 octans_proto_skip_generic_iface(info)) continue;
             if (!octans_user_rule_matches_iface(&eng->user_rules[u], info)) continue;
+            const int is_barracuda = octans_proto_is_barracuda_dongle(info);
+            if (is_barracuda) {
+                if (eng->barracuda_active) break;
+                create_barracuda_mutex(eng);
+                if (!try_poll_lock(eng->barracuda_mutex, 0u)) break;
+            }
             octans_proto_reading_t r;
             int ok = octans_user_rule_query_iface(&eng->user_rules[u], info,
                                                   eng->cfg.passive_listen_ms, &r, NULL, 0, NULL);
@@ -274,6 +447,7 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
                 ok = octans_user_rule_query_iface(&eng->user_rules[u], info,
                                                   eng->cfg.passive_listen_ms, &r, NULL, 0, NULL);
             }
+            if (is_barracuda) ReleaseMutex(eng->barracuda_mutex);
             if (ok) {
                 readings[rcount++] = r;
                 for (size_t k = 0; k < eng->iface_count; ++k) {
@@ -328,10 +502,17 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
             if (!octans_proto_matches_iface(&g_protocols[p], info)) continue;
             octans_proto_reading_t r;
             int is_sc900 = (g_protocols[p].variant == VAR_INDEP_AULA_SC900);
-            int ok = is_sc900 ? poll_sc900(eng, &g_protocols[p], info, &r)
-                : octans_proto_query_iface_ex(&g_protocols[p], info, eng->ifaces, eng->iface_count,
-                                               eng->cfg.passive_listen_ms, eng->cfg.debug_log, &r);
-            if (!ok && !is_sc900) continue;
+            int is_barracuda = (g_protocols[p].variant == VAR_RAZER_BARRACUDA_X_RACE);
+            int ok = 0;
+            if (is_barracuda) {
+                register_barracuda(eng, &g_protocols[p], info);
+            } else if (is_sc900) {
+                ok = poll_sc900(eng, &g_protocols[p], info, &r);
+            } else {
+                ok = octans_proto_query_iface_ex(&g_protocols[p], info, eng->ifaces, eng->iface_count,
+                                                 eng->cfg.passive_listen_ms, eng->cfg.debug_log, &r);
+            }
+            if (!ok && !is_sc900 && !is_barracuda) continue;
             if (ok) {
                 /* Refine mouse/keyboard kind on generic wildcard rows using sibling HID collections & product string */
                 if (is_wild &&
@@ -506,19 +687,25 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
         }
     }
 
-    octans_merge_apply(&eng->merge, readings, rcount, GetTickCount64());
-
-    if (eng->poll_mutex) {
-        ReleaseMutex(eng->poll_mutex);
+    const uint64_t now_ms = GetTickCount64();
+    if (eng->barracuda_receivers) {
+        for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
+            octans_barracuda_receiver_t *receiver = &eng->barracuda_receivers[i];
+            if (!receiver->iface) {
+                if (eng->barracuda_active == receiver) close_barracuda_capture(eng);
+                memset(receiver, 0, sizeof(*receiver));
+            } else if (receiver->reading.valid && rcount < 64 &&
+                       now_ms - receiver->last_read_ms <= (uint64_t)eng->cfg.poll_interval_ms + 7000u) {
+                readings[rcount++] = receiver->reading;
+            }
+        }
     }
-
-    if (eng->cfg.ui_notify) {
-        octans_device_view_t views[OCTANS_MAX_DEVICES];
-        size_t n = octans_merge_export(&eng->merge, views, OCTANS_MAX_DEVICES);
-        eng->cfg.ui_notify(views, n);
-    }
+    octans_merge_apply(&eng->merge, readings, rcount, now_ms);
 
     eng->initial_poll_done = 1;
+    if (eng->poll_mutex) ReleaseMutex(eng->poll_mutex);
+    notify_devices(eng);
+    if (!eng->cfg.ui_notify && eng->barracuda_receivers) read_barracuda_headless(eng);
     return OCTANS_OK;
 }
 

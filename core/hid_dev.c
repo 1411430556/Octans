@@ -229,9 +229,14 @@ int octans_hid_write_output_intr(octans_hid_dev_t *dev, const uint8_t *buf, size
     return hid_write_output_impl(dev, buf, len, 1);
 }
 
+int octans_hid_write_output_intr_timed(octans_hid_dev_t *dev, const uint8_t *buf, size_t len,
+                                     uint32_t timeout_ms) {
+    if (!dev || !buf || len == 0 || !dev->can_write) return -1;
+    return hid_write_overlapped(dev, buf, len, timeout_ms);
+}
+
 int octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_t *buf, size_t len) {
-    if (!dev || !dev->can_write) return -1;
-    return hid_write_overlapped(dev, buf, len, 250u);
+    return octans_hid_write_output_intr_timed(dev, buf, len, 250u);
 }
 
 int octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *buf, size_t cap, uint32_t timeout_ms) {

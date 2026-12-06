@@ -27,6 +27,47 @@ void octans_proto_build_razer_kitty_v3(uint8_t cmd_id, int wireless, uint8_t out
 int octans_proto_parse_razer_kitty_v3(const uint8_t *buf, size_t len, uint8_t cmd_id, uint8_t *out_val);
 int octans_proto_parse_razer_bsv2_2020(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 
+/* Razer Barracuda X 2.4G dongle (1532:0552, Macronix bridge -> Airoha RACE, Report ID 0x01). */
+void octans_proto_build_razer_race(uint8_t group, uint8_t seq, const uint8_t body[3], uint8_t out64[64]);
+/** Find the "PI" answer to (group, seq); fills status and, when present, the battery millivolts. */
+int octans_proto_parse_razer_race(const uint8_t *buf,
+                                  size_t len,
+                                  uint8_t group,
+                                  uint8_t seq,
+                                  uint8_t *out_status,
+                                  uint16_t *out_mv);
+/** Plausible cell voltage. With the headset off the dongle still answers, with ~250 mV. */
+int octans_proto_razer_race_mv_ok(uint16_t mv);
+/** Charging evidence from the sample spread (no flag travels over the 2.4G link):
+ * 0 = on battery, 1 = weak (spread only: needs two consecutive polls), 2 = strong (top-of-charge). */
+int octans_proto_razer_race_charge_evidence(const uint16_t *mv, size_t n);
+/** Charging state for the next poll; *weak_seen carries the unconfirmed weak evidence over. */
+int octans_proto_razer_race_charge_next(int prev_charging, int *weak_seen, int evidence);
+/** Keep the last discharging level while the charge lift would read too high. */
+int octans_proto_razer_race_baseline(int baseline, int level, int charging);
+
+typedef struct octans_razer_race_capture {
+    octans_hid_dev_t dev;
+    uint16_t samples[7];
+    uint8_t sequence;
+    uint8_t phase;
+    uint8_t count;
+    uint8_t attempts;
+    uint8_t misses;
+    uint8_t restore_attempts;
+    int restored;
+} octans_razer_race_capture_t;
+
+/* Drive one exchange at a time. UINT32_MAX means finished, otherwise wait that long before servicing again. */
+int octans_proto_razer_race_open(octans_razer_race_capture_t *capture, const octans_hid_info_t *info);
+uint32_t octans_proto_razer_race_step(octans_razer_race_capture_t *capture, unsigned sample_limit);
+void octans_proto_razer_race_close(octans_razer_race_capture_t *capture);
+
+void octans_proto_razer_race_reading(const proto_entry_t *entry, const octans_hid_info_t *info,
+                                    octans_proto_reading_t *out);
+int octans_proto_razer_race_finish(const octans_razer_race_capture_t *capture, int *baseline,
+                                   int *charging, int *weak_seen, octans_proto_reading_t *out);
+
 void octans_proto_build_sinowealth(uint8_t page, uint8_t cmd, uint8_t out65[65]);
 int octans_proto_parse_sinowealth(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 
@@ -269,6 +310,7 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
 /** Exact USB IDs whose vendor protocol is incompatible with generic probes. */
 int octans_proto_skip_generic(uint16_t vid, uint16_t pid);
 int octans_proto_skip_generic_iface(const octans_hid_info_t *info);
+int octans_proto_is_barracuda_dongle(const octans_hid_info_t *info);
 void octans_proto_exclude_b87_receivers(const octans_hid_info_t *ifaces,
                                         size_t count, uint8_t *excluded);
 

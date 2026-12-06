@@ -56,6 +56,9 @@ int octans_hid_write_output_intr(octans_hid_dev_t *dev, const uint8_t *buf, size
 
 /** Send an Output report with overlapped WriteFile only. Returns 0 or -1. */
 int octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_t *buf, size_t len);
+/** Interrupt-only Output report with a caller-supplied write deadline. */
+int octans_hid_write_output_intr_timed(octans_hid_dev_t *dev, const uint8_t *buf, size_t len,
+                                     uint32_t timeout_ms);
 
 /** Read one Input report with OVERLAPPED timeout. Returns >0 bytes, 0 timeout, -1 error. */
 int octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *buf, size_t cap, uint32_t timeout_ms);

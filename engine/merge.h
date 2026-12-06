@@ -50,6 +50,10 @@ void octans_merge_apply(octans_merge_state_t *m,
                         size_t count,
                         uint64_t now_ms);
 
+/** Apply a Barracuda reading between complete scans, without aging other slots. */
+void octans_merge_apply_barracuda(octans_merge_state_t *m, const octans_proto_reading_t *reading,
+                                  uint64_t now_ms);
+
 /** Copy sorted merged snapshots into caller buffer; returns total active count. */
 size_t octans_merge_export(const octans_merge_state_t *m,
                            octans_device_view_t *out,

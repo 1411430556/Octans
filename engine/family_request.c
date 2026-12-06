@@ -126,6 +126,92 @@ int octans_proto_parse_razer_bsv2_2020(const uint8_t *buf, size_t len, octans_pr
     return 1;
 }
 
+/* Razer Barracuda X (1532:0552): the Macronix dongle bridges Report ID 0x01 to an Airoha chip
+ * running RACE. Requests are "01 80 <len> 50 41 <group> <seq> <body>"; answers are
+ * "01 80 <len> 50 49 <6-byte header> <payload length LE> <payload>", where the payload is
+ * <group, 0x80|seq, status, data...>. Frames captured on real hardware:
+ *   > 01 80 07 50 41 0E 01 02 E1 01          (remote mode)
+ *   < 01 80 0D 50 49 01 C0 D9 65 91 00 03 00 0E 81 00
+ *   > 01 80 07 50 41 06 02 01 00 31          (GET_BATTERY)
+ *   < 01 80 11 50 49 01 DB 7C 03 02 00 07 00 06 82 00 7D 10 00 00   (4221 mV) */
+void octans_proto_build_razer_race(uint8_t group, uint8_t seq, const uint8_t body[3], uint8_t out64[64]) {
+    memset(out64, 0, 64);
+    out64[0] = 0x01u;
+    out64[1] = 0x80u;
+    out64[2] = 0x07u;
+    out64[3] = 0x50u; /* 'P' */
+    out64[4] = 0x41u; /* 'A' */
+    out64[5] = group;
+    out64[6] = seq;
+    memcpy(out64 + 7, body, 3);
+}
+
+int octans_proto_parse_razer_race(const uint8_t *buf,
+                                  size_t len,
+                                  uint8_t group,
+                                  uint8_t seq,
+                                  uint8_t *out_status,
+                                  uint16_t *out_mv) {
+    if (!buf || len < 13u || !out_status) return 0;
+    size_t p;
+    if (buf[0] == 0x01u && buf[1] == 0x80u && buf[3] == 0x50u && buf[4] == 0x49u) {
+        p = 3u; /* Win32 keeps the Report ID at buf[0] */
+    } else if (buf[0] == 0x80u && buf[2] == 0x50u && buf[3] == 0x49u) {
+        p = 2u; /* transport without the Report ID */
+    } else {
+        return 0;
+    }
+    if (out_mv) *out_mv = 0u;
+    for (;;) {
+        if (p + 10u > len || buf[p] != 0x50u || buf[p + 1] != 0x49u) return 0;
+        size_t plen = (size_t)buf[p + 8] | ((size_t)buf[p + 9] << 8);
+        if (plen > len - (p + 10u)) return 0;
+        const uint8_t *d = buf + p + 10u;
+        if (plen >= 3u && d[0] == group && d[1] == (0x80u | seq)) {
+            *out_status = d[2];
+            if (plen >= 5u && out_mv) *out_mv = (uint16_t)((uint16_t)d[3] | ((uint16_t)d[4] << 8));
+            return 1;
+        }
+        p += 10u + plen; /* several RACE frames (also unsolicited ones) share one report */
+    }
+}
+
+int octans_proto_razer_race_mv_ok(uint16_t mv) {
+    return mv >= 2500u && mv <= 4500u;
+}
+
+int octans_proto_razer_race_charge_evidence(const uint16_t *mv, size_t n) {
+    if (!mv || n == 0u) return 0;
+    uint16_t lo = mv[0], hi = mv[0];
+    for (size_t i = 1u; i < n; ++i) {
+        if (mv[i] < lo) lo = mv[i];
+        if (mv[i] > hi) hi = mv[i];
+    }
+    if (lo >= 4180u) return 2; /* top-of-charge voltage */
+    /* ~3 mV on battery, 30-45 mV while the charger lifts the terminal voltage. The wake-up
+     * samples right after a reconnect can also spread, so this alone is only weak evidence. */
+    return ((uint16_t)(hi - lo) >= 12u) ? 1 : 0;
+}
+
+int octans_proto_razer_race_baseline(int baseline, int level, int charging) {
+    if (!charging) return level;
+    if (level >= 100) return 100; /* real full-charge voltage, not the charge lift */
+    return (baseline >= 0 && level > baseline) ? baseline : level;
+}
+
+int octans_proto_razer_race_charge_next(int prev_charging, int *weak_seen, int evidence) {
+    int next = prev_charging;
+    if (evidence >= 2) {
+        next = 1;
+    } else if (evidence == 1) {
+        if (!next && *weak_seen) next = 1; /* weak evidence twice in a row */
+    } else {
+        next = 0;
+    }
+    *weak_seen = (evidence == 1 && !next) ? 1 : 0;
+    return next;
+}
+
 /* ---- Family 4: Sinowealth ---- */
 
 void octans_proto_build_sinowealth(uint8_t page, uint8_t cmd, uint8_t out65[65]) {
@@ -4790,9 +4876,15 @@ static int is_eweadn_x23se(const octans_hid_info_t *info) {
            _wcsicmp(info->product, L"EWEADN X23SE") == 0;
 }
 
+int octans_proto_is_barracuda_dongle(const octans_hid_info_t *info) {
+    return !info->is_bluetooth && info->vid == 0x1532u && info->pid == 0x0552u &&
+           _wcsicmp(info->product, L"Razer Barracuda X 2.4") == 0;
+}
+
 int octans_proto_skip_generic_iface(const octans_hid_info_t *info) {
     return octans_proto_skip_generic(info->vid, info->pid) || is_eweadn_x23se(info) ||
-           (info->vid == 0x372Eu && info->pid == 0x1026u && _wcsicmp(info->product, L"EWEADN S9") == 0);
+           (info->vid == 0x372Eu && info->pid == 0x1026u && _wcsicmp(info->product, L"EWEADN S9") == 0) ||
+           octans_proto_is_barracuda_dongle(info);
 }
 
 static int is_atk_phantom_8k_interface(const octans_hid_info_t *info) {
@@ -4815,6 +4907,12 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     if (u != 0u && u != info->usage) return 0;
     if (e->variant == VAR_ATK_PHANTOM_8K) return is_atk_phantom_8k_interface(info);
     if (e->variant == VAR_ATK_54L15_64B && is_atk_phantom_8k_interface(info)) return 0;
+    /* Barracuda X RACE bridge: only the 64B vendor collection of the 0552 dongle (never the
+     * consumer-control sibling, nor Bluetooth / system-exclusive collections). */
+    if (e->variant == VAR_RAZER_BARRACUDA_X_RACE &&
+        (!octans_proto_is_barracuda_dongle(info) || info->is_system_exclusive ||
+         info->usage != 0u || info->input_len != 64u || info->output_len != 64u ||
+         info->feature_len != 0u)) return 0;
     if (e->variant == VAR_INDEP_AULA_X5_ULTRA &&
         (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u ||
          info->output_len != 64u || info->feature_len != 0u)) return 0;
@@ -5149,6 +5247,142 @@ static void init_reading_from_entry(const proto_entry_t *e,
         snprintf(r->stable_id, sizeof(r->stable_id), "%04x:%s", info->vid, info->group_key);
     }
     snprintf(r->source_tag, sizeof(r->source_tag), "fam_%d_%d", (int)e->family, (int)e->variant);
+}
+
+void octans_proto_razer_race_reading(const proto_entry_t *entry, const octans_hid_info_t *info,
+                                    octans_proto_reading_t *out) {
+    init_reading_from_entry(entry, info, out);
+    out->merge_by_stable_id = 1;
+    out->drop_when_missing = 1;
+    /* The full HID path distinguishes separate receivers with the same product name. */
+    uint64_t hash = UINT64_C(14695981039346656037);
+    for (const wchar_t *c = info->path; *c; ++c) {
+        hash = (hash ^ (uint64_t)*c) * UINT64_C(1099511628211);
+    }
+    snprintf(out->stable_id, sizeof(out->stable_id), "razer:0552:%016llx", (unsigned long long)hash);
+}
+
+enum { RACE_HANDSHAKE, RACE_REMOTE, RACE_SAMPLE, RACE_RESTORE, RACE_FINISHED };
+static const uint8_t razer_race_remote[3] = {0x02u, 0xE1u, 0x01u};
+static const uint8_t razer_race_local[3] = {0x02u, 0xE1u, 0x00u};
+static const uint8_t razer_race_battery[3] = {0x01u, 0x00u, 0x31u};
+
+int octans_proto_razer_race_open(octans_razer_race_capture_t *capture, const octans_hid_info_t *info) {
+    memset(capture, 0, sizeof(*capture));
+    if (octans_hid_open(info->path, 1, 1, &capture->dev) < 0) return 0;
+    uint8_t report_ids[8];
+    size_t count = octans_hid_collect_output_rids(&capture->dev, report_ids, sizeof(report_ids));
+    int supported = 0;
+    for (size_t i = 0; i < count; ++i) supported |= report_ids[i] == 0x01u;
+    if (!supported || !capture->dev.can_read || !capture->dev.can_write ||
+        capture->dev.input_len != 64u || capture->dev.output_len != 64u || capture->dev.feature_len != 0u) {
+        octans_hid_close(&capture->dev);
+        return 0;
+    }
+    capture->sequence = (uint8_t)(GetTickCount64() % 127u);
+    return 1;
+}
+
+static int razer_race_exchange(octans_razer_race_capture_t *capture, uint8_t group,
+                               const uint8_t body[3], uint16_t *mv) {
+    uint8_t request[64] = {0x01u, 0x40u};
+    if (body) {
+        capture->sequence = (uint8_t)(capture->sequence % 127u + 1u);
+        octans_proto_build_razer_race(group, capture->sequence, body, request);
+    }
+    if (octans_hid_write_output_intr_timed(&capture->dev, request, sizeof(request), 60u) != 0) return 0;
+    uint64_t deadline = GetTickCount64() + 150u;
+    for (unsigned attempt = 0; attempt < 4u; ++attempt) {
+        uint64_t now = GetTickCount64();
+        if (now >= deadline) break;
+        uint8_t response[64];
+        int length = octans_hid_read_input(&capture->dev, response, sizeof(response),
+                                            (uint32_t)(deadline - now));
+        if (length <= 0) break;
+        if (!body) {
+            if (length >= 4 && memcmp(response, "\x01\x40\x01\x01", 4u) == 0) return 1;
+        } else {
+            uint8_t status;
+            if (octans_proto_parse_razer_race(response, (size_t)length, group, capture->sequence, &status, mv))
+                return status == 0u;
+        }
+    }
+    return 0;
+}
+
+uint32_t octans_proto_razer_race_step(octans_razer_race_capture_t *capture, unsigned sample_limit) {
+    switch (capture->phase) {
+    case RACE_HANDSHAKE:
+        capture->phase = razer_race_exchange(capture, 0u, NULL, NULL) ? RACE_REMOTE : RACE_FINISHED;
+        return capture->phase == RACE_REMOTE ? 0u : UINT32_MAX;
+    case RACE_REMOTE:
+        /* A timeout can lose the ACK after the receiver has already entered remote mode. */
+        capture->phase = RACE_RESTORE;
+        if (!razer_race_exchange(capture, 0x0Eu, razer_race_remote, NULL)) return 0u;
+        capture->phase = RACE_SAMPLE;
+        return 350u;
+    case RACE_SAMPLE: {
+        uint16_t mv;
+        if (razer_race_exchange(capture, 0x06u, razer_race_battery, &mv) &&
+            octans_proto_razer_race_mv_ok(mv)) {
+            capture->samples[capture->count++] = mv;
+            capture->misses = 0u;
+        } else {
+            ++capture->misses;
+        }
+        if (++capture->attempts < sample_limit && capture->misses < 2u) return 350u;
+        capture->phase = RACE_RESTORE;
+        return 0u;
+    }
+    case RACE_RESTORE:
+        capture->restored = razer_race_exchange(capture, 0x0Eu, razer_race_local, NULL);
+        if (!capture->restored && ++capture->restore_attempts < 2u) return 0u;
+        capture->phase = RACE_FINISHED;
+        return UINT32_MAX;
+    default:
+        return UINT32_MAX;
+    }
+}
+
+void octans_proto_razer_race_close(octans_razer_race_capture_t *capture) {
+    if (capture->phase == RACE_SAMPLE || capture->phase == RACE_RESTORE) {
+        uint8_t request[64];
+        capture->sequence = (uint8_t)(capture->sequence % 127u + 1u);
+        octans_proto_build_razer_race(0x0Eu, capture->sequence, razer_race_local, request);
+        (void)octans_hid_write_output_intr_timed(&capture->dev, request, sizeof(request), 60u);
+    }
+    octans_hid_close(&capture->dev);
+    capture->phase = RACE_FINISHED;
+}
+
+int octans_proto_razer_race_finish(const octans_razer_race_capture_t *capture, int *baseline,
+                                   int *charging, int *weak_seen, octans_proto_reading_t *out) {
+    if (!capture->restored || capture->count == 0u) {
+        *baseline = -1;
+        *charging = *weak_seen = 0;
+        out->valid = 0;
+        return 0;
+    }
+
+    uint16_t minimum_mv = capture->samples[0];
+    for (unsigned i = 1; i < capture->count; ++i) {
+        if (capture->samples[i] < minimum_mv) minimum_mv = capture->samples[i];
+    }
+    int level = octans_mv_to_percent(minimum_mv, CURVE_AIROHA_BARRACUDA);
+    out->power_state = OCTANS_PWR_UNKNOWN;
+    if (capture->count >= 2u) {
+        int evidence = octans_proto_razer_race_charge_evidence(capture->samples, capture->count);
+        *charging = octans_proto_razer_race_charge_next(*charging, weak_seen, evidence);
+        level = octans_proto_razer_race_baseline(*baseline, level, *charging);
+        if (!*charging || level < *baseline) *baseline = level;
+        out->power_state = *charging ? (level == 100 ? OCTANS_PWR_FULL : OCTANS_PWR_CHARGING)
+                                      : OCTANS_PWR_DISCHARGING;
+    }
+    out->battery_percent = (int8_t)level;
+    out->voltage_mv = minimum_mv;
+    out->is_estimated = 1;
+    out->valid = 1;
+    return 1;
 }
 
 static int sc900_link_responds(octans_hid_dev_t *dev) {
@@ -8062,6 +8296,8 @@ int octans_proto_query_iface_ex(const proto_entry_t *e,
                                 int debug_log,
                                 octans_proto_reading_t *out) {
     if (!e || !info || !out) return 0;
+    /* Barracuda samples are scheduled by the engine between complete scans. */
+    if (e->variant == VAR_RAZER_BARRACUDA_X_RACE) return 0;
     if (e->variant == VAR_KB_TOGAR_T9 && !octans_proto_matches_iface(e, info)) return 0;
     if ((e->variant == VAR_INDEP_EWEADN_S9 || e->variant == VAR_RAZER_KITTY_V3) &&
         !octans_proto_matches_iface(e, info)) return 0;

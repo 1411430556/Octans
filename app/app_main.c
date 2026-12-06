@@ -288,8 +288,12 @@ static DWORD WINAPI backend_worker_proc(LPVOID param) {
         }
     }
 
+    uint64_t next_poll_ms = GetTickCount64() + 15000u;
     while (!InterlockedCompareExchange(&app->quit_flag, 0, 0)) {
-        DWORD wait_rc = WaitForSingleObject(app->wake_event, 15000u);
+        const uint64_t now_ms = GetTickCount64();
+        const DWORD normal_wait_ms = now_ms < next_poll_ms ? (DWORD)(next_poll_ms - now_ms) : 0u;
+        const DWORD wait_ms = octans_engine_barracuda_wait(app->eng, normal_wait_ms);
+        const DWORD wait_rc = WaitForSingleObject(app->wake_event, wait_ms);
         if (InterlockedCompareExchange(&app->quit_flag, 0, 0)) {
             break;
         }
@@ -300,10 +304,14 @@ static DWORD WINAPI backend_worker_proc(LPVOID param) {
             octans_engine_reload_rules(app->eng);
         }
         int force = (int)InterlockedExchange(&app->force_rescan, 0);
-        if (wait_rc == WAIT_TIMEOUT || force || reload) {
+        if (GetTickCount64() >= next_poll_ms || force || reload) {
             octans_engine_poll(app->eng, force || reload);
+            next_poll_ms = GetTickCount64() + 15000u;
+        } else if (wait_rc == WAIT_TIMEOUT) {
+            octans_engine_service_barracuda(app->eng);
         }
     }
+    octans_engine_stop_barracuda(app->eng);
     return 0;
 }
 

@@ -333,12 +333,16 @@ static int find_slot_by_id(const octans_merge_state_t *m, const char *id) {
     return -1;
 }
 
+static int is_barracuda_race(const char *id) {
+    return strncmp(id, "razer:0552:", sizeof("razer:0552:") - 1u) == 0;
+}
+
 static int find_matching_slot(const octans_merge_state_t *m,
                               const octans_proto_reading_t *r,
                               const char *key) {
     int exact = find_slot_by_id(m, key);
     if (exact >= 0) return exact;
-    if (!r->valid || !r->name[0]) return -1;
+    if (!r->valid || !r->name[0] || is_barracuda_race(key)) return -1;
 
     char r_tok[12][24];
     char r_core[48];
@@ -351,7 +355,7 @@ static int find_matching_slot(const octans_merge_state_t *m,
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         if (!m->slots[i].in_use) continue;
         const octans_device_slot_t *s = &m->slots[i];
-        if (!kinds_compatible(r->kind, s->view.kind)) continue;
+        if (!kinds_compatible(r->kind, s->view.kind) || is_barracuda_race(s->view.id)) continue;
 
         const wchar_t *sname = s->raw_name[0] ? s->raw_name : s->view.name;
         char s_tok[12][24];
@@ -393,10 +397,15 @@ static int find_matching_slot(const octans_merge_state_t *m,
     return -1;
 }
 
-static int alloc_slot(octans_merge_state_t *m) {
+static int alloc_slot(octans_merge_state_t *m, int is_background_reading) {
+    int background_slot = -1;
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         if (!m->slots[i].in_use) return (int)i;
+        if (background_slot < 0 && is_barracuda_race(m->slots[i].view.id))
+            background_slot = (int)i;
     }
+    if (is_background_reading) return -1;
+    if (background_slot >= 0) return background_slot;
     /* Evict oldest unseen slot if full. */
     size_t oldest = 0;
     for (size_t i = 1; i < OCTANS_MAX_DEVICES; ++i) {
@@ -425,10 +434,11 @@ static octans_conn_kind_t vgn_f1_v2_se_conn(const octans_proto_reading_t *r) {
     return OCTANS_CONN_UNKNOWN;
 }
 
-void octans_merge_apply(octans_merge_state_t *m,
-                        const octans_proto_reading_t *readings,
-                        size_t count,
-                        uint64_t now_ms) {
+static void apply_readings(octans_merge_state_t *m,
+                           const octans_proto_reading_t *readings,
+                           size_t count,
+                           uint64_t now_ms,
+                           int complete_scan) {
     if (!m) return;
 
     int updated_this_tick[OCTANS_MAX_DEVICES];
@@ -476,7 +486,8 @@ void octans_merge_apply(octans_merge_state_t *m,
                 /* Never conjure a brand-new ghost card from an unseen offline/asleep reading. */
                 continue;
             }
-            idx = alloc_slot(m);
+            idx = alloc_slot(m, is_barracuda_race(key));
+            if (idx < 0) continue;
             memset(&m->slots[idx], 0, sizeof(m->slots[idx]));
             m->slots[idx].in_use = 1;
             m->slots[idx].view.battery_percent = -1;
@@ -608,6 +619,8 @@ void octans_merge_apply(octans_merge_state_t *m,
         }
     }
 
+    if (!complete_scan) return;
+
     /* Prune slots that disappeared from all buses and exceeded retention window. */
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         if (!m->slots[i].in_use) continue;
@@ -627,6 +640,21 @@ void octans_merge_apply(octans_merge_state_t *m,
                 m->slots[i].in_use = 0;
             }
         }
+    }
+}
+
+void octans_merge_apply(octans_merge_state_t *m, const octans_proto_reading_t *readings,
+                        size_t count, uint64_t now_ms) {
+    apply_readings(m, readings, count, now_ms, 1);
+}
+
+void octans_merge_apply_barracuda(octans_merge_state_t *m, const octans_proto_reading_t *reading,
+                                  uint64_t now_ms) {
+    if (reading->valid) {
+        apply_readings(m, reading, 1u, now_ms, 0);
+    } else {
+        const int slot = find_slot_by_id(m, reading->stable_id);
+        if (slot >= 0) m->slots[slot].in_use = 0;
     }
 }
 

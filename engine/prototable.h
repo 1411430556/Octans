@@ -221,7 +221,8 @@ typedef enum octans_proto_variant {
     VAR_INDEP_HP_E1LV,
     VAR_KB_TOGAR_T9,
     VAR_INDEP_EWEADN_S9,
-    VAR_RAZER_KITTY_V3
+    VAR_RAZER_KITTY_V3,
+    VAR_RAZER_BARRACUDA_X_RACE
 } octans_proto_variant_t;
 
 enum {
@@ -277,6 +278,12 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("Razer", "Razer Barracuda Pro", 0x1532, 0x053A, 0xFF00, 0x0000, -1,
      OCTANS_DEV_HEADSET, OCTANS_CONN_DONGLE_24G, FAM_RAZER90, VAR_RAZER_PA_HEADSET,
      TX_OUTPUT_REPORT, 0x02, 64, 0x02, CURVE_NONE, PROTO_F_DRAIN_FIRST),
+    /* 1532:0552 "Razer Barracuda X 2.4" (Macronix) bridges USB HID to an Airoha chip and speaks
+     * RACE ("50 41" requests / "50 49" answers) on Report ID 0x01; not one of the "PA" rows above
+     * (other PIDs, Report ID 0x02). Voltage only. */
+    OCTANS_PROTO("Razer", "Razer Barracuda X", 0x1532, 0x0552, 0xFF00, 0x0000, 3,
+     OCTANS_DEV_HEADSET, OCTANS_CONN_DONGLE_24G, FAM_RAZER90, VAR_RAZER_BARRACUDA_X_RACE,
+     TX_OUTPUT_REPORT, 0x01, 64, 0x80, CURVE_AIROHA_BARRACUDA, PROTO_F_DRAIN_FIRST),
     OCTANS_PROTO("Razer", "Razer Barracuda X 2022", 0x1532, 0x0536, 0xFF00, 0x0000, -1,
      OCTANS_DEV_HEADSET, OCTANS_CONN_DONGLE_24G, FAM_RAZER90, VAR_RAZER_PA_HEADSET,
      TX_OUTPUT_REPORT, 0x02, 64, 0x02, CURVE_NONE, PROTO_F_DRAIN_FIRST),
