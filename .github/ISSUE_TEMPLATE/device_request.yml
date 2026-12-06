@@ -1,8 +1,15 @@
 name: 新设备适配 / Device Support
-description: 提交未识别或电量显示异常的无线外设 / Request support for an unrecognized wireless peripheral or inaccurate battery reading
+description: 申请适配未识别的外设，或反馈电量、充电状态异常 / Request peripheral support or report battery or charging status issues
 title: "[Device] "
 labels: ["enhancement"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        **提交前请先核对官方驱动。** 用你要反馈的连接方式（2.4G 接收器、蓝牙或有线）连好设备，确认厂商官方驱动能正常显示电量。反馈充电状态时，也请确认实际充电时官方驱动是否显示「充电中」。如果官方驱动只显示部分状态、没有官方驱动或暂时无法确认，按实际情况填写即可。
+
+        **Check the official software first.** Connect your device using the connection you are reporting (2.4 GHz dongle, Bluetooth, or USB cable) and confirm that the manufacturer's software shows the battery level. If you are reporting a charging issue, also check whether the software shows the device as charging when you plug it in. If the software only shows some of this information, is unavailable, or you could not check, describe what you observed.
+
   - type: input
     id: brand
     attributes:
@@ -45,20 +52,30 @@ body:
       required: true
 
   - type: textarea
-    id: probe_output
+    id: notes
     attributes:
-      label: 诊断输出（可选）/ CLI Output (Optional)
-      description: |
-        按上面选的方式连好设备，在 Windows 开始菜单搜索并打开 **Octans 设备诊断 (Diagnostics)**。等记事本打开后，按 Ctrl+A、Ctrl+C，然后回到这里按 Ctrl+V。也可以双击安装目录里的 `Octans-Diagnostics.cmd`。
-        Connect the device using the selected connection. Open **Octans 设备诊断 (Diagnostics)** from the Windows Start menu, or double-click `Octans-Diagnostics.cmd` in the install folder. When Notepad opens, press Ctrl+A, Ctrl+C, then Ctrl+V here.
-      render: text
+      label: Octans 里的表现 / What Octans Shows
+      placeholder: 例如，2.4G 下能看到电量，插线后没有充电提示 / e.g. Octans shows the battery level over 2.4 GHz but shows no charging indicator when I plug in the cable
     validations:
       required: false
 
   - type: textarea
-    id: notes
+    id: official_driver
     attributes:
-      label: 补充说明（可选）/ Notes (Optional)
-      placeholder: 例如：完全识别不到 / 电量不准 / 充电状态异常，以及官方驱动名称等 / e.g. Not detected, wrong percentage, charging state missing, or official driver name
+      label: 官方驱动里的表现（选填） / What the Official Software Shows (Optional)
+      description: 写下驱动名称和实际显示的状态。 / Include the name of the official software and what it shows.
+      placeholder: 例如，E HUB 显示 65%，并显示充电中 / e.g. E HUB shows 65% and a charging indicator
+    validations:
+      required: false
+
+  - type: textarea
+    id: probe_output
+    attributes:
+      label: 设备诊断（选填） / Device Diagnostics (Optional)
+      description: |
+        保持出现问题时的连接方式，在 Windows 开始菜单打开 **Octans 设备诊断 (Diagnostics)**。记事本打开后，把内容复制到这里。也可以双击安装目录里的 `Octans-Diagnostics.cmd`。
+
+        Keep the device connected the same way as when the issue occurred. Open **Octans 设备诊断 (Diagnostics)** from the Windows Start menu, or double-click `Octans-Diagnostics.cmd` in the installation folder. When Notepad opens, copy its contents and paste them here.
+      render: text
     validations:
       required: false

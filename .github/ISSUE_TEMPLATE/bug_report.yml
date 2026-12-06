@@ -3,6 +3,13 @@ description: 反馈闪退、托盘异常、界面显示或更新失败等问题 
 title: "[Bug] "
 labels: ["bug"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        如果你遇到的是外设识别、电量或充电状态问题，请选择[新设备适配](https://github.com/s0ng1v/Octans/issues/new?template=device_request.yml)，那里有官方驱动核对和设备诊断的步骤。
+
+        For peripheral detection, battery level, or charging status issues, choose [Device Support](https://github.com/s0ng1v/Octans/issues/new?template=device_request.yml) for instructions on checking the official software and running diagnostics.
+
   - type: input
     id: env
     attributes:
