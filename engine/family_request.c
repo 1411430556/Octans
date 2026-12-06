@@ -4081,6 +4081,20 @@ int octans_proto_parse_crociris_x7(const uint8_t *buf, size_t len, octans_proto_
     return 1;
 }
 
+int octans_proto_parse_cherry_mw5500(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    /* Cherry Fusion Gaming's HID library strips the zero report ID. Its QML
+       reads table0[8] for percent and requires table0[9] == 1. The charge
+       icon is driven by a separate unsolicited report on another collection. */
+    if (!buf || !out || len != 65u || buf[0] != 0u || buf[10] != 1u) return 0;
+    const uint8_t percent = buf[9] & 0x7Fu;
+    if (percent > 100u) return 0;
+    out->battery_percent = (int8_t)percent;
+    out->power_state = OCTANS_PWR_UNKNOWN;
+    out->link_online = 1;
+    out->valid = 1;
+    return 1;
+}
+
 int octans_proto_parse_darkrim_shadow(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
     if (!buf || !out || len < 12u) return 0;
     const uint8_t *d = (buf[0] == 0x00u && len >= 13u && buf[1] == 0xFEu && buf[2] == 0x03u) ? (buf + 1) : buf;
@@ -4876,15 +4890,27 @@ static int is_eweadn_x23se(const octans_hid_info_t *info) {
            _wcsicmp(info->product, L"EWEADN X23SE") == 0;
 }
 
+static int is_eweadn_s9(const octans_hid_info_t *info) {
+    if (info->vid != 0x372Eu) return 0;
+    if (info->pid == 0x1026u) return _wcsicmp(info->product, L"EWEADN S9") == 0;
+    return info->pid == 0x103Du && _wcsicmp(info->manufacturer, L"PIXART") == 0 &&
+           _wcsicmp(info->product, L"Gaming 2.4G") == 0;
+}
+
 int octans_proto_is_barracuda_dongle(const octans_hid_info_t *info) {
     return !info->is_bluetooth && info->vid == 0x1532u && info->pid == 0x0552u &&
            _wcsicmp(info->product, L"Razer Barracuda X 2.4") == 0;
 }
 
+static int is_cherry_mw5500(const octans_hid_info_t *info) {
+    return !info->is_bluetooth && info->vid == 0x046Au && info->pid == 0x0133u &&
+           _wcsicmp(info->manufacturer, L"CHERRY") == 0 &&
+           _wcsicmp(info->product, L"MW5500 Dongle") == 0;
+}
+
 int octans_proto_skip_generic_iface(const octans_hid_info_t *info) {
     return octans_proto_skip_generic(info->vid, info->pid) || is_eweadn_x23se(info) ||
-           (info->vid == 0x372Eu && info->pid == 0x1026u && _wcsicmp(info->product, L"EWEADN S9") == 0) ||
-           octans_proto_is_barracuda_dongle(info);
+           is_eweadn_s9(info) || octans_proto_is_barracuda_dongle(info) || is_cherry_mw5500(info);
 }
 
 static int is_atk_phantom_8k_interface(const octans_hid_info_t *info) {
@@ -4939,6 +4965,9 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     if (e->variant == VAR_INDEP_XIBERIA_K03S &&
         (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u || info->output_len != 64u ||
          _wcsicmp(info->product, L"XIBERIA K03S") != 0)) return 0;
+    if (e->variant == VAR_INDEP_CHERRY_MW5500 &&
+        (!is_cherry_mw5500(info) || info->is_system_exclusive || info->input_len != 65u ||
+         info->output_len != 65u || info->feature_len != 9u)) return 0;
     if (e->variant == VAR_INDEP_IKF_V11_PRO_2 &&
         (info->is_bluetooth || info->is_system_exclusive ||
          info->output_len < 64u || info->output_len > 128u ||
@@ -4951,7 +4980,7 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     if (e->variant == VAR_INDEP_EWEADN_S9 &&
         (info->is_bluetooth || info->is_system_exclusive || info->feature_len != 64u ||
          info->input_len != 0u || info->output_len != 0u ||
-         _wcsicmp(info->product, L"EWEADN S9") != 0)) return 0;
+         !is_eweadn_s9(info))) return 0;
     /* EWEADN yuandaxin: the 0x04 push needs an Input report; the Feature-only trigger sibling is
      * located by the runner, and the system-exclusive mouse/keyboard collections are rejected there. */
     if (e->variant == VAR_INDEP_EWEADN_YDX && info->input_len < 6u) return 0;
@@ -5150,10 +5179,10 @@ static size_t usb_hid_instance_prefix(const wchar_t *path, const wchar_t **start
 }
 
 int octans_proto_is_b87_feature(const uint8_t *buf, size_t len) {
-    /* #58 captured the same receiver identifier with the previous query stored in byte 1. */
-    static const uint8_t id[] = {0x02, 0x00, 0xF0, 0x00, 0x7C, 0xEB};
+    /* #58 captured F0 and EE at byte 4 on the same receiver. Byte 1 can echo the previous query. */
     return buf && len == 8u && buf[0] == 0x06u && (buf[1] == 0u || buf[1] == 0x4Au) &&
-           memcmp(buf + 2, id, sizeof(id)) == 0;
+           buf[2] == 0x02u && buf[3] == 0u && (buf[4] == 0xF0u || buf[4] == 0xEEu) &&
+           buf[5] == 0u && buf[6] == 0x7Cu && buf[7] == 0xEBu;
 }
 
 static int is_b87_receiver_interface(const octans_hid_info_t *info) {
@@ -6099,7 +6128,7 @@ static int run_feature_or_output_live(const proto_entry_t *e,
     int need_read = (e->tx != TX_FEATURE && e->variant != VAR_INDEP_IKF_V11_PRO_2) ||
                     (e->variant == VAR_COMPX_B_FEATURE) ||
                     (e->variant == VAR_KB_KEYCHRON) || (e->variant == VAR_INDEP_ALIENWARE) ||
-                    (e->variant == VAR_INDEP_LENOVO_VOIP);
+                    (e->variant == VAR_INDEP_LENOVO_VOIP || e->variant == VAR_INDEP_CHERRY_MW5500);
     int need_write = (e->tx != TX_FEATURE);
     if (octans_hid_open(info->path, 1, need_read, &dev) < 0 || (need_write && !dev.can_write)) {
         octans_hid_close(&dev);
@@ -7814,6 +7843,11 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             req[1] = 0x10u;
             req[2] = 0x01u;
             ok = hid_query_tx_ctx(&dev, 3, req, 64u, 3, 80u, -15, wrap_parse_family, (void *)e, out);
+        } else if (e->variant == VAR_INDEP_CHERRY_MW5500 && dev.can_read && dev.input_len == 65u &&
+                   dev.output_len == 65u && dev.feature_len == 9u) {
+            req[1] = 0x82u;
+            ok = hid_query_tx_ctx(&dev, 1, req, 9u, 1, 200u, -65, wrap_plain_parse,
+                                  (void *)octans_proto_parse_cherry_mw5500, out);
         } else if (e->variant == VAR_INDEP_CROCIRIS_X7 && dev.output_len >= 64u && dev.can_read) {
             size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 65u;
             size_t off = (olen >= 65u) ? 1u : 0u;
@@ -8299,7 +8333,8 @@ int octans_proto_query_iface_ex(const proto_entry_t *e,
     /* Barracuda samples are scheduled by the engine between complete scans. */
     if (e->variant == VAR_RAZER_BARRACUDA_X_RACE) return 0;
     if (e->variant == VAR_KB_TOGAR_T9 && !octans_proto_matches_iface(e, info)) return 0;
-    if ((e->variant == VAR_INDEP_EWEADN_S9 || e->variant == VAR_RAZER_KITTY_V3) &&
+    if ((e->variant == VAR_INDEP_EWEADN_S9 || e->variant == VAR_RAZER_KITTY_V3 ||
+         e->variant == VAR_INDEP_CHERRY_MW5500) &&
         !octans_proto_matches_iface(e, info)) return 0;
     /* Auto-discovery can call the old template directly after the exact query
      * times out. Do not report the PHANTOM's ACK as a battery reading. */

@@ -5328,6 +5328,12 @@ static void test_v1231_issues_batch(void) {
     ASSERT_TRUE(!octans_proto_is_b87_feature(b87_feature, sizeof(b87_feature) - 1));
     b87_feature[1] = 0x4A;
     ASSERT_TRUE(octans_proto_is_b87_feature(b87_feature, sizeof(b87_feature)));
+    b87_feature[1] = 0u;
+    b87_feature[4] = 0xEEu;
+    ASSERT_TRUE(octans_proto_is_b87_feature(b87_feature, sizeof(b87_feature)));
+    b87_feature[4] = 0xEFu;
+    ASSERT_TRUE(!octans_proto_is_b87_feature(b87_feature, sizeof(b87_feature)));
+    b87_feature[4] = 0xEEu;
     b87_feature[6] = 0x78;
     ASSERT_TRUE(!octans_proto_is_b87_feature(b87_feature, sizeof(b87_feature)));
 
@@ -6346,6 +6352,24 @@ static void test_eweadn_s9(void) {
     info.input_len = 32;
     info.output_len = 64;
     ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_EWEADN_S9);
+    info.pid = 0x103D;
+    wcscpy(info.manufacturer, L"PIXART");
+    wcscpy(info.product, L"Gaming 2.4G");
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_EWEADN_S9);
+    info.usage_page = 0xFF00;
+    info.feature_len = 64;
+    info.input_len = info.output_len = 0;
+    ASSERT_EQ_INT(VAR_INDEP_EWEADN_S9, first_matching_variant_info(&info));
+    ASSERT_EQ_INT(1, octans_proto_skip_generic_iface(&info));
+    info.interface_num = 1;
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_EWEADN_S9);
+    info.interface_num = 2;
+    wcscpy(info.manufacturer, L"Other vendor");
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_EWEADN_S9);
+    ASSERT_EQ_INT(0, octans_proto_skip_generic_iface(&info));
+    wcscpy(info.manufacturer, L"PIXART");
+    wcscpy(info.product, L"Other mouse");
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_EWEADN_S9);
     info.vid = 0x089D;
     info.pid = 0x062F;
     info.usage_page = 0xFF01;
@@ -6413,6 +6437,45 @@ static void test_razer_kitty_v3(void) {
     ASSERT_EQ_INT(VAR_RAZER_PA_HEADSET, first_matching_variant_info(&info));
 }
 
+static void test_cherry_mw5500(void) {
+    octans_hid_info_t info = {
+        .vid = 0x046Au, .pid = 0x0133u, .interface_num = 2,
+        .usage_page = 0xFF10u, .usage = 1u, .input_len = 65u, .output_len = 65u, .feature_len = 9u
+    };
+    wcscpy(info.manufacturer, L"CHERRY");
+    wcscpy(info.product, L"MW5500 Dongle");
+    ASSERT_EQ_INT(VAR_INDEP_CHERRY_MW5500, first_matching_variant_info(&info));
+    ASSERT_EQ_INT(1, octans_proto_skip_generic_iface(&info));
+    info.feature_len = 64u;
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_CHERRY_MW5500);
+    info.feature_len = 9u;
+    info.usage_page = 0xFF11u;
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_CHERRY_MW5500);
+    info.usage_page = 0xFF10u;
+    wcscpy(info.product, L"Other Cherry Dongle");
+    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_CHERRY_MW5500);
+    ASSERT_EQ_INT(0, octans_proto_skip_generic_iface(&info));
+
+    octans_proto_reading_t reading = {0};
+    uint8_t reply[65] = {[9] = 0xC9u, [10] = 1u};
+    ASSERT_TRUE(octans_proto_parse_cherry_mw5500(reply, sizeof(reply), &reading));
+    ASSERT_EQ_INT(73, reading.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_UNKNOWN, reading.power_state);
+    ASSERT_EQ_INT(1, reading.link_online);
+    ASSERT_EQ_INT(0, octans_proto_parse_cherry_mw5500(reply, sizeof(reply) - 1u, &reading));
+    reply[0] = 0x05u;
+    ASSERT_EQ_INT(0, octans_proto_parse_cherry_mw5500(reply, sizeof(reply), &reading));
+    reply[0] = 0u;
+    reply[10] = 0u;
+    ASSERT_EQ_INT(0, octans_proto_parse_cherry_mw5500(reply, sizeof(reply), &reading));
+    reply[10] = 1u;
+    reply[9] = 101u;
+    ASSERT_EQ_INT(0, octans_proto_parse_cherry_mw5500(reply, sizeof(reply), &reading));
+    reply[9] = 0u;
+    ASSERT_TRUE(octans_proto_parse_cherry_mw5500(reply, sizeof(reply), &reading));
+    ASSERT_EQ_INT(0, reading.battery_percent);
+}
+
 int main(void) {
     test_delux_m900_and_cmk75();
     test_togar_t9_wired();
@@ -6420,6 +6483,7 @@ int main(void) {
     test_sony_h9();
     test_atk_phantom_8k();
     test_aula_kunlun_x5_ultra();
+    test_cherry_mw5500();
     test_checksums_and_curves();
     test_hidpp();
     test_razer_and_sinowealth();
