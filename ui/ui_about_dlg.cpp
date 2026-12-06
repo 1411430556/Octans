@@ -255,11 +255,19 @@ static void RenderAboutToDC(AboutState &st, HDC target_dc) {
                              MakeRect(st.card_rc.left + 12.0f, st.card_rc.top + 60.0f, st.card_rc.right - 12.0f, st.card_rc.bottom - 8.0f),
                              b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             } else if (st.phase == ABOUT_AVAILABLE && st.fmt_notes) {
-                float div_y = st.card_rc.top + 38.0f;
+                const wchar_t *update_warn =
+                    L"\u82e5\u60a8\u7684\u5916\u8bbe\u80fd\u591f\u88ab\u8bc6\u522b\uff0c\u4e0d\u5efa\u8bae\u66f4\u65b0\u7248\u672c\u3002";
+                b->SetColor(pal.ring_low);
+                rt->DrawText(update_warn, static_cast<UINT32>(wcslen(update_warn)), st.fmt_detail.Get(),
+                             MakeRect(st.card_rc.left + 12.0f, st.card_rc.top + 33.0f,
+                                      st.card_rc.right - 12.0f, st.card_rc.top + 53.0f),
+                             b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+
+                float div_y = st.card_rc.top + 55.0f;
                 b->SetColor(pal.card_border);
                 rt->DrawLine(MakePt(st.card_rc.left + 14.0f, div_y), MakePt(st.card_rc.right - 14.0f, div_y), b.Get(), 1.0f);
 
-                D2D1_RECT_F notes_rc = MakeRect(st.card_rc.left + 14.0f, st.card_rc.top + 46.0f, st.card_rc.right - 14.0f, st.card_rc.bottom - 10.0f);
+                D2D1_RECT_F notes_rc = MakeRect(st.card_rc.left + 14.0f, st.card_rc.top + 61.0f, st.card_rc.right - 14.0f, st.card_rc.bottom - 10.0f);
                 const wchar_t *notes_txt = st.upd.release_notes[0] ? st.upd.release_notes : st.detail_line;
                 float view_w = notes_rc.right - notes_rc.left - 8.0f;
                 float view_h = notes_rc.bottom - notes_rc.top;

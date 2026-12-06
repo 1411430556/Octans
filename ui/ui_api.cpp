@@ -663,7 +663,7 @@ void ActionTriggerFullScan() {
     if (g_state.host_hwnd) {
         KillTimer(g_state.host_hwnd, TIMER_SCAN_SETTLE);
         KillTimer(g_state.host_hwnd, TIMER_SCAN_DONE_FADE);
-        SetTimer(g_state.host_hwnd, TIMER_SCAN_WATCHDOG, 15000u, nullptr);
+        SetTimer(g_state.host_hwnd, TIMER_SCAN_WATCHDOG, 20000u, nullptr);
     }
     g_has_deferred = false;
     g_state.is_scanning = true;
@@ -1536,7 +1536,7 @@ extern "C" int octans_ui_init(const octans_backend_ops_t *ops, void *backend_ctx
 
     TrayInit(st.host_hwnd);
     if (st.demo_hooks.on_action == nullptr) {
-        SetTimer(st.host_hwnd, TIMER_SCAN_WATCHDOG, 15000u, nullptr);
+        SetTimer(st.host_hwnd, TIMER_SCAN_WATCHDOG, 20000u, nullptr);
         SetTimer(st.host_hwnd, TIMER_AUTO_UPDATE_BOOT, 30000u, nullptr);
         SetTimer(st.host_hwnd, TIMER_AUTO_UPDATE_POLL, 21600000u, nullptr);
     }

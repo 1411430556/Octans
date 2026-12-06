@@ -26,7 +26,6 @@
 #define TIMER_HOTPLUG_DEBOUNCE 1
 #define TIMER_RESUME_DEBOUNCE  2
 #define TIMER_SMOKE_EXIT       3
-#define TIMER_BOOT_RESCAN      4
 
 typedef struct pending_alias_cmd {
     char id[64];
@@ -56,7 +55,6 @@ typedef struct octans_app {
 
     int silent_mode;
     int smoke_ms;
-    int boot_rescan_step;
 } octans_app_t;
 
 static octans_app_t g_app;
@@ -251,12 +249,44 @@ static void flush_pending_commands_on_worker(octans_app_t *app) {
     }
 }
 
+static void startup_settle(octans_app_t *app, DWORD total_ms) {
+    DWORD start = GetTickCount();
+    while (total_ms > 0 && !InterlockedCompareExchange(&app->quit_flag, 0, 0)) {
+        DWORD elapsed = GetTickCount() - start;
+        if (elapsed >= total_ms) break;
+        DWORD remain = total_ms - elapsed;
+        Sleep(remain > 100u ? 100u : remain);
+    }
+}
+
 static DWORD WINAPI backend_worker_proc(LPVOID param) {
     octans_app_t *app = (octans_app_t *)param;
     if (!app || !app->eng) return 0;
 
+    /* Autostart runs at logon, often before Windows has finished enumerating
+     * USB HID receivers. Starting the first scan immediately makes that scan
+     * come up empty; the user then has to refresh manually. Let the HID stack
+     * settle first. Manual launches need only a short delay. */
+    if (app->smoke_ms == 0) {
+        startup_settle(app, app->silent_mode ? 3000u : 800u);
+    }
+    if (InterlockedCompareExchange(&app->quit_flag, 0, 0)) return 0;
+
     /* Initial discovery + telemetry poll */
     octans_engine_poll(app->eng, 1);
+
+    /* If the cold scan found nothing at all, one automatic retry is cheaper
+     * than making the user press refresh. The regular 15 s poll handles the
+     * case where only one of several devices was late. */
+    if (app->smoke_ms == 0) {
+        octans_device_view_t views[OCTANS_MAX_DEVICES];
+        if (octans_engine_get_devices(app->eng, views, OCTANS_MAX_DEVICES) == 0) {
+            startup_settle(app, 1200u);
+            if (!InterlockedCompareExchange(&app->quit_flag, 0, 0)) {
+                octans_engine_poll(app->eng, 1);
+            }
+        }
+    }
 
     while (!InterlockedCompareExchange(&app->quit_flag, 0, 0)) {
         DWORD wait_rc = WaitForSingleObject(app->wake_event, 15000u);
@@ -315,18 +345,6 @@ static LRESULT CALLBACK app_ctrl_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
                 KillTimer(hwnd, TIMER_SMOKE_EXIT);
                 octans_ui_hide_panel();
                 ui_op_request_quit(&g_app);
-                return 0;
-            }
-            if (wp == TIMER_BOOT_RESCAN) {
-                KillTimer(hwnd, TIMER_BOOT_RESCAN);
-                InterlockedExchange(&g_app.force_rescan, 1);
-                if (g_app.wake_event) SetEvent(g_app.wake_event);
-                g_app.boot_rescan_step++;
-                if (g_app.boot_rescan_step == 1) {
-                    SetTimer(hwnd, TIMER_BOOT_RESCAN, 8000u, NULL);
-                } else if (g_app.boot_rescan_step == 2) {
-                    SetTimer(hwnd, TIMER_BOOT_RESCAN, 15000u, NULL);
-                }
                 return 0;
             }
             break;
@@ -442,9 +460,6 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show) {
 
         if (g_app.smoke_ms > 0) {
             SetTimer(g_app.ctrl_hwnd, TIMER_SMOKE_EXIT, (UINT)g_app.smoke_ms, NULL);
-        } else if (g_app.silent_mode) {
-            g_app.boot_rescan_step = 0;
-            SetTimer(g_app.ctrl_hwnd, TIMER_BOOT_RESCAN, 3000u, NULL);
         }
     }
 

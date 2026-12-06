@@ -46,6 +46,7 @@ struct octans_engine {
     octans_broad_cache_t broad_cache;
     octans_sc900_session_t sc900_sessions[OCTANS_MAX_DEVICES];
     HANDLE poll_mutex;
+    int initial_poll_done;
 };
 
 static const char *kind_to_str(octans_device_kind_t k) {
@@ -233,6 +234,11 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
         }
     }
 
+    /* The first poll after logon can race receiver wake-up: the interface is
+     * present, but the first vendor query times out. Retry known auto-rule
+     * devices once before concluding they are absent. */
+    int is_initial_poll = !eng->initial_poll_done;
+
     int hp_changed = octans_hotplug_changed(&eng->hotplug);
     if (force_rescan || hp_changed) {
         eng->iface_count = octans_hid_enumerate(eng->ifaces, OCTANS_MAX_HID_IFACES);
@@ -261,8 +267,14 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
                 octans_proto_skip_generic_iface(info)) continue;
             if (!octans_user_rule_matches_iface(&eng->user_rules[u], info)) continue;
             octans_proto_reading_t r;
-            if (octans_user_rule_query_iface(&eng->user_rules[u], info,
-                                             eng->cfg.passive_listen_ms, &r, NULL, 0, NULL)) {
+            int ok = octans_user_rule_query_iface(&eng->user_rules[u], info,
+                                                  eng->cfg.passive_listen_ms, &r, NULL, 0, NULL);
+            if (!ok && is_initial_poll) {
+                Sleep(120);
+                ok = octans_user_rule_query_iface(&eng->user_rules[u], info,
+                                                  eng->cfg.passive_listen_ms, &r, NULL, 0, NULL);
+            }
+            if (ok) {
                 readings[rcount++] = r;
                 for (size_t k = 0; k < eng->iface_count; ++k) {
                     if (strcmp(eng->ifaces[k].group_key, info->group_key) == 0) {
@@ -506,6 +518,7 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
         eng->cfg.ui_notify(views, n);
     }
 
+    eng->initial_poll_done = 1;
     return OCTANS_OK;
 }
 

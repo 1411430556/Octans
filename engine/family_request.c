@@ -4761,6 +4761,9 @@ int octans_proto_parse_indep(const uint8_t *buf,
 /* ---- Live interface matcher & runner ---- */
 
 int octans_proto_skip_generic(uint16_t vid, uint16_t pid) {
+    /* MCHOSE V9 Turbo+ charging dock (3837:6008) uses Report 0 / 0xAA dock frames.
+     * It must never be probed with the headset 55 65 battery protocol. */
+    if (vid == 0x3837u && pid == 0x6008u) return 1;
     if (vid == 0x1532u) return pid == 0x0587u || pid == 0x0588u;
     if (vid == 0x391Du) return pid == 0x1A16u || pid == 0x1019u;
     if (vid == 0x17EFu) return pid == 0x61B8u || pid == 0x61E0u;
@@ -4902,6 +4905,9 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     }
     if (e->variant == VAR_INDEP_MCHOSE_V9 && up == 0u &&
         (info->is_system_exclusive || info->output_len < 64u || info->input_len < 64u)) {
+        return 0;
+    }
+    if (e->variant == VAR_INDEP_MCHOSE_V9 && info->vid == 0x3837u && info->pid == 0x6008u) {
         return 0;
     }
     if (e->variant == VAR_INDEP_MCHOSE_AUDIO_MC && up == 0u &&
@@ -6926,8 +6932,10 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                     memset(req, 0, olen);
                     req[off] = b0; req[off + 1u] = b1; req[off + 2u] = 0x01u;
                     ok = hid_query_out_ctx(&dev, req, olen, 5, 260u, 3, wrap_parse_family, (void *)e, out);
-                    if (!ok) {
-                        /* XearONE (iKF V11 Pro 7.1) sends InitBatteryProtocol [55 65 00] before [55 65 01] */
+                    if (!ok && info->vid != 0x3837u) {
+                        /* XearONE (iKF V11 Pro 7.1) sends InitBatteryProtocol [55 65 00] before [55 65 01].
+                         * MCHOSE's official V9/V9 Turbo protocol only defines [55 65 01], so never send
+                         * the XearONE init to a MCHOSE receiver. */
                         req[off + 2u] = 0x00u;
                         if (hid_write_intr_or_out(&dev, req, olen) == 0) {
                             Sleep(60);

@@ -863,11 +863,66 @@ static void test_mchose_v2_suite(void) {
     ASSERT_EQ_INT(81, r.battery_percent);
     ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
 
+    uint8_t v9_dis[8] = {0x55, 0x65, 42, 2};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(v9_dis, sizeof(v9_dis), VAR_INDEP_MCHOSE_V9, &r));
+    ASSERT_EQ_INT(42, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    uint8_t v9_full[8] = {0x55, 0x65, 100, 4};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(v9_full, sizeof(v9_full), VAR_INDEP_MCHOSE_V9, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+
     uint8_t v9_slp[8] = {0x55, 0x65, 0, 26};
     octans_reading_init(&r);
     ASSERT_EQ_INT(1, octans_proto_parse_indep(v9_slp, sizeof(v9_slp), VAR_INDEP_MCHOSE_V9, &r));
     ASSERT_EQ_INT(1, r.asleep);
     ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
+
+    /* The V9 Turbo+ dock speaks Report 0 / 0xAA frames; it must not be parsed as a headset. */
+    uint8_t v9_dock[8] = {0xAA, 0x65, 0x01, 50, 0, 0, 0, 0};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_indep(v9_dock, sizeof(v9_dock), VAR_INDEP_MCHOSE_V9, &r));
+
+    /* F7/F9 V9 Turbo+ (3837:600A, FF90:0001) resolves to the V9 headset protocol. */
+    octans_hid_info_t v9_turbo_info;
+    memset(&v9_turbo_info, 0, sizeof(v9_turbo_info));
+    v9_turbo_info.vid = 0x3837u;
+    v9_turbo_info.pid = 0x600Au;
+    v9_turbo_info.usage_page = 0xFF90u;
+    v9_turbo_info.usage = 0x0001u;
+    v9_turbo_info.input_len = 64u;
+    v9_turbo_info.output_len = 64u;
+    int v9_turbo_var = -1;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], &v9_turbo_info)) {
+            v9_turbo_var = (int)g_protocols[i].variant;
+            break;
+        }
+    }
+    ASSERT_EQ_INT((int)VAR_INDEP_MCHOSE_V9, v9_turbo_var);
+    ASSERT_EQ_INT(0, octans_proto_skip_generic(0x3837u, 0x600Au));
+
+    /* The V9 Turbo+ charging dock (3837:6008, FF00:0001) shares the VID but not the protocol. */
+    octans_hid_info_t v9_dock_info;
+    memset(&v9_dock_info, 0, sizeof(v9_dock_info));
+    v9_dock_info.vid = 0x3837u;
+    v9_dock_info.pid = 0x6008u;
+    v9_dock_info.usage_page = 0xFF00u;
+    v9_dock_info.usage = 0x0001u;
+    v9_dock_info.input_len = 64u;
+    v9_dock_info.output_len = 64u;
+    int v9_dock_matches = 0;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], &v9_dock_info)) {
+            v9_dock_matches = 1;
+            break;
+        }
+    }
+    ASSERT_EQ_INT(0, v9_dock_matches);
+    ASSERT_EQ_INT(1, octans_proto_skip_generic(0x3837u, 0x6008u));
 
     /* F8 Audio MC (V9 PRO 2 / R9 / K20 GT): active + asleep */
     uint8_t mc_ok[16] = {0x55, 0xAA, 0x01, 0x00, 0x03, 0x00, 0x01, 0x0B, 0x01, (uint8_t)(0x80u | 67u)};
