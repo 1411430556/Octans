@@ -1,9 +1,9 @@
 {
-  "version": "1.2.36",
-  "notes": "修复 MCHOSE V9 Turbo+ 充电底座被误识别为耳机的问题，避免 Octans 向底座发送耳机电量查询；修复 MCHOSE 接收器收到 iKF 专用初始化命令的问题；修复开机首次扫描可能为空、需要手动刷新才能识别设备的问题；更新页面新增红色提示：若您的外设能够被识别，不建议更新版本。",
-  "sha256": "30765A71488D3E0FB4028C9C0FE981EB3F01DD159228B8C2CC6D6EA893B9EF89",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v1.2.36/Octans-Setup-v1.2.36.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v1.2.36/Octans-Setup-v1.2.36.exe",
+  "version": "1.2.37",
+  "notes": "新增雷蛇梭鱼 X（0552 接收器）、华硕 ROG Pelta 破风和前行者 S9 Pro 新批次的 2.4G 电量与充电显示。新增樱桃 MW5500 的 2.4G 电量读取。调整 iLovbee B87 和狼蛛 F87 Pro V2 的刷新查询，减少闪灯和断连干扰。",
+  "sha256": "DEE60BC9AF843FC4A86CC7A1F11F8A535B01482010E6F148404D494B1FDEE758",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v1.2.37/Octans-Setup-v1.2.37.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v1.2.37/Octans-Setup-v1.2.37.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }
