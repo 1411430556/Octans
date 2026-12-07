@@ -6572,6 +6572,84 @@ static void test_cherry_mw5500(void) {
     ASSERT_EQ_INT(0, reading.battery_percent);
 }
 
+static void test_firstplayer_neo108(void) {
+    octans_hid_info_t info;
+    octans_proto_reading_t r;
+
+    /* 1STPLAYER NEO108 V2 2.4G receiver: 0C45:FEF9 with the generic receiver product
+       string, guarded so the shared Sonix dongle does not steal other keyboards. */
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x0C45u;
+    info.pid = 0xFEF9u;
+    info.usage_page = 0xFF60u;
+    info.usage = 0x0061u;
+    info.interface_num = 3;
+    info.input_len = 65u;
+    info.output_len = 65u;
+    wcscpy(info.product, L"2.4G Wireless Receiver");
+    ASSERT_EQ_INT((int)VAR_INDEP_1STPLAYER_NEO108, first_matching_variant_info(&info));
+
+    /* The same dongle may host a WEIKAV NUT75 or another 0xFF60 keyboard. */
+    wcscpy(info.product, L"NUT75 2.4G");
+    ASSERT_EQ_INT((int)VAR_INDEP_AULA_KBD_AA, first_matching_variant_info(&info));
+    wcscpy(info.product, L"Other Keyboard");
+    ASSERT_EQ_INT((int)VAR_KB_VIA_RAW, first_matching_variant_info(&info));
+
+    /* Auxiliary 0xFF70:0x0071 collection of the same receiver must not claim NEO108. */
+    wcscpy(info.product, L"2.4G Wireless Receiver");
+    info.usage_page = 0xFF70u;
+    info.usage = 0x0071u;
+    ASSERT_TRUE(first_matching_variant_info(&info) != (int)VAR_INDEP_1STPLAYER_NEO108);
+    info.usage_page = 0xFF60u;
+    info.usage = 0x0061u;
+
+    /* Real GET_DEVICE_INFO capture: payload starts at buf[9]; battery at p[17]=buf[26],
+       charge status at p[18]=buf[27]. */
+    uint8_t rep[65] = {0};
+    rep[0] = 0x00u;
+    rep[1] = 0x55u;
+    rep[2] = 0x10u;
+    rep[3] = 0x30u;
+    rep[13] = 0x45u;
+    rep[14] = 0x0Cu; /* payload vid 0x0C45 */
+    rep[15] = 0xC2u;
+    rep[16] = 0x80u; /* payload pid 0x80C2 (NEO108 V2) */
+    rep[26] = 44u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(rep, sizeof(rep), VAR_INDEP_1STPLAYER_NEO108, &r));
+    ASSERT_EQ_INT(44, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    rep[27] = 1u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(rep, sizeof(rep), VAR_INDEP_1STPLAYER_NEO108, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    rep[26] = 101u;
+    ASSERT_EQ_INT(0, octans_proto_parse_indep(rep, sizeof(rep), VAR_INDEP_1STPLAYER_NEO108, &r));
+    rep[26] = 44u;
+    rep[2] = 0x11u;
+    ASSERT_EQ_INT(0, octans_proto_parse_indep(rep, sizeof(rep), VAR_INDEP_1STPLAYER_NEO108, &r));
+
+    /* A 0x38 request is answered with command 0x3B (lighting data), never device info. */
+    rep[2] = 0x3Bu;
+    rep[3] = 0x38u;
+    ASSERT_EQ_INT(0, octans_proto_parse_indep(rep, sizeof(rep), VAR_INDEP_1STPLAYER_NEO108, &r));
+
+    /* Sleep/disconnect notifications (0xFC:0x06 / 0xFC:0x04) and truncated frames are not readings. */
+    rep[2] = 0xFCu;
+    rep[3] = 0x06u;
+    ASSERT_EQ_INT(0, octans_proto_parse_indep(rep, sizeof(rep), VAR_INDEP_1STPLAYER_NEO108, &r));
+    rep[3] = 0x04u;
+    ASSERT_EQ_INT(0, octans_proto_parse_indep(rep, sizeof(rep), VAR_INDEP_1STPLAYER_NEO108, &r));
+    rep[2] = 0x10u;
+    rep[3] = 0x30u;
+    ASSERT_EQ_INT(0, octans_proto_parse_indep(rep, 20u, VAR_INDEP_1STPLAYER_NEO108, &r));
+
+    /* chargeStatus is a boolean in the official driver (0 discharging / 1 charging);
+       there is no distinct full state, so battery level alone represents full. */
+}
+
 int main(void) {
     test_delux_m900_and_cmk75();
     test_togar_t9_wired();
@@ -6641,6 +6719,7 @@ int main(void) {
     test_ikf_v11_pro_2_feature_battery();
     test_eweadn_s9();
     test_razer_kitty_v3();
+    test_firstplayer_neo108();
 
     printf("test_engine: %d/%d assertions passed\n",
            g_tests_run - g_tests_failed, g_tests_run);

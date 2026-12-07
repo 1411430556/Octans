@@ -4673,6 +4673,7 @@ int octans_proto_parse_indep(const uint8_t *buf,
         return 1;
     }
 
+    case VAR_INDEP_1STPLAYER_NEO108:
     case VAR_INDEP_AULA_KBD_AA: {
         const uint8_t *d = buf;
         size_t n = len;
@@ -5040,6 +5041,16 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     }
     if (e->variant == VAR_KB_GANSS_GS3075T && !wstr_contains_ascii_nocase(info->product, "GS3075T")) return 0;
     if (e->variant == VAR_KB_REDSQUARE && !wstr_contains_ascii_nocase(info->product, "RSQ")) return 0;
+    if (e->variant == VAR_INDEP_1STPLAYER_NEO108) {
+        /* Sonix 0C45:FEF9 is shared with WEIKAV NUT75 and other 2.4G dongles; only the
+         * 64-byte (65 with report ID) 0xFF60:0x0061 receiver collection whose product
+         * string is 1STPLAYER's generic "2.4G Wireless Receiver" belongs to NEO108 V2. */
+        if (info->vid != 0x0C45u || info->pid != 0xFEF9u) return 0;
+        if (info->usage_page != 0xFF60u || info->usage != 0x0061u) return 0;
+        if (info->is_bluetooth || info->is_system_exclusive) return 0;
+        if (info->input_len != 65u || info->output_len != 65u || info->feature_len != 0u) return 0;
+        if (!wstr_contains_ascii_nocase(info->product, "2.4G Wireless Receiver")) return 0;
+    }
     if (e->variant == VAR_INDEP_AULA_KBD_AA) {
         if (info->usage_page < 0xFF00u) return 0;
         if (info->vid == 0x0C45u && info->pid == 0xFEFEu) {
@@ -7303,7 +7314,9 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                    dev.input_len == 33u && dev.output_len == 33u && dev.can_read &&
                    wstr_contains_ascii_nocase(info->product, "AULA F87ProV2D")) {
             ok = query_aula_f87v2d_info(&dev, out);
-        } else if (e->variant == VAR_INDEP_AULA_KBD_AA && dev.output_len >= 32u && dev.can_read) {
+        } else if ((e->variant == VAR_INDEP_AULA_KBD_AA ||
+                    e->variant == VAR_INDEP_1STPLAYER_NEO108) &&
+                   dev.output_len >= 32u && dev.can_read) {
             static const uint8_t enc_aa[2] = { OCTANS_ENC8(0xAA, 114), OCTANS_ENC8(0x10, 115) };
             size_t olen = (dev.output_len >= 65u) ? 65u : (dev.output_len == 64u ? 64u : (dev.output_len >= 33u ? 33u : 32u));
             size_t off = (olen == 65u || olen == 33u) ? 1u : 0u;
@@ -7312,8 +7325,10 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             req[off + 2u] = (olen >= 64u) ? 0x30u : 0x18u;
             req[off + 6u] = 0x01u; /* isLastPacket=1 per official AULA HUB um()/Xn(), prevents leaving 33B session open */
             ok = hid_query_out_ctx(&dev, req, olen, 4, 180u, 27, wrap_parse_family, (void *)e, out);
-            if (!ok && olen >= 64u) {
-                /* Aula Hub 2.9.3 (0x38A6 wired / 64B dongle) requests 56B (0x38) GET_DEVICE_INFO */
+            if (!ok && olen >= 64u && e->variant != VAR_INDEP_1STPLAYER_NEO108) {
+                /* Aula Hub 2.9.3 (0x38A6 wired / 64B dongle) requests 56B (0x38) GET_DEVICE_INFO.
+                 * NEO108 V2 answers a 0x38 request with command 0x3B (lighting data), not device info,
+                 * so it only speaks the official WebHID 48-byte (0x30) GET_DEVICE_INFO query. */
                 req[off + 2u] = 0x38u;
                 ok = hid_query_out_ctx(&dev, req, olen, 4, 180u, 27, wrap_parse_family, (void *)e, out);
             }

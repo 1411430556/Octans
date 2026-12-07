@@ -61,6 +61,7 @@ static const tpl_map_entry_t k_tpl_map[] = {
     {"leobog_20b",  VAR_KB_LEOBOG_20B},
     {"leobog_bytech", VAR_KB_LEOBOG_BYTECH},
     {"aula_kbd",    VAR_INDEP_AULA_KBD_AA},
+    {"1stplayer_neo108", VAR_INDEP_1STPLAYER_NEO108},
     {"darmoshark_nordic", VAR_INDEP_DARMOSHARK_NORDIC},
     {"darmoshark_telink", VAR_INDEP_DARMOSHARK_TELINK},
     {"hecate_headset",    VAR_INDEP_HECATE_HEADSET},

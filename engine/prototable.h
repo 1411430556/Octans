@@ -224,7 +224,9 @@ typedef enum octans_proto_variant {
     VAR_RAZER_KITTY_V3,
     VAR_RAZER_BARRACUDA_X_RACE,
     VAR_INDEP_CHERRY_MW5500,
-    VAR_INDEP_ROG_PELTA
+    VAR_INDEP_ROG_PELTA,
+    /* Appended to keep existing variant values stable. */
+    VAR_INDEP_1STPLAYER_NEO108
 } octans_proto_variant_t;
 
 enum {
@@ -1233,6 +1235,12 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("Red Square", "Red Square Alumix TKL", 0x342D, 0xE411, 0xFF60, 0x0061, -1,
      OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_REDSQUARE,
      TX_OUTPUT_INTR, 0x07, 33, 0x07, CURVE_NONE, PROTO_F_DRAIN_FIRST),
+    /* 1STPLAYER NEO108 V2 2.4G receiver. Shares the Sonix 0C45:FEF9 dongle with WEIKAV
+     * NUT75, so the generic "2.4G Wireless Receiver" product string is the discriminator;
+     * GET_DEVICE_INFO reports the keyboard's wired PID 0x80C2 (NEO108 V2). */
+    OCTANS_PROTO("1STPLAYER", "NEO108 V2", 0x0C45, 0xFEF9, 0xFF60, 0x0061, -1,
+     OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_1STPLAYER_NEO108,
+     TX_OUTPUT_INTR, 0x00, 65, 0x55, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),
     OCTANS_PROTO("WEIKAV", "WEIKAV NUT75", 0x0C45, 0xFEF9, 0xFF60, 0x0061, -1,
      OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_AULA_KBD_AA,
      TX_OUTPUT_INTR, 0x00, 65, 0x55, CURVE_NONE, PROTO_F_DRAIN_FIRST),
