@@ -930,7 +930,7 @@ static int ops_set_autostart(void *ctx, int enabled) {
     if (RegOpenKeyExW(HKEY_CURRENT_USER,
                       L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
                       0,
-                      KEY_SET_VALUE,
+                      KEY_QUERY_VALUE | KEY_SET_VALUE,
                       &hkey) != ERROR_SUCCESS) {
         return -1;
     }
@@ -945,6 +945,23 @@ static int ops_set_autostart(void *ctx, int enabled) {
         wchar_t cmd[MAX_PATH + 16];
         _snwprintf(cmd, MAX_PATH + 15, L"\"%ls\" --silent", exe);
         cmd[MAX_PATH + 15] = L'\0';
+
+        /* app_main calls this on every start (including logon autostart) to
+           keep the Run path in sync with a moved portable exe. Skip the write
+           when the command is already identical: rewriting the same value
+           every boot is needless registry churn and trips startup monitors. */
+        wchar_t existing[MAX_PATH + 16];
+        DWORD type = 0;
+        DWORD cb = sizeof(existing);
+        LONG q = RegQueryValueExW(hkey, L"Octans", NULL, &type, (BYTE *)existing, &cb);
+        if (q == ERROR_SUCCESS && type == REG_SZ && cb >= sizeof(wchar_t) &&
+            cb <= sizeof(existing) && (cb % sizeof(wchar_t)) == 0u &&
+            existing[(cb / sizeof(wchar_t)) - 1u] == L'\0' &&
+            wcscmp(existing, cmd) == 0) {
+            RegCloseKey(hkey);
+            return 0;
+        }
+
         rc = RegSetValueExW(hkey, L"Octans", 0, REG_SZ,
                             (const BYTE *)cmd, (DWORD)((wcslen(cmd) + 1u) * sizeof(wchar_t)));
     } else {
