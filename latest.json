@@ -1,9 +1,9 @@
 {
-  "version": "1.2.38",
-  "notes": "狼蛛 F87 Pro V2D 改为手动查电，iLovbee B87 避开会导致闪灯断连的查询。按官方驱动调整瓦尔基里 VK75 的 2.4G 电量读取，并补上联想拯救者 M6X Pro 61B7 批次。",
-  "sha256": "6B75664D89BA83B79FE73CB3E913DD7CC8EE197ADF9F72690145B12613C90AA8",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v1.2.38/Octans-Setup-v1.2.38.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v1.2.38/Octans-Setup-v1.2.38.exe",
+  "version": "1.2.39",
+  "notes": "修复同型号多只 2.4G 外设（如两只北通手柄）被合并成单张卡片的问题，优化雷蛇巴塞利斯蛇 V3 Pro 35K 等 2.4G 鼠标使用中偶发误报休眠，减少开机自启重复写注册表。新增首席玩家 NEO108 V2、英菲克 M9（2.4G）与 RK R87 Pro V2（2.4G）电量支持。",
+  "sha256": "4600A0FE08106D43AB1A34E4CD3B0277DE981F99881F8D1B22E403808FCFBE7C",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v1.2.39/Octans-Setup-v1.2.39.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v1.2.39/Octans-Setup-v1.2.39.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }
