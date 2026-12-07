@@ -6572,6 +6572,77 @@ static void test_cherry_mw5500(void) {
     ASSERT_EQ_INT(0, reading.battery_percent);
 }
 
+static void test_inphic_m9_24g(void) {
+    octans_hid_info_t info = {
+        .vid = 0x1EA7u, .pid = 0x0064u, .usage_page = 0xFFB5u, .usage = 0x0001u,
+        .input_len = 8u, .output_len = 8u, .interface_num = -1
+    };
+    wcscpy(info.product, L"2.4G Mouse");
+    ASSERT_EQ_INT(VAR_INDEP_INPHIC_M9, first_matching_variant_info(&info));
+    info.output_len = 64u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.output_len = 8u;
+    info.feature_len = 8u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.feature_len = 0u;
+    info.is_bluetooth = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.is_bluetooth = 0;
+    info.usage = 0x0002u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+
+    /* Captured live 0x20 status reply from the 2.4G dongle. */
+    uint8_t status[8] = {0xB5, 0x20, 0x04, 0x43, 0x00, 0x00, 0x0F, 0x00};
+    octans_proto_reading_t r;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_inphic_m9(status, sizeof(status), 0, &r));
+    ASSERT_EQ_INT(67, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(1, r.link_online);
+
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_inphic_m9(status, sizeof(status), 1, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
+    ASSERT_EQ_INT(0, r.link_online);
+
+    status[3] = 0u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_inphic_m9(status, sizeof(status), 1, &r));
+    ASSERT_EQ_INT(-1, r.battery_percent);
+    status[3] = 100u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_inphic_m9(status, sizeof(status), 0, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    status[3] = 101u;
+    ASSERT_EQ_INT(0, octans_proto_parse_inphic_m9(status, sizeof(status), 0, &r));
+    status[3] = 67u;
+    ASSERT_EQ_INT(0, octans_proto_parse_inphic_m9(status, sizeof(status) - 1u, 0, &r));
+    status[1] = 0x05u;
+    ASSERT_EQ_INT(0, octans_proto_parse_inphic_m9(status, sizeof(status), 0, &r));
+
+    /* Charge flag: address 0x58, read through register 0x58 so it lands in buf[4].
+     * Captured live across a cable pull: 0x0F charging, 0xF0 on battery. */
+    uint8_t charging[8] = {0xB5, 0x05, 0x58, 0x04, 0x0F, 0x00, 0x00, 0x00};
+    uint8_t on_battery[8] = {0xB5, 0x05, 0x58, 0x04, 0xF0, 0x00, 0xFE, 0xF0};
+    int chg = -1;
+    ASSERT_EQ_INT(1, octans_proto_parse_inphic_m9_charge(charging, sizeof(charging), &chg));
+    ASSERT_EQ_INT(1, chg);
+    ASSERT_EQ_INT(1, octans_proto_parse_inphic_m9_charge(on_battery, sizeof(on_battery), &chg));
+    ASSERT_EQ_INT(0, chg);
+    ASSERT_EQ_INT(0, octans_proto_parse_inphic_m9_charge(charging, sizeof(charging) - 1u, &chg));
+    charging[2] = 0x51u;
+    ASSERT_EQ_INT(0, octans_proto_parse_inphic_m9_charge(charging, sizeof(charging), &chg));
+    charging[2] = 0x58u;
+    charging[3] = 8u;
+    ASSERT_EQ_INT(0, octans_proto_parse_inphic_m9_charge(charging, sizeof(charging), &chg));
+    /* Undecodable value stays undecided instead of guessing a charge state. */
+    charging[3] = 4u;
+    charging[4] = 0x70u;
+    ASSERT_EQ_INT(0, octans_proto_parse_inphic_m9_charge(charging, sizeof(charging), &chg));
+    ASSERT_EQ_INT(0, octans_proto_parse_inphic_m9_charge(NULL, 8u, &chg));
+}
+
 static void test_firstplayer_neo108(void) {
     octans_hid_info_t info;
     octans_proto_reading_t r;
@@ -6720,6 +6791,7 @@ int main(void) {
     test_eweadn_s9();
     test_razer_kitty_v3();
     test_firstplayer_neo108();
+    test_inphic_m9_24g();
 
     printf("test_engine: %d/%d assertions passed\n",
            g_tests_run - g_tests_failed, g_tests_run);

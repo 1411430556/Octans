@@ -199,6 +199,10 @@ int octans_proto_parse_darmoshark_telink(const uint8_t *buf, size_t len, octans_
  * of the JS payload (Win32 buffer index 20) — bit7 = charging, bits6:0 = %. */
 void octans_proto_build_darmoshark_v2(uint8_t opcode, uint8_t out64[64]);
 int octans_proto_parse_hp_e1lv(const uint8_t *buf, size_t len, int link_offline, octans_proto_reading_t *out);
+/* Inphic M9 2.4G dongle (1EA7:0064, UP=FFB5/U=0001, 8B in/out, rid 0xB5).
+ * Battery comes from the op=0x20 status reply: B5 20 04 <pct> 00 00 0F 00. */
+int octans_proto_parse_inphic_m9(const uint8_t *buf, size_t len, int link_offline, octans_proto_reading_t *out);
+int octans_proto_parse_inphic_m9_charge(const uint8_t *buf, size_t len, int *charging);
 int octans_proto_parse_darmoshark_v2(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_mchose_audio_mc(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_dareu_tg(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
