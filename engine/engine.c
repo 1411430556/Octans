@@ -385,7 +385,7 @@ static void read_barracuda_headless(octans_engine_t *eng) {
     }
 }
 
-int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
+static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
     if (!eng) return OCTANS_ERR_INVALID_ARG;
 
     /* Serialize HID/BT hardware polling across Octans.exe and octans-cli.exe to prevent report contention. */
@@ -418,7 +418,11 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
     int group_hit[OCTANS_MAX_HID_IFACES];
     memset(group_hit, 0, sizeof(group_hit));
     for (size_t i = 0; i < eng->iface_count; ++i) {
-        if (eng->skip_b87_receiver_query[i]) group_hit[i] = 1;
+        /* #39: every Output write on this receiver can turn the keyboard lights on. */
+        if (eng->skip_b87_receiver_query[i] ||
+            (!manual && octans_proto_is_aula_f87v2d_dongle(&eng->ifaces[i]))) {
+            group_hit[i] = 1;
+        }
     }
 
     if (eng->barracuda_receivers) {
@@ -707,6 +711,14 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
     notify_devices(eng);
     if (!eng->cfg.ui_notify && eng->barracuda_receivers) read_barracuda_headless(eng);
     return OCTANS_OK;
+}
+
+int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
+    return poll_devices(eng, force_rescan, force_rescan != 0);
+}
+
+int octans_engine_poll_background(octans_engine_t *eng, int force_rescan) {
+    return poll_devices(eng, force_rescan, 0);
 }
 
 size_t octans_engine_get_devices(const octans_engine_t *eng,

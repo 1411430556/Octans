@@ -84,6 +84,10 @@ typedef struct octans_backend_ops {
 /** Initialize UI subsystem and tray integration. Returns 0 on success, non-zero on error. */
 int octans_ui_init(const octans_backend_ops_t *ops, void *backend_ctx);
 
+/** Send automatic UI refreshes to a callback separate from explicit refresh actions. */
+int octans_ui_init_with_background_refresh(const octans_backend_ops_t *ops, void *backend_ctx,
+                                            void (*request_background_refresh)(void *ctx));
+
 /** Tear down UI windows, D2D/DComp resources, and tray icon cleanly. */
 void octans_ui_shutdown(void);
 

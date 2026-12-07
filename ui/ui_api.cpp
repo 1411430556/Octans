@@ -645,12 +645,14 @@ static void ApplyDeviceSnapshotOnUiThread(const octans_device_view_t *devices, s
     CommitDeviceSnapshotNow(devices, count);
 }
 
-void ActionTriggerRefresh() {
+static void TriggerRefresh(void (*request)(void *ctx)) {
     g_state.refresh_pending = true;
     PanelTriggerRefreshSpin();
-    if (g_state.ops.request_refresh) {
-        g_state.ops.request_refresh(g_state.backend_ctx);
-    }
+    if (request) request(g_state.backend_ctx);
+}
+
+void ActionTriggerRefresh() {
+    TriggerRefresh(g_state.ops.request_refresh);
 }
 
 void ActionTriggerFullScan() {
@@ -1065,8 +1067,8 @@ void ActionPromptRenameDevice(int device_index) {
             PanelOnDevicesChanged(g_state.devices, g_state.device_count);
             PanelOnPinnedChanged(); /* Synchronous immediate repaint */
             TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
-        } else if (g_state.ops.request_refresh) {
-            g_state.ops.request_refresh(g_state.backend_ctx);
+        } else if (g_state.request_background_refresh) {
+            g_state.request_background_refresh(g_state.backend_ctx);
         }
     }
     if (PanelIsVisible()) {
@@ -1248,7 +1250,7 @@ static void MaybeAutoRefreshEmptyPanelOnShow(bool was_visible) {
         g_state.scan_phase == SCAN_IDLE &&
         !g_state.refresh_pending &&
         g_state.demo_hooks.on_action == nullptr) {
-        ActionTriggerRefresh();
+        TriggerRefresh(g_state.request_background_refresh);
     }
 }
 
@@ -1443,6 +1445,11 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
  * ============================================================================ */
 
 extern "C" int octans_ui_init(const octans_backend_ops_t *ops, void *backend_ctx) {
+    return octans_ui_init_with_background_refresh(ops, backend_ctx, nullptr);
+}
+
+extern "C" int octans_ui_init_with_background_refresh(const octans_backend_ops_t *ops, void *backend_ctx,
+                                                      void (*request_background_refresh)(void *ctx)) {
     using namespace octans_ui;
     UiState &st = GetState();
     if (st.initialized) return 0;
@@ -1458,6 +1465,7 @@ extern "C" int octans_ui_init(const octans_backend_ops_t *ops, void *backend_ctx
     } else {
         st.ops = {};
     }
+    st.request_background_refresh = request_background_refresh ? request_background_refresh : st.ops.request_refresh;
     st.backend_ctx = backend_ctx;
     st.is_dark = DetectSystemDarkMode();
     st.tray_style = TRAY_STYLE_OCTANS;

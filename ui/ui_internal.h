@@ -312,6 +312,7 @@ struct UiState {
     char update_version[32] = {};
 
     octans_backend_ops_t ops = {};
+    void (*request_background_refresh)(void *ctx) = nullptr;
     void *backend_ctx = nullptr;
 
     HWND host_hwnd = nullptr;

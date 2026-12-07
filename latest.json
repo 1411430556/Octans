@@ -1,9 +1,9 @@
 {
-  "version": "1.2.37",
-  "notes": "新增雷蛇梭鱼 X（0552 接收器）、华硕 ROG Pelta 破风和前行者 S9 Pro 新批次的 2.4G 电量与充电显示。新增樱桃 MW5500 的 2.4G 电量读取。调整 iLovbee B87 和狼蛛 F87 Pro V2 的刷新查询，减少闪灯和断连干扰。",
-  "sha256": "DEE60BC9AF843FC4A86CC7A1F11F8A535B01482010E6F148404D494B1FDEE758",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v1.2.37/Octans-Setup-v1.2.37.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v1.2.37/Octans-Setup-v1.2.37.exe",
+  "version": "1.2.38",
+  "notes": "狼蛛 F87 Pro V2D 改为手动查电，iLovbee B87 避开会导致闪灯断连的查询。按官方驱动调整瓦尔基里 VK75 的 2.4G 电量读取，并补上联想拯救者 M6X Pro 61B7 批次。",
+  "sha256": "6B75664D89BA83B79FE73CB3E913DD7CC8EE197ADF9F72690145B12613C90AA8",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v1.2.38/Octans-Setup-v1.2.38.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v1.2.38/Octans-Setup-v1.2.38.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }

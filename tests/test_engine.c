@@ -5178,12 +5178,17 @@ static void test_v1228_issues_batch(void) {
     info.input_len = 33u; info.output_len = 33u;
     wcscpy(info.product, L"AULA F87ProV2D Dongle");
     ASSERT_EQ_INT((int)VAR_INDEP_AULA_KBD_AA, first_matching_variant_info(&info));
+    ASSERT_TRUE(octans_proto_is_aula_f87v2d_dongle(&info));
     ASSERT_EQ_INT(1, octans_proto_skip_generic_iface(&info));
 
     /* The auxiliary collection must also skip generic probes after a timeout. */
     info.interface_num = 4; info.usage_page = 0xFF59u; info.input_len = 65u; info.output_len = 65u;
     ASSERT_TRUE(first_matching_variant_info(&info) != (int)VAR_INDEP_AULA_KBD_AA);
     ASSERT_EQ_INT(1, octans_proto_skip_generic_iface(&info));
+    wcscpy(info.product, L"AULA F87ProV2D  Dongle");
+    ASSERT_TRUE(octans_proto_is_aula_f87v2d_dongle(&info));
+    wcscpy(info.product, L"AULA F87ProV2Z Dongle");
+    ASSERT_TRUE(!octans_proto_is_aula_f87v2d_dongle(&info));
     wcscpy(info.product, L"2.4G Dongle");
     ASSERT_EQ_INT(0, octans_proto_skip_generic_iface(&info));
 
@@ -5194,6 +5199,7 @@ static void test_v1228_issues_batch(void) {
     info.input_len = 65u; info.output_len = 65u;
     wcscpy(info.product, L"AULA F87ProV2D");
     ASSERT_EQ_INT((int)VAR_INDEP_AULA_KBD_AA, first_matching_variant_info(&info));
+    ASSERT_TRUE(!octans_proto_is_aula_f87v2d_dongle(&info));
 
     static const uint8_t f87_blocks[3][33] = {
         {0x00u, 0xAAu, 0x10u, 24u,  0u, 0u, 0u, 0u},
@@ -5400,11 +5406,10 @@ static void test_v1231_issues_batch(void) {
     b87_feature[1] = 0x4A;
     ASSERT_TRUE(octans_proto_is_b87_feature(b87_feature, sizeof(b87_feature)));
     b87_feature[1] = 0u;
-    b87_feature[4] = 0xEEu;
-    ASSERT_TRUE(octans_proto_is_b87_feature(b87_feature, sizeof(b87_feature)));
-    b87_feature[4] = 0xEFu;
-    ASSERT_TRUE(!octans_proto_is_b87_feature(b87_feature, sizeof(b87_feature)));
-    b87_feature[4] = 0xEEu;
+    for (unsigned status = 0; status <= UINT8_MAX; ++status) {
+        b87_feature[4] = (uint8_t)status;
+        ASSERT_TRUE(octans_proto_is_b87_feature(b87_feature, sizeof(b87_feature)));
+    }
     b87_feature[6] = 0x78;
     ASSERT_TRUE(!octans_proto_is_b87_feature(b87_feature, sizeof(b87_feature)));
 
@@ -5966,6 +5971,26 @@ static void test_lenovo_m6x_pro_receivers(void) {
     info.feature_len = 33;
     info.usage_page = 1;
     info.usage = 0;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+
+    info.pid = 0x61B7u;
+    info.interface_num = 1;
+    info.usage_page = 0xFF00u;
+    info.usage = 1;
+    wcscpy(info.product, L"Legion M6X Pro 2.4G");
+    ASSERT_EQ_INT(VAR_INDEP_LENOVO_M6X_PRO, first_matching_variant_info(&info));
+    wcscpy(info.product, L"Other Device");
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    wcscpy(info.product, L"Legion M6X Pro 2.4G");
+    info.interface_num = 2;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.interface_num = 1;
+    info.output_len = 33;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.usage_page = 0xFFEFu;
+    info.usage = 0;
+    info.interface_num = 2;
+    info.feature_len = info.input_len = info.output_len = 64;
     ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
 
     uint8_t req[33];

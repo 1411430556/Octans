@@ -4933,13 +4933,17 @@ static int is_cherry_mw5500(const octans_hid_info_t *info) {
            _wcsicmp(info->product, L"MW5500 Dongle") == 0;
 }
 
+int octans_proto_is_aula_f87v2d_dongle(const octans_hid_info_t *info) {
+    return !info->is_bluetooth && info->vid == 0x0C45u && info->pid == 0xFEFEu &&
+           (_wcsicmp(info->product, L"AULA F87ProV2D Dongle") == 0 ||
+            _wcsicmp(info->product, L"AULA F87ProV2D  Dongle") == 0);
+}
+
 int octans_proto_skip_generic_iface(const octans_hid_info_t *info) {
     /* Keep the F87ProV2D receiver on its official block read after a timeout. */
-    const int f87v2d_dongle = !info->is_bluetooth && info->vid == 0x0C45u && info->pid == 0xFEFEu &&
-                             _wcsicmp(info->product, L"AULA F87ProV2D Dongle") == 0;
     return octans_proto_skip_generic(info->vid, info->pid) || is_eweadn_x23se(info) ||
            is_eweadn_s9(info) || octans_proto_is_barracuda_dongle(info) ||
-           is_cherry_mw5500(info) || f87v2d_dongle;
+           is_cherry_mw5500(info) || octans_proto_is_aula_f87v2d_dongle(info);
 }
 
 static int is_atk_phantom_8k_interface(const octans_hid_info_t *info) {
@@ -4975,8 +4979,12 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     if (e->variant == VAR_INDEP_VGN_YJX &&
         (info->is_bluetooth || info->is_system_exclusive ||
          info->input_len < 11u || info->input_len > 65u || info->output_len != 65u)) return 0;
-    if (e->variant == VAR_INDEP_LENOVO_M6X_PRO &&
-        (info->is_bluetooth || info->is_system_exclusive || info->feature_len != 33u)) return 0;
+    if (e->variant == VAR_INDEP_LENOVO_M6X_PRO) {
+        if (info->is_bluetooth || info->is_system_exclusive || info->feature_len != 33u) return 0;
+        /* #72: the B7 receiver's FF00 collection is Feature-only. Leave its 64B sibling alone. */
+        if (pid == 0x61B7u && (info->input_len || info->output_len ||
+            _wcsicmp(info->product, L"Legion M6X Pro 2.4G") != 0)) return 0;
+    }
     if (e->variant == VAR_INDEP_LENOVO_M6X_PRO_8K &&
         (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u || info->output_len != 64u)) return 0;
     if (e->variant == VAR_INDEP_GAMESIR_C2 && vid == 0x3537u && pid == 0x10C8u &&
@@ -5211,10 +5219,9 @@ static size_t usb_hid_instance_prefix(const wchar_t *path, const wchar_t **start
 }
 
 int octans_proto_is_b87_feature(const uint8_t *buf, size_t len) {
-    /* #58 captured F0 and EE at byte 4 on the same receiver. Byte 1 can echo the previous query. */
+    /* #58 captured F0, EE and EF at byte 4 on the same receiver. It is not an identifier. */
     return buf && len == 8u && buf[0] == 0x06u && (buf[1] == 0u || buf[1] == 0x4Au) &&
-           buf[2] == 0x02u && buf[3] == 0u && (buf[4] == 0xF0u || buf[4] == 0xEEu) &&
-           buf[5] == 0u && buf[6] == 0x7Cu && buf[7] == 0xEBu;
+           buf[2] == 0x02u && buf[3] == 0u && buf[5] == 0u && buf[6] == 0x7Cu && buf[7] == 0xEBu;
 }
 
 static int is_b87_receiver_interface(const octans_hid_info_t *info) {
@@ -5798,6 +5805,21 @@ static int query_aula_f87v2d_info(octans_hid_dev_t *dev, octans_proto_reading_t 
 }
 
 /* tx_mode: 0 = write_output, 1 = set_feature, 2 = intr_or_out, 3 = interrupt only */
+static int hid_read_matching_response(octans_hid_dev_t *dev, int tries, uint32_t tms, int min_len,
+                                      octans_parse_fn_t parse, void *ctx, octans_proto_reading_t *out) {
+    uint8_t resp[128];
+    for (int i = 0; i < tries; ++i) {
+        int n = octans_hid_read_input(dev, resp, sizeof(resp), tms);
+        if (n <= 0) {
+            if (min_len < 0) break;
+            continue;
+        }
+        int req_min = (min_len < 0) ? -min_len : min_len;
+        if (n >= req_min && parse(resp, (size_t)n, ctx, out)) return 1;
+    }
+    return 0;
+}
+
 static int hid_query_tx_ctx(octans_hid_dev_t *dev,
                             int tx_mode,
                             const uint8_t *req,
@@ -5812,19 +5834,7 @@ static int hid_query_tx_ctx(octans_hid_dev_t *dev,
            : (tx_mode == 2) ? hid_write_intr_or_out(dev, req, req_len)
            : (tx_mode == 3) ? octans_hid_write_output_intr_only(dev, req, req_len)
                             : octans_hid_write_output(dev, req, req_len);
-    if (rc != 0) return 0;
-
-    uint8_t resp[128];
-    for (int i = 0; i < tries; ++i) {
-        int n = octans_hid_read_input(dev, resp, sizeof(resp), tms);
-        if (n <= 0) {
-            if (min_len < 0) break;
-            continue;
-        }
-        int req_min = (min_len < 0) ? -min_len : min_len;
-        if (n >= req_min && parse(resp, (size_t)n, ctx, out)) return 1;
-    }
-    return 0;
+    return rc == 0 && hid_read_matching_response(dev, tries, tms, min_len, parse, ctx, out);
 }
 
 static int wrap_plain_parse(const uint8_t *b, size_t l, void *c, octans_proto_reading_t *o) {
@@ -8123,7 +8133,20 @@ static int run_feature_or_output_live(const proto_entry_t *e,
         } else if (e->variant == VAR_INDEP_LANGTU_20 && dev.output_len >= 33u && dev.can_read) {
             size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 33u;
             req[0] = 0x00u; req[1] = 0x20u; req[2] = 0x01u; req[32] = 0x21u;
-            ok = hid_query_out_ctx(&dev, req, olen, 8, 80u, 4, wrap_parse_family, (void *)e, out);
+            if (info->vid == 0x05ACu && info->pid == 0x024Fu && info->interface_num == 3 &&
+                info->usage_page == 0xFF60u && info->usage == 0x0061u && !info->is_bluetooth &&
+                dev.input_len == 33u && dev.output_len == 33u && !dev.feature_len &&
+                _wcsicmp(info->product, L"VK 75 Wireless Receiver") == 0) {
+                /* VK75 Beta 1.0.1.0 retries a failed WriteFile before reading the reply. */
+                int sent = octans_hid_write_output_intr_only(&dev, req, olen);
+                if (sent != 0) {
+                    Sleep(10u);
+                    sent = octans_hid_write_output_intr_only(&dev, req, olen);
+                }
+                ok = sent == 0 && hid_read_matching_response(&dev, 8, 80u, 4, wrap_parse_family, (void *)e, out);
+            } else {
+                ok = hid_query_out_ctx(&dev, req, olen, 8, 80u, 4, wrap_parse_family, (void *)e, out);
+            }
         } else if (e->variant == VAR_INDEP_RAWM_JSON &&
                    dev.output_len >= 64u && dev.input_len >= 64u && dev.can_read) {
             size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 65u;

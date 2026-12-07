@@ -2055,7 +2055,10 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("Lenovo", "Legion M6X L (Wired)", 0x17EF, 0x62DD, 0x0001, 0x0000, -1,
      OCTANS_DEV_MOUSE, OCTANS_CONN_WIRED, FAM_INDEP, VAR_INDEP_LENOVO_M6X,
      TX_OUTPUT_INTR, 0x00, 33, 0x10, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_WIRED),
-    /* Legion Edge V1050 uses different battery transports for the two Pro receivers. */
+     /* Legion Edge V1050: M6X Pro uses Feature, M6X Pro 8K uses Output. */
+     OCTANS_PROTO("Lenovo", "Legion M6X Pro", 0x17EF, 0x61B7, 0xFF00, 0x0001, 1,
+      OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_LENOVO_M6X_PRO,
+      TX_FEATURE, 0x0C, 33, 0x20, CURVE_NONE, PROTO_F_FORCE_NAME),
     OCTANS_PROTO("Lenovo", "Legion M6X Pro", 0x17EF, 0x61B8, 0xFF00, 0x0001, -1,
      OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_LENOVO_M6X_PRO,
      TX_FEATURE, 0x0C, 33, 0x20, CURVE_NONE, PROTO_F_FORCE_NAME),

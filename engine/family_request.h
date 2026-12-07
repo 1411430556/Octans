@@ -211,6 +211,7 @@ int octans_proto_parse_rongyuan_fb(const uint8_t *buf, size_t len, octans_proto_
 int octans_proto_parse_machenike_iton(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_incott(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_aula_f87v2d_info(unsigned block, uint8_t out33[33]);
+int octans_proto_is_aula_f87v2d_dongle(const octans_hid_info_t *info);
 int octans_proto_parse_aula_x5_ultra(const uint8_t *buf, size_t len, uint8_t cmd,
                                     octans_proto_reading_t *out);
 int octans_proto_parse_aula_sc900(const uint8_t *buf, size_t len, octans_proto_reading_t *out);

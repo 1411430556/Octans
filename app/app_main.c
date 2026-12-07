@@ -27,6 +27,8 @@
 #define TIMER_RESUME_DEBOUNCE  2
 #define TIMER_SMOKE_EXIT       3
 
+enum { RESCAN_BACKGROUND = 1, RESCAN_MANUAL = 2 };
+
 typedef struct pending_alias_cmd {
     char id[64];
     wchar_t alias[64];
@@ -44,7 +46,7 @@ typedef struct octans_app {
     HANDLE wake_event;
     HANDLE worker_thread;
     volatile LONG quit_flag;
-    volatile LONG force_rescan;
+    volatile LONG rescan_requests;
     volatile LONG want_reload_rules;
 
     SRWLOCK cmd_lock;
@@ -138,11 +140,18 @@ static void init_default_autostart(octans_app_t *app) {
 }
 
 /* Non-blocking UI -> Backend callbacks (safe on Win32 UI thread). */
-static void ui_op_request_refresh(void *ctx) {
-    octans_app_t *app = (octans_app_t *)ctx;
+static void request_rescan(octans_app_t *app, LONG reason) {
     if (!app) return;
-    InterlockedExchange(&app->force_rescan, 1);
+    InterlockedOr(&app->rescan_requests, reason);
     if (app->wake_event) SetEvent(app->wake_event);
+}
+
+static void ui_op_request_refresh(void *ctx) {
+    request_rescan((octans_app_t *)ctx, RESCAN_MANUAL);
+}
+
+static void ui_op_request_background_refresh(void *ctx) {
+    request_rescan((octans_app_t *)ctx, RESCAN_BACKGROUND);
 }
 
 static int ui_op_set_pinned_device(void *ctx, const char *device_id) {
@@ -273,7 +282,7 @@ static DWORD WINAPI backend_worker_proc(LPVOID param) {
     if (InterlockedCompareExchange(&app->quit_flag, 0, 0)) return 0;
 
     /* Initial discovery + telemetry poll */
-    octans_engine_poll(app->eng, 1);
+    octans_engine_poll_background(app->eng, 1);
 
     /* If the cold scan found nothing at all, one automatic retry is cheaper
      * than making the user press refresh. The regular 15 s poll handles the
@@ -283,7 +292,7 @@ static DWORD WINAPI backend_worker_proc(LPVOID param) {
         if (octans_engine_get_devices(app->eng, views, OCTANS_MAX_DEVICES) == 0) {
             startup_settle(app, 1200u);
             if (!InterlockedCompareExchange(&app->quit_flag, 0, 0)) {
-                octans_engine_poll(app->eng, 1);
+                octans_engine_poll_background(app->eng, 1);
             }
         }
     }
@@ -303,9 +312,13 @@ static DWORD WINAPI backend_worker_proc(LPVOID param) {
         if (reload) {
             octans_engine_reload_rules(app->eng);
         }
-        int force = (int)InterlockedExchange(&app->force_rescan, 0);
-        if (GetTickCount64() >= next_poll_ms || force || reload) {
-            octans_engine_poll(app->eng, force || reload);
+        LONG requests = InterlockedExchange(&app->rescan_requests, 0);
+        if (GetTickCount64() >= next_poll_ms || requests || reload) {
+            if (requests & RESCAN_MANUAL) {
+                octans_engine_poll(app->eng, 1);
+            } else {
+                octans_engine_poll_background(app->eng, requests || reload);
+            }
             next_poll_ms = GetTickCount64() + 15000u;
         } else if (wait_rc == WAIT_TIMEOUT) {
             octans_engine_service_barracuda(app->eng);
@@ -322,8 +335,7 @@ static LRESULT CALLBACK app_ctrl_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
     }
     if (g_app.msg_reload_rules != 0 && msg == g_app.msg_reload_rules) {
         InterlockedExchange(&g_app.want_reload_rules, 1);
-        InterlockedExchange(&g_app.force_rescan, 1);
-        if (g_app.wake_event) SetEvent(g_app.wake_event);
+        request_rescan(&g_app, RESCAN_BACKGROUND);
         return 0;
     }
 
@@ -345,8 +357,7 @@ static LRESULT CALLBACK app_ctrl_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
         case WM_TIMER:
             if (wp == TIMER_HOTPLUG_DEBOUNCE || wp == TIMER_RESUME_DEBOUNCE) {
                 KillTimer(hwnd, wp);
-                InterlockedExchange(&g_app.force_rescan, 1);
-                if (g_app.wake_event) SetEvent(g_app.wake_event);
+                request_rescan(&g_app, RESCAN_BACKGROUND);
                 return 0;
             }
             if (wp == TIMER_SMOKE_EXIT) {
@@ -430,7 +441,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show) {
     ui_ops.get_autostart = ui_op_get_autostart;
     ui_ops.request_quit = ui_op_request_quit;
 
-    if (octans_ui_init(&ui_ops, &g_app) != 0) {
+    if (octans_ui_init_with_background_refresh(&ui_ops, &g_app, ui_op_request_background_refresh) != 0) {
         octans_engine_destroy(g_app.eng);
         if (mutex) CloseHandle(mutex);
         return 2;
