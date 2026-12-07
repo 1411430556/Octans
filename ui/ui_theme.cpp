@@ -33,7 +33,7 @@ ThemePalette GetThemePalette(bool is_dark) {
         p.card_bg              = MakeColor(1.0f, 1.0f, 1.0f, 0.075f);
         p.card_bg_hover        = MakeColor(1.0f, 1.0f, 1.0f, 0.130f);
         p.card_border          = MakeColor(1.0f, 1.0f, 1.0f, 0.090f);
-        p.card_border_pinned   = HexColor(0x30D158, 0.56f);
+        p.card_border_pinned   = HexColor(0x34DE89, 0.56f);
 
         p.btn_hover_bg         = MakeColor(1.0f, 1.0f, 1.0f, 0.12f);
         p.btn_icon             = HexColor(0xEBEBF5, 0.74f);
@@ -44,17 +44,17 @@ ThemePalette GetThemePalette(bool is_dark) {
         p.text_muted           = HexColor(0xEBEBF5, 0.44f);
 
         p.ring_track           = MakeColor(1.0f, 1.0f, 1.0f, 0.14f);
-        p.ring_normal          = HexColor(0x30D158, 1.0f);
-        p.ring_mid             = HexColor(0xFF9F0A, 1.0f);
-        p.ring_low             = HexColor(0xFF453A, 1.0f);
-        p.ring_charging        = HexColor(0x30D158, 1.0f);
+        p.ring_normal          = HexColor(0x34DE89, 1.0f);
+        p.ring_mid             = HexColor(0xFFB02E, 1.0f);
+        p.ring_low             = HexColor(0xFF5C6C, 1.0f);
+        p.ring_charging        = HexColor(0x38BDF8, 1.0f);
         p.ring_muted           = HexColor(0x8E8E93, 0.48f);
         p.kit_track            = MakeColor(1.0f, 1.0f, 1.0f, 0.15f);
         p.kit_detail_ink       = HexColor(0x1C1C20, 0.96f);
         p.glyph_active         = HexColor(0xF5F5F7, 0.94f);
         p.glyph_muted          = HexColor(0xAEAEB2, 0.52f);
         p.bolt_badge_bg        = HexColor(0x1C1C20, 0.94f);
-        p.bolt_color           = HexColor(0x30D158, 1.0f);
+        p.bolt_color           = HexColor(0x38BDF8, 1.0f);
 
         p.tooltip_bg           = MakeColor(1.0f, 1.0f, 1.0f, 0.06f);
         p.tooltip_border       = MakeColor(1.0f, 1.0f, 1.0f, 0.09f);
@@ -69,7 +69,7 @@ ThemePalette GetThemePalette(bool is_dark) {
         p.card_bg              = MakeColor(1.0f, 1.0f, 1.0f, 0.86f);
         p.card_bg_hover        = MakeColor(1.0f, 1.0f, 1.0f, 0.98f);
         p.card_border          = MakeColor(0.0f, 0.0f, 0.0f, 0.055f);
-        p.card_border_pinned   = HexColor(0x34C759, 0.58f);
+        p.card_border_pinned   = HexColor(0x34DE89, 0.58f);
 
         p.btn_hover_bg         = MakeColor(0.0f, 0.0f, 0.0f, 0.06f);
         p.btn_icon             = HexColor(0x3C3C43, 0.72f);
@@ -80,17 +80,17 @@ ThemePalette GetThemePalette(bool is_dark) {
         p.text_muted           = HexColor(0x3C3C43, 0.45f);
 
         p.ring_track           = HexColor(0x787880, 0.16f);
-        p.ring_normal          = HexColor(0x34C759, 1.0f);
-        p.ring_mid             = HexColor(0xFF9500, 1.0f);
-        p.ring_low             = HexColor(0xFF3B30, 1.0f);
-        p.ring_charging        = HexColor(0x34C759, 1.0f);
+        p.ring_normal          = HexColor(0x34DE89, 1.0f);
+        p.ring_mid             = HexColor(0xFFB02E, 1.0f);
+        p.ring_low             = HexColor(0xFF5C6C, 1.0f);
+        p.ring_charging        = HexColor(0x38BDF8, 1.0f);
         p.ring_muted           = HexColor(0x8E8E93, 0.42f);
         p.kit_track            = HexColor(0x94A3B8, 0.24f);
         p.kit_detail_ink       = HexColor(0xFFFFFF, 0.96f);
         p.glyph_active         = HexColor(0x1C1C1E, 0.88f);
         p.glyph_muted          = HexColor(0x8E8E93, 0.65f);
         p.bolt_badge_bg        = HexColor(0xFFFFFF, 0.98f);
-        p.bolt_color           = HexColor(0x34C759, 1.0f);
+        p.bolt_color           = HexColor(0x38BDF8, 1.0f);
 
         p.tooltip_bg           = MakeColor(1.0f, 1.0f, 1.0f, 0.66f);
         p.tooltip_border       = MakeColor(0.0f, 0.0f, 0.0f, 0.055f);
@@ -106,28 +106,29 @@ bool IsDeviceMuted(const octans_device_view_t &dev) {
 }
 
 D2D1_COLOR_F GetDeviceAccentColor(const octans_device_view_t &dev, const ThemePalette &pal, TrayStyle style) {
-    /* Unified semantic thresholds across ALL 3 styles (Octans / Nebula / Pulsar):
-     *   <= 10%     : Red    (#FF3B30 / #FF453A, liquid #FF5C6C)
-     *   11% .. 40% : Orange (#FF9500 / #FF9F0A, liquid #FFC233)
-     *   > 40%      : Green  (#34C759 / #30D158, liquid #34DE89)
-     *   Charging   : Sky Blue (#38BDF8) in Octans liquid kit, Green in Nebula / Pulsar
-     *   Full       : Green */
+    (void)style;
+    /* Unified Octans semantic colors shared identically across Octans / Nebula / Pulsar:
+     *   <= 10%     : Coral Red   (#FF5C6C)
+     *   11% .. 40% : Warm Amber  (#FFB02E)
+     *   > 40%      : Emerald     (#34DE89)
+     *   Charging   : Sky Blue    (#38BDF8)
+     *   Full       : Emerald     (#34DE89) */
     if (IsDeviceMuted(dev) || dev.battery_percent < 0) {
         return pal.ring_muted;
     }
     if (dev.power_state == OCTANS_PWR_CHARGING) {
-        return (style == TRAY_STYLE_OCTANS) ? HexColor(0x38BDF8, 1.0f) : pal.ring_charging;
+        return HexColor(0x38BDF8, 1.0f);
     }
     if (dev.power_state == OCTANS_PWR_FULL) {
-        return (style == TRAY_STYLE_OCTANS) ? HexColor(0x34DE89, 1.0f) : pal.ring_normal;
+        return HexColor(0x34DE89, 1.0f);
     }
     if (dev.is_low_battery || dev.battery_percent <= 10) {
-        return (style == TRAY_STYLE_OCTANS) ? HexColor(0xFF5C6C, 1.0f) : pal.ring_low;
+        return HexColor(0xFF5C6C, 1.0f);
     }
     if (dev.battery_percent <= 40) {
-        return (style == TRAY_STYLE_OCTANS) ? HexColor(0xFF9824, 1.0f) : pal.ring_mid;
+        return HexColor(0xFFB02E, 1.0f);
     }
-    return (style == TRAY_STYLE_OCTANS) ? HexColor(0x34DE89, 1.0f) : pal.ring_normal;
+    return HexColor(0x34DE89, 1.0f);
 }
 
 LiquidGradientColors GetDeviceLiquidColors(const octans_device_view_t &dev, const ThemePalette &pal) {

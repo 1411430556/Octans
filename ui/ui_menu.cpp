@@ -52,6 +52,7 @@ enum HitZone : int {
     HIT_SEG_OCTANS,
     HIT_SEG_NEBULA,
     HIT_SEG_PULSAR,
+    HIT_SEG_QUASAR,
     HIT_SCALE_RESET,
     HIT_SLIDER,
     HIT_DELETE_DEVICE,
@@ -70,7 +71,7 @@ struct MenuState {
     HWND owner = nullptr;
     UINT dpi = 96;
     MenuMode mode = MENU_MODE_TRAY;
-    float logical_w = 256.0f;
+    float logical_w = 272.0f;
     float logical_h = 320.0f;
     int device_index = -1;
 
@@ -101,11 +102,11 @@ struct MenuState {
     HFONT edit_font = nullptr;
     HBRUSH edit_brush = nullptr;
 
-    /* Smooth animations (3-way segmented pill slide + autostart/update/alert pill switches) */
+    /* Smooth animations (4-way segmented pill slide + autostart/update/alert pill switches) */
     bool anim_active = false;
     LARGE_INTEGER qpc_freq = {};
     LARGE_INTEGER qpc_last = {};
-    float seg_pos = 0.0f;         /* 0.0 = Octans, 1.0 = Nebula, 2.0 = Pulsar */
+    float seg_pos = 0.0f;         /* 0.0 = Octans, 1.0 = Nebula, 2.0 = Pulsar, 3.0 = Quasar */
     float seg_target = 0.0f;
     float auto_pos = 0.0f;        /* 0.0 = Off, 1.0 = On */
     float auto_target = 0.0f;
@@ -134,7 +135,7 @@ struct MenuState {
     float style_label_y = 0.0f;
     D2D1_RECT_F rc_style_reset = {};
     D2D1_RECT_F rc_seg_wrap = {};
-    D2D1_RECT_F rc_seg[3] = {};
+    D2D1_RECT_F rc_seg[4] = {};
     D2D1_RECT_F rc_scale_reset = {};
     D2D1_RECT_F rc_slider_hit = {};
     D2D1_RECT_F rc_slider_track = {};
@@ -382,7 +383,7 @@ static D2D1_COLOR_F LerpColor(const D2D1_COLOR_F &a, const D2D1_COLOR_F &b, floa
 static void LayoutMenu(MenuState &m) {
     const UiState &st = GetState();
     bool valid_dev = (m.device_index >= 0 && static_cast<size_t>(m.device_index) < st.device_count);
-    m.logical_w = 256.0f;
+    m.logical_w = 272.0f;
 
     if (m.mode == MENU_MODE_PANEL_DEVICE) {
         /* Right-click on a device card in flyout: per-device settings only */
@@ -525,7 +526,7 @@ static void LayoutMenu(MenuState &m) {
             m.div_style_y = 0.0f;
         }
 
-        /* Display Style Section Header + 3-Way Cosmic Segmented Control (Octans | Nebula | Pulsar) */
+        /* Display Style Section Header + 4-Way Cosmic Segmented Control (Octans | Nebula | Pulsar | Quasar) */
         m.style_label_y = y;
         m.rc_style_reset = m.style_size_per_device
             ? MakeRect(w - 64.0f, y, w - 8.0f, y + 18.0f)
@@ -535,8 +536,8 @@ static void LayoutMenu(MenuState &m) {
         m.rc_seg_wrap = MakeRect(pad + 4.0f, y, w - pad - 4.0f, y + seg_h);
         float inner_l = m.rc_seg_wrap.left + 2.5f;
         float inner_r = m.rc_seg_wrap.right - 2.5f;
-        float seg_w = (inner_r - inner_l) / 3.0f;
-        for (int i = 0; i < 3; ++i) {
+        float seg_w = (inner_r - inner_l) / 4.0f;
+        for (int i = 0; i < 4; ++i) {
             m.rc_seg[i] = MakeRect(
                 inner_l + seg_w * static_cast<float>(i),
                 m.rc_seg_wrap.top + 2.5f,
@@ -562,7 +563,7 @@ static void LayoutMenu(MenuState &m) {
         m.style_label_y = 0.0f;
         m.rc_style_reset = {};
         m.rc_seg_wrap = {};
-        for (int i = 0; i < 3; ++i) m.rc_seg[i] = {};
+        for (int i = 0; i < 4; ++i) m.rc_seg[i] = {};
         m.slider_label_y = 0.0f;
         m.rc_scale_reset = {};
         m.rc_slider_hit = {};
@@ -738,6 +739,7 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
         rt->BeginDraw();
         rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        ApplyCrispTextRenderingParams(m.dwrite.Get(), rt);
 
         D2D1_COLOR_F bg_col  = dk ? HexColor(0x222226, 1.0f) : HexColor(0xF9F9FB, 1.0f);
         D2D1_COLOR_F row_hov = dk ? MakeColor(1, 1, 1, 0.09f) : MakeColor(0, 0, 0, 0.055f);
@@ -998,7 +1000,7 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
                 b->SetColor(dk ? MakeColor(1, 1, 1, 0.08f) : MakeColor(0, 0, 0, 0.06f));
                 rt->FillRoundedRectangle(MakeRoundedRect(m.rc_seg_wrap, 9.0f, 9.0f), b.Get());
 
-                float sp = ClampF(m.seg_pos, 0.0f, 2.0f);
+                float sp = ClampF(m.seg_pos, 0.0f, 3.0f);
                 float seg_w = m.rc_seg[0].right - m.rc_seg[0].left;
                 float pill_l = m.rc_seg[0].left + sp * seg_w;
                 D2D1_RECT_F pill_rc = MakeRect(pill_l, m.rc_seg[0].top, pill_l + seg_w, m.rc_seg[0].bottom);
@@ -1013,8 +1015,8 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
                 b->SetColor(dk ? MakeColor(1, 1, 1, 0.12f) : MakeColor(0, 0, 0, 0.07f));
                 rt->DrawRoundedRectangle(MakeRoundedRect(pill_rc, 7.0f, 7.0f), b.Get(), 0.8f);
 
-                static const wchar_t *kStyleNames[3] = { L"Octans", L"Nebula", L"Pulsar" };
-                for (int i = 0; i < 3; ++i) {
+                static const wchar_t *kStyleNames[4] = { L"Octans", L"Nebula", L"Pulsar", L"Quasar" };
+                for (int i = 0; i < 4; ++i) {
                     float dist = fabsf(sp - static_cast<float>(i));
                     float active_w = ClampF(1.0f - dist, 0.0f, 1.0f);
                     b->SetColor(LerpColor(pal.text_secondary, pal.text_primary, active_w));
@@ -1260,6 +1262,7 @@ static int HitTestMenu(const MenuState &m, float dx, float dy) {
         if (PtInR(m.rc_seg[0], dx, dy)) return HIT_SEG_OCTANS;
         if (PtInR(m.rc_seg[1], dx, dy)) return HIT_SEG_NEBULA;
         if (PtInR(m.rc_seg[2], dx, dy)) return HIT_SEG_PULSAR;
+        if (PtInR(m.rc_seg[3], dx, dy)) return HIT_SEG_QUASAR;
         if (PtInR(m.rc_slider_hit, dx, dy)) return HIT_SLIDER;
     }
     if (m.has_delete_device && PtInR(m.rc_delete, dx, dy)) return HIT_DELETE_DEVICE;
@@ -1300,7 +1303,7 @@ static void UpdateSliderFromX(MenuState &m, float dx) {
             RepaintMenu(m);
         }
     } else {
-        if (fabsf(quant - st.tray_scale) >= 0.015f) {
+        if (st.scale_override_count > 0 || fabsf(quant - st.tray_scale) >= 0.015f) {
             ActionSetTrayScale(quant);
             RepaintMenu(m);
         }
@@ -1548,8 +1551,11 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                         break;
                     case HIT_SEG_OCTANS:
                     case HIT_SEG_NEBULA:
-                    case HIT_SEG_PULSAR: {
-                        int si = (hz == HIT_SEG_OCTANS) ? 0 : ((hz == HIT_SEG_NEBULA) ? 1 : 2);
+                    case HIT_SEG_PULSAR:
+                    case HIT_SEG_QUASAR: {
+                        int si = (hz == HIT_SEG_OCTANS) ? 0
+                            : ((hz == HIT_SEG_NEBULA) ? 1
+                            : ((hz == HIT_SEG_PULSAR) ? 2 : 3));
                         const UiState &st = GetState();
                         if (m->style_size_per_device && m->device_index >= 0 && static_cast<size_t>(m->device_index) < st.device_count) {
                             ActionSetDeviceStyle(st.devices[m->device_index].id, si);

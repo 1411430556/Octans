@@ -31,6 +31,18 @@ void DrawDeviceGlyph(
     bool compact_tray = false
 );
 
+/* Draw full-canvas hollow device outline framed specifically for Pulsar's
+ * center-embedded battery digits (clean outer silhouette + top cues, zero center clutter). */
+void DrawPulsarDeviceFrame(
+    ID2D1Factory *factory,
+    ID2D1RenderTarget *rt,
+    ID2D1Brush *brush,
+    ID2D1StrokeStyle *round_cap_style,
+    octans_device_kind_t kind,
+    float cx, float cy,
+    float box_size
+);
+
 /* Draw crisp Apple-style charging lightning bolt centered at (cx, cy). */
 void DrawLightningBolt(
     ID2D1Factory *factory,
@@ -70,6 +82,20 @@ void DrawPrecisionDialArc(
     float cx, float cy,
     float inner_r,
     float outer_r,
+    float stroke_width,
+    float fraction
+);
+
+/* Draw Scheme 4 (Quasar) panel centerpiece: clean symmetrical left & right orbital wings
+ * rising evenly from bottom to top (open polar axes, zero gimmicks). */
+void DrawQuasarDualArcs(
+    ID2D1Factory *factory,
+    ID2D1RenderTarget *rt,
+    ID2D1Brush *active_brush,
+    ID2D1Brush *track_brush,
+    ID2D1StrokeStyle *round_cap_style,
+    float cx, float cy,
+    float radius,
     float stroke_width,
     float fraction
 );

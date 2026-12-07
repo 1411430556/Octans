@@ -382,15 +382,22 @@ static void DrawStylusGlyph(ID2D1RenderTarget *rt, ID2D1Brush *brush, float cx, 
 }
 
 static void DrawSpeakerGlyph(ID2D1RenderTarget *rt, ID2D1Brush *brush, float cx, float cy, float s, bool compact) {
-    float w = s * 1.18f;
-    float h = s * 1.58f;
-    float stroke = compact ? (s * 0.22f) : (s * 0.145f);
+    float w = compact ? (s * 1.32f) : (s * 1.18f);
+    float h = compact ? (s * 1.62f) : (s * 1.58f);
+    float stroke = compact ? (s * 0.165f) : (s * 0.145f);
     if (stroke < 1.15f) stroke = 1.15f;
 
     D2D1_RECT_F box = MakeRect(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f);
-    rt->DrawRoundedRectangle(MakeRoundedRect(box, s * 0.24f, s * 0.24f), brush, stroke);
-    rt->FillEllipse(MakeEllipse(cx, cy - h * 0.22f, s * 0.14f, s * 0.14f), brush);
-    rt->DrawEllipse(MakeEllipse(cx, cy + h * 0.16f, s * 0.30f, s * 0.30f), brush, stroke * 0.9f);
+    D2D1_ROUNDED_RECT rr = MakeRoundedRect(box, s * 0.24f, s * 0.24f);
+    if (compact && IsDarkContourInk(brush)) {
+        ComPtr<ID2D1SolidColorBrush> wf;
+        if (SUCCEEDED(rt->CreateSolidColorBrush(MakeColor(1.0f, 1.0f, 1.0f, 0.96f), wf.Put()))) {
+            rt->FillRoundedRectangle(rr, wf.Get());
+        }
+    }
+    rt->DrawRoundedRectangle(rr, brush, stroke);
+    rt->FillEllipse(MakeEllipse(cx, cy - h * 0.24f, s * (compact ? 0.155f : 0.14f), s * (compact ? 0.155f : 0.14f)), brush);
+    rt->DrawEllipse(MakeEllipse(cx, cy + h * 0.17f, s * (compact ? 0.34f : 0.30f), s * (compact ? 0.34f : 0.30f)), brush, stroke * 0.88f);
 }
 
 static void DrawGenericDeviceGlyph(ID2D1RenderTarget *rt, ID2D1Brush *brush, float cx, float cy, float s, bool compact) {
@@ -617,6 +624,64 @@ static bool BuildLiquidWaveGeometry(
     return true;
 }
 
+static void DrawSilhouetteDetails48(
+    ID2D1RenderTarget *rt,
+    ID2D1SolidColorBrush *br,
+    ID2D1StrokeStyle *round_cap_style,
+    octans_device_kind_t kind,
+    float ox, float oy, float u,
+    const D2D1_COLOR_F &detail_col,
+    float alpha
+) {
+    if (!rt || !br || detail_col.a <= 0.004f || alpha <= 0.004f) return;
+    auto mul_a = [&](D2D1_COLOR_F c, float extra) {
+        c.a *= (alpha * extra);
+        return c;
+    };
+
+    float min_s = (u < 0.50f) ? 1.0f : 1.3f;
+    float ds = 2.6f * u;
+    if (ds < min_s) ds = min_s;
+
+    if (kind == OCTANS_DEV_MOUSE) {
+        br->SetColor(mul_a(detail_col, 0.85f));
+        rt->DrawLine(MakePt(ox + 24.0f * u, oy + 12.0f * u), MakePt(ox + 24.0f * u, oy + 19.0f * u), br, ds, round_cap_style);
+    } else if (kind == OCTANS_DEV_KEYBOARD) {
+        static const float kx[5][2] = {
+            { 11.0f, 14.0f }, { 17.5f, 20.5f }, { 24.0f, 27.0f }, { 30.5f, 33.5f }, { 36.8f, 37.2f }
+        };
+        float ks = 2.4f * u;
+        if (ks < (u < 0.50f ? 0.95f : 1.2f)) ks = (u < 0.50f) ? 0.95f : 1.2f;
+        br->SetColor(mul_a(detail_col, 0.82f));
+        for (int i = 0; i < 5; ++i) {
+            rt->DrawLine(MakePt(ox + kx[i][0] * u, oy + 20.0f * u), MakePt(ox + kx[i][1] * u, oy + 20.0f * u), br, ks, round_cap_style);
+        }
+        rt->DrawLine(MakePt(ox + 14.0f * u, oy + 28.0f * u), MakePt(ox + 34.0f * u, oy + 28.0f * u), br, ks, round_cap_style);
+    } else if (kind == OCTANS_DEV_GAMEPAD) {
+        float gs = 2.6f * u;
+        if (gs < (u < 0.50f ? 0.95f : 1.2f)) gs = (u < 0.50f) ? 0.95f : 1.2f;
+        br->SetColor(mul_a(detail_col, 0.88f));
+        rt->DrawLine(MakePt(ox + 12.5f * u, oy + 20.5f * u), MakePt(ox + 19.1f * u, oy + 20.5f * u), br, gs, round_cap_style);
+        rt->DrawLine(MakePt(ox + 15.8f * u, oy + 17.2f * u), MakePt(ox + 15.8f * u, oy + 23.8f * u), br, gs, round_cap_style);
+        float dr = 1.9f * u;
+        if (dr < (u < 0.50f ? 0.80f : 1.0f)) dr = (u < 0.50f) ? 0.80f : 1.0f;
+        rt->FillEllipse(MakeEllipse(ox + 30.6f * u, oy + 18.8f * u, dr, dr), br);
+        rt->FillEllipse(MakeEllipse(ox + 34.6f * u, oy + 22.2f * u, dr, dr), br);
+    } else if (kind == OCTANS_DEV_EARBUDS) {
+        float vx = 1.65f * u;
+        float vy = 2.1f * u;
+        if (vx >= 0.72f) {
+            br->SetColor(mul_a(detail_col, 0.84f));
+            rt->FillEllipse(MakeEllipse(ox + 14.8f * u, oy + 14.6f * u, vx, vy), br);
+            rt->FillEllipse(MakeEllipse(ox + 33.2f * u, oy + 14.6f * u, vx, vy), br);
+        }
+    } else if (kind == OCTANS_DEV_SPEAKER) {
+        br->SetColor(mul_a(detail_col, 0.85f));
+        rt->FillEllipse(MakeEllipse(ox + 24.0f * u, oy + 15.0f * u, 3.0f * u, 3.0f * u), br);
+        rt->DrawEllipse(MakeEllipse(ox + 24.0f * u, oy + 30.0f * u, 6.2f * u, 6.2f * u), br, ds * 0.85f);
+    }
+}
+
 void DrawLiquidSilhouetteGlyph(
     ID2D1Factory *factory,
     ID2D1RenderTarget *rt,
@@ -723,47 +788,7 @@ void DrawLiquidSilhouetteGlyph(
     rt->PopLayer();
 
     /* 3. Surface-colored inner detail overlay (scroll wheel, keys, D-pad/buttons) */
-    float ds = 2.6f * u;
-    if (ds < 1.3f) ds = 1.3f;
-
-    if (kind == OCTANS_DEV_MOUSE) {
-        br->SetColor(mul_a(detail_col, 0.85f));
-        rt->DrawLine(MakePt(ox + 24.0f * u, oy + 12.0f * u), MakePt(ox + 24.0f * u, oy + 19.0f * u), br.Get(), ds, round_cap_style);
-    } else if (kind == OCTANS_DEV_KEYBOARD) {
-        static const float kx[5][2] = {
-            { 11.0f, 14.0f }, { 17.5f, 20.5f }, { 24.0f, 27.0f }, { 30.5f, 33.5f }, { 36.8f, 37.2f }
-        };
-        float ks = 2.4f * u;
-        if (ks < 1.2f) ks = 1.2f;
-        br->SetColor(mul_a(detail_col, 0.82f));
-        for (int i = 0; i < 5; ++i) {
-            rt->DrawLine(MakePt(ox + kx[i][0] * u, oy + 20.0f * u), MakePt(ox + kx[i][1] * u, oy + 20.0f * u), br.Get(), ks, round_cap_style);
-        }
-        rt->DrawLine(MakePt(ox + 14.0f * u, oy + 28.0f * u), MakePt(ox + 34.0f * u, oy + 28.0f * u), br.Get(), ks, round_cap_style);
-    } else if (kind == OCTANS_DEV_GAMEPAD) {
-        float gs = 2.6f * u;
-        if (gs < 1.2f) gs = 1.2f;
-        br->SetColor(mul_a(detail_col, 0.88f));
-        rt->DrawLine(MakePt(ox + 12.5f * u, oy + 20.5f * u), MakePt(ox + 19.1f * u, oy + 20.5f * u), br.Get(), gs, round_cap_style);
-        rt->DrawLine(MakePt(ox + 15.8f * u, oy + 17.2f * u), MakePt(ox + 15.8f * u, oy + 23.8f * u), br.Get(), gs, round_cap_style);
-        float dr = 1.9f * u;
-        if (dr < 1.0f) dr = 1.0f;
-        rt->FillEllipse(MakeEllipse(ox + 30.6f * u, oy + 18.8f * u, dr, dr), br.Get());
-        rt->FillEllipse(MakeEllipse(ox + 34.6f * u, oy + 22.2f * u, dr, dr), br.Get());
-    } else if (kind == OCTANS_DEV_EARBUDS) {
-        /* Subtle acoustic vent ovals centered on each inward-facing earbud head */
-        float vx = 1.65f * u;
-        float vy = 2.1f * u;
-        if (vx >= 0.85f) {
-            br->SetColor(mul_a(detail_col, 0.84f));
-            rt->FillEllipse(MakeEllipse(ox + 14.8f * u, oy + 14.6f * u, vx, vy), br.Get());
-            rt->FillEllipse(MakeEllipse(ox + 33.2f * u, oy + 14.6f * u, vx, vy), br.Get());
-        }
-    } else if (kind == OCTANS_DEV_SPEAKER) {
-        br->SetColor(mul_a(detail_col, 0.85f));
-        rt->FillEllipse(MakeEllipse(ox + 24.0f * u, oy + 15.0f * u, 3.0f * u, 3.0f * u), br.Get());
-        rt->DrawEllipse(MakeEllipse(ox + 24.0f * u, oy + 30.0f * u, 6.2f * u, 6.2f * u), br.Get(), ds * 0.85f);
-    }
+    DrawSilhouetteDetails48(rt, br.Get(), round_cap_style, kind, ox, oy, u, detail_col, alpha);
 }
 
 /* ============================================================================
@@ -1225,6 +1250,233 @@ void DrawMoreIcon(
     rt->FillEllipse(MakeEllipse(cx - gap, cy, dot_r, dot_r), brush);
     rt->FillEllipse(MakeEllipse(cx, cy, dot_r, dot_r), brush);
     rt->FillEllipse(MakeEllipse(cx + gap, cy, dot_r, dot_r), brush);
+}
+
+void DrawPulsarDeviceFrame(
+    ID2D1Factory *factory,
+    ID2D1RenderTarget *rt,
+    ID2D1Brush *brush,
+    ID2D1StrokeStyle *round_cap_style,
+    octans_device_kind_t kind,
+    float cx, float cy,
+    float box_size
+) {
+    if (!rt || !brush || box_size <= 4.0f) return;
+
+    float u = box_size / 32.0f;
+    float ox = cx - box_size * 0.5f;
+    float oy = cy - box_size * 0.5f;
+    float sw = 2.60f * u;
+    if (sw < 1.70f) sw = 1.70f;
+
+    ComPtr<ID2D1StrokeStyle> local_rcap;
+    ID2D1StrokeStyle *rcap = round_cap_style;
+    if (!rcap && factory) {
+        CreateRoundStroke(factory, local_rcap);
+        rcap = local_rcap.Get();
+    }
+
+    auto pt = [&](float x, float y) { return MakePt(ox + x * u, oy + y * u); };
+    auto rect32 = [&](float l, float t, float r, float b) {
+        return MakeRect(ox + l * u, oy + t * u, ox + r * u, oy + b * u);
+    };
+
+    switch (kind) {
+        case OCTANS_DEV_MOUSE: {
+            /* Ergonomic slimmer vertical mouse capsule with refined scroll wheel */
+            D2D1_RECT_F body = rect32(6.6f, 1.8f, 25.4f, 30.2f);
+            rt->DrawRoundedRectangle(MakeRoundedRect(body, 9.4f * u, 9.4f * u), brush, sw);
+            rt->DrawLine(pt(16.0f, 5.6f), pt(16.0f, 8.2f), brush, sw * 0.85f, rcap);
+            break;
+        }
+        case OCTANS_DEV_KEYBOARD: {
+            D2D1_RECT_F frame = rect32(1.6f, 2.0f, 30.4f, 20.4f);
+            rt->DrawRoundedRectangle(MakeRoundedRect(frame, 3.6f * u, 3.6f * u), brush, sw * 0.96f);
+            /* Row 1: 3 well-spaced top keys */
+            static const float kx1[3][2] = {
+                { 6.0f, 8.6f }, { 14.7f, 17.3f }, { 23.4f, 26.0f }
+            };
+            for (int i = 0; i < 3; ++i) {
+                rt->DrawLine(pt(kx1[i][0], 6.8f), pt(kx1[i][1], 6.8f), brush, sw * 0.88f, rcap);
+            }
+            /* Row 2: sparser 2-key row below Row 1 */
+            static const float kx2[2][2] = {
+                { 8.8f, 12.8f }, { 19.2f, 23.2f }
+            };
+            for (int i = 0; i < 2; ++i) {
+                rt->DrawLine(pt(kx2[i][0], 11.2f), pt(kx2[i][1], 11.2f), brush, sw * 0.88f, rcap);
+            }
+            break;
+        }
+        case OCTANS_DEV_HEADSET: {
+            /* Full-bleed 🎧 silhouette: round circular headband arch + tall inward D-shaped earcups */
+            if (factory) {
+                ComPtr<ID2D1PathGeometry> band;
+                if (SUCCEEDED(factory->CreatePathGeometry(band.Put()))) {
+                    ComPtr<ID2D1GeometrySink> sink;
+                    if (SUCCEEDED(band->Open(sink.Put()))) {
+                        sink->BeginFigure(pt(1.8f, 27.4f), D2D1_FIGURE_BEGIN_HOLLOW);
+                        sink->AddLine(pt(1.8f, 15.8f));
+                        D2D1_ARC_SEGMENT arc = {};
+                        arc.point = pt(30.2f, 15.8f);
+                        arc.size.width = 14.2f * u;
+                        arc.size.height = 14.2f * u;
+                        arc.rotationAngle = 0.0f;
+                        arc.sweepDirection = D2D1_SWEEP_DIRECTION_CLOCKWISE;
+                        arc.arcSize = D2D1_ARC_SIZE_SMALL;
+                        sink->AddArc(arc);
+                        sink->AddLine(pt(30.2f, 27.4f));
+                        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                        sink->Close();
+                        rt->DrawGeometry(band.Get(), brush, sw, rcap);
+                    }
+                }
+
+                ComPtr<ID2D1PathGeometry> cups;
+                if (SUCCEEDED(factory->CreatePathGeometry(cups.Put()))) {
+                    ComPtr<ID2D1GeometrySink> cs;
+                    if (SUCCEEDED(cups->Open(cs.Put()))) {
+                        D2D1_SIZE_F cr = { 3.4f * u, 3.4f * u };
+                        /* Left inward D-shaped earcup (outer back flush with band at x=1.8) */
+                        cs->BeginFigure(pt(1.8f, 15.8f), D2D1_FIGURE_BEGIN_HOLLOW);
+                        cs->AddLine(pt(5.4f, 15.8f));
+                        cs->AddArc({ pt(8.8f, 19.2f), cr, 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL });
+                        cs->AddLine(pt(8.8f, 26.8f));
+                        cs->AddArc({ pt(5.4f, 30.2f), cr, 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL });
+                        cs->AddLine(pt(1.8f, 30.2f));
+                        cs->EndFigure(D2D1_FIGURE_END_CLOSED);
+
+                        /* Right inward D-shaped earcup (outer back flush with band at x=30.2) */
+                        cs->BeginFigure(pt(30.2f, 15.8f), D2D1_FIGURE_BEGIN_HOLLOW);
+                        cs->AddLine(pt(26.6f, 15.8f));
+                        cs->AddArc({ pt(23.2f, 19.2f), cr, 0.0f, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_SMALL });
+                        cs->AddLine(pt(23.2f, 26.8f));
+                        cs->AddArc({ pt(26.6f, 30.2f), cr, 0.0f, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_SMALL });
+                        cs->AddLine(pt(30.2f, 30.2f));
+                        cs->EndFigure(D2D1_FIGURE_END_CLOSED);
+
+                        cs->Close();
+                        rt->DrawGeometry(cups.Get(), brush, sw * 0.92f, rcap);
+                    }
+                }
+            }
+            break;
+        }
+        case OCTANS_DEV_GAMEPAD: {
+            ComPtr<ID2D1PathGeometry> gp;
+            BuildGamepadPath24(factory, ox + 1.0f * u, oy - 3.0f * u, (30.0f / 24.0f) * u, gp);
+            if (gp) {
+                rt->DrawGeometry(gp.Get(), brush, sw * 0.94f, rcap);
+            }
+            rt->DrawLine(pt(9.8f, 9.8f), pt(13.0f, 9.8f), brush, sw * 0.85f, rcap);
+            rt->DrawLine(pt(11.4f, 8.2f), pt(11.4f, 11.4f), brush, sw * 0.85f, rcap);
+            rt->FillEllipse(MakeEllipse(ox + 20.2f * u, oy + 9.2f * u, 1.05f * u, 1.05f * u), brush);
+            rt->FillEllipse(MakeEllipse(ox + 22.4f * u, oy + 10.8f * u, 1.05f * u, 1.05f * u), brush);
+            break;
+        }
+        case OCTANS_DEV_EARBUDS: {
+            ComPtr<ID2D1PathGeometry> eb;
+            BuildEarbudsPath24(factory, ox + 1.5f * u, oy - 1.5f * u, (29.0f / 24.0f) * u, eb);
+            if (eb) {
+                rt->DrawGeometry(eb.Get(), brush, sw * 0.88f, rcap);
+            }
+            break;
+        }
+        case OCTANS_DEV_SPEAKER: {
+            /* Full-bleed classic vertical desktop/bookshelf speaker cabinet */
+            D2D1_RECT_F cab = rect32(4.2f, 1.6f, 27.8f, 30.4f);
+            rt->DrawRoundedRectangle(MakeRoundedRect(cab, 4.4f * u, 4.4f * u), brush, sw * 0.96f);
+            rt->FillEllipse(MakeEllipse(ox + 16.0f * u, oy + 6.4f * u, 1.75f * u, 1.75f * u), brush);
+            rt->DrawEllipse(MakeEllipse(ox + 16.0f * u, oy + 20.6f * u, 6.6f * u, 6.6f * u), brush, sw * 0.82f);
+            break;
+        }
+        case OCTANS_DEV_STYLUS: {
+            /* Unmistakable angled stylus with pointed conical tip + collar in upper zone */
+            if (factory) {
+                ComPtr<ID2D1PathGeometry> pen;
+                if (SUCCEEDED(factory->CreatePathGeometry(pen.Put()))) {
+                    ComPtr<ID2D1GeometrySink> sink;
+                    if (SUCCEEDED(pen->Open(sink.Put()))) {
+                        sink->BeginFigure(pt(4.0f, 4.2f), D2D1_FIGURE_BEGIN_HOLLOW);
+                        sink->AddLine(pt(10.88f, 4.54f));
+                        sink->AddLine(pt(25.96f, 10.73f));
+                        D2D1_ARC_SEGMENT cap_arc = {};
+                        cap_arc.point = pt(24.22f, 14.99f);
+                        cap_arc.size.width = 2.3f * u;
+                        cap_arc.size.height = 2.3f * u;
+                        cap_arc.rotationAngle = 0.0f;
+                        cap_arc.sweepDirection = D2D1_SWEEP_DIRECTION_CLOCKWISE;
+                        cap_arc.arcSize = D2D1_ARC_SIZE_SMALL;
+                        sink->AddArc(cap_arc);
+                        sink->AddLine(pt(9.14f, 8.80f));
+                        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                        sink->Close();
+                        rt->DrawGeometry(pen.Get(), brush, sw * 0.92f, rcap);
+                    }
+                }
+                rt->DrawLine(pt(10.88f, 4.54f), pt(9.14f, 8.80f), brush, sw * 0.85f, rcap);
+            }
+            break;
+        }
+        default: {
+            D2D1_RECT_F body = rect32(5.6f, 5.0f, 26.4f, 30.2f);
+            D2D1_RECT_F cap  = rect32(11.4f, 1.6f, 20.6f, 5.0f);
+            rt->DrawRoundedRectangle(MakeRoundedRect(body, 4.2f * u, 4.2f * u), brush, sw * 0.96f);
+            rt->DrawRoundedRectangle(MakeRoundedRect(cap, 1.4f * u, 1.4f * u), brush, sw * 0.96f);
+            break;
+        }
+    }
+}
+
+void DrawQuasarDualArcs(
+    ID2D1Factory *factory,
+    ID2D1RenderTarget *rt,
+    ID2D1Brush *active_brush,
+    ID2D1Brush *track_brush,
+    ID2D1StrokeStyle *round_cap_style,
+    float cx, float cy,
+    float radius,
+    float stroke_width,
+    float fraction
+) {
+    if (!factory || !rt || radius <= 2.0f) return;
+    float f = ClampF(fraction, 0.0f, 1.0f);
+    static constexpr float kSpan = 108.0f;
+
+    auto draw_wing = [&](ID2D1Brush *br, float start_deg, float end_deg, D2D1_SWEEP_DIRECTION dir) {
+        if (!br || fabsf(end_deg - start_deg) < 0.25f) return;
+        float s_rad = start_deg * (kPi / 180.0f);
+        float e_rad = end_deg * (kPi / 180.0f);
+
+        ComPtr<ID2D1PathGeometry> geo;
+        ComPtr<ID2D1GeometrySink> sink;
+        if (FAILED(factory->CreatePathGeometry(geo.Put())) || FAILED(geo->Open(sink.Put()))) return;
+
+        sink->BeginFigure(MakePt(cx + cosf(s_rad) * radius, cy + sinf(s_rad) * radius), D2D1_FIGURE_BEGIN_HOLLOW);
+        D2D1_ARC_SEGMENT arc = {};
+        arc.point = MakePt(cx + cosf(e_rad) * radius, cy + sinf(e_rad) * radius);
+        arc.size.width = radius;
+        arc.size.height = radius;
+        arc.rotationAngle = 0.0f;
+        arc.sweepDirection = dir;
+        arc.arcSize = D2D1_ARC_SIZE_SMALL;
+        sink->AddArc(arc);
+        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+        sink->Close();
+
+        rt->DrawGeometry(geo.Get(), br, stroke_width, round_cap_style);
+    };
+
+    if (track_brush) {
+        draw_wing(track_brush, 54.0f, -54.0f, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE);
+        draw_wing(track_brush, 126.0f, 234.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE);
+    }
+
+    if (active_brush && f > 0.004f) {
+        float sweep = f * kSpan;
+        draw_wing(active_brush, 54.0f, 54.0f - sweep, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE);
+        draw_wing(active_brush, 126.0f, 126.0f + sweep, D2D1_SWEEP_DIRECTION_CLOCKWISE);
+    }
 }
 
 } /* namespace octans_ui */

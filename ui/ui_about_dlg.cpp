@@ -185,6 +185,7 @@ static void RenderAboutToDC(AboutState &st, HDC target_dc) {
         rt->BeginDraw();
         rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        ApplyCrispTextRenderingParams(st.dwrite.Get(), rt);
 
         D2D1_COLOR_F bg = st.is_dark ? HexColor(0x202025, 1.0f) : HexColor(0xF8F8FA, 1.0f);
         rt->Clear(bg);

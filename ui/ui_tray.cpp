@@ -202,6 +202,7 @@ static HICON RenderTrayIcon(
             float sz = static_cast<float>(icon_px);
             float cx = sz * 0.5f;
             float cy = sz * 0.5f;
+            bool ended_draw = false;
 
             if (!dev) {
                 /* 0 pinned devices or no device detected: standalone transparent Octans Logo. */
@@ -274,24 +275,255 @@ static HICON RenderTrayIcon(
                     if (bg_b) rt->FillEllipse(MakeEllipse(bx, by, br, br), bg_b.Get());
                     if (bolt_b) DrawLightningBolt(g_tray.d2d_factory.Get(), rt.Get(), bolt_b.Get(), bx, by, br * 0.88f);
                 }
+            } else if (style == TRAY_STYLE_QUASAR && g_tray.dwrite_factory) {
+                /* =====================================================================
+                 * SCHEME 4 (Quasar): Refined hollow device outline + hero 1:1
+                 * Anthropic Serif digits breaking cleanly with transparent knockout.
+                 * ===================================================================== */
+                bool muted_dev = IsDeviceMuted(*dev);
+                D2D1_COLOR_F line_col = tb_dark
+                    ? HexColor(0xF1F5F9, muted_dev ? 0.36f : 0.76f)
+                    : HexColor(0x1E2430, muted_dev ? 0.42f : 0.82f);
+
+                D2D1_COLOR_F num_col = GetDeviceAccentColor(*dev, pal, TRAY_STYLE_QUASAR);
+                if (!muted_dev && dev->battery_percent >= 0) {
+                    if (!tb_dark) {
+                        if (dev->power_state == OCTANS_PWR_CHARGING) {
+                            num_col = HexColor(0x14B4FF, 1.0f);
+                        } else if (dev->power_state == OCTANS_PWR_FULL || dev->battery_percent > 40) {
+                            num_col = HexColor(0x0EA85C, 1.0f);
+                        } else if (dev->is_low_battery || dev->battery_percent <= 10) {
+                            num_col = HexColor(0xFF4258, 1.0f);
+                        } else {
+                            num_col = HexColor(0xFF9814, 1.0f);
+                        }
+                    } else {
+                        if (dev->power_state == OCTANS_PWR_CHARGING) {
+                            num_col = HexColor(0x46C8FF, 1.0f);
+                        } else if (dev->power_state == OCTANS_PWR_FULL || dev->battery_percent > 40) {
+                            num_col = HexColor(0x24CC7A, 1.0f);
+                        } else if (dev->is_low_battery || dev->battery_percent <= 10) {
+                            num_col = HexColor(0xFF6475, 1.0f);
+                        } else {
+                            num_col = HexColor(0xFFB838, 1.0f);
+                        }
+                    }
+                }
+
+                /* Pass 1: Render dedicated refined hollow device frame filling the legal 16x16 DIP footprint */
+                float box_scale = (s_extra > 0.0f)
+                    ? 1.00f
+                    : ((s01 <= 0.50f) ? LerpF(0.88f, 0.98f, s01 * 2.0f) : LerpF(0.98f, 1.00f, (s01 - 0.50f) * 2.0f));
+                ComPtr<ID2D1SolidColorBrush> line_brush;
+                rt->CreateSolidColorBrush(line_col, line_brush.Put());
+                if (line_brush) {
+                    DrawPulsarDeviceFrame(
+                        g_tray.d2d_factory.Get(),
+                        rt.Get(),
+                        line_brush.Get(),
+                        g_tray.round_stroke.Get(),
+                        dev->kind,
+                        cx, cy,
+                        sz * box_scale
+                    );
+                }
+                rt->EndDraw();
+
+                static uint8_t bg_buf[64 * 64 * 4];
+                size_t px_count = static_cast<size_t>(icon_px) * static_cast<size_t>(icon_px);
+                size_t byte_len = px_count * 4u;
+                memcpy(bg_buf, bits, byte_len);
+
+                /* Prepare HUGE 1:1 geometric sans-serif hero digits */
+                wchar_t num_buf[8] = {};
+                if (dev->power_state == OCTANS_PWR_OFFLINE || dev->battery_percent < 0) {
+                    wcscpy(num_buf, L"--");
+                } else {
+                    _snwprintf(num_buf, 7, L"%d", static_cast<int>(dev->battery_percent));
+                }
+                UINT32 nlen = static_cast<UINT32>(wcslen(num_buf));
+
+                float cap_frac = 0.56f;
+                if (nlen == 1) {
+                    cap_frac = (s_extra > 0.0f) ? LerpF(0.70f, 0.75f, s_extra) : LerpF(0.60f, 0.70f, s01);
+                } else if (nlen == 2) {
+                    cap_frac = (s_extra > 0.0f) ? LerpF(0.66f, 0.72f, s_extra) : LerpF(0.56f, 0.66f, s01);
+                } else {
+                    cap_frac = (s_extra > 0.0f) ? LerpF(0.58f, 0.63f, s_extra) : LerpF(0.50f, 0.58f, s01);
+                }
+                float font_sz = (sz * cap_frac) / 0.690f;
+
+                ComPtr<IDWriteTypography> typo;
+                if (nlen < 3 && SUCCEEDED(g_tray.dwrite_factory->CreateTypography(typo.Put()))) {
+                    DWRITE_FONT_FEATURE feat = {};
+                    feat.nameTag = DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES;
+                    feat.parameter = 1;
+                    typo->AddFontFeature(feat);
+                }
+
+                ComPtr<IDWriteTextFormat> fmt;
+                ComPtr<IDWriteTextLayout> layout;
+                DWRITE_TEXT_METRICS tm = {};
+                DWRITE_LINE_METRICS lm = {};
+                UINT32 lc = 0;
+                bool has_layout = false;
+
+                if (CreatePulsarDigitFormat(g_tray.dwrite_factory.Get(), DWRITE_FONT_WEIGHT_BOLD, font_sz, fmt) &&
+                    SUCCEEDED(g_tray.dwrite_factory->CreateTextLayout(num_buf, nlen, fmt.Get(), sz * 2.5f, sz * 2.0f, layout.Put()))) {
+                    if (typo) {
+                        DWRITE_TEXT_RANGE rng = { 0, nlen };
+                        layout->SetTypography(typo.Get(), rng);
+                    }
+                    layout->GetMetrics(&tm);
+                    layout->GetLineMetrics(&lm, 1, &lc);
+
+                    float max_w = sz * 0.99f;
+                    if (tm.width > max_w && tm.width > 0.1f) {
+                        font_sz *= (max_w / tm.width);
+                        ComPtr<IDWriteTextFormat> fit_fmt;
+                        ComPtr<IDWriteTextLayout> fit_layout;
+                        if (CreatePulsarDigitFormat(g_tray.dwrite_factory.Get(), DWRITE_FONT_WEIGHT_BOLD, font_sz, fit_fmt) &&
+                            SUCCEEDED(g_tray.dwrite_factory->CreateTextLayout(num_buf, nlen, fit_fmt.Get(), sz * 2.5f, sz * 2.0f, fit_layout.Put()))) {
+                            if (typo) {
+                                DWRITE_TEXT_RANGE rng = { 0, nlen };
+                                fit_layout->SetTypography(typo.Get(), rng);
+                            }
+                            layout.Reset(fit_layout.Get());
+                            layout->AddRef();
+                            layout->GetMetrics(&tm);
+                            layout->GetLineMetrics(&lm, 1, &lc);
+                        }
+                    }
+                    has_layout = true;
+                }
+
+                float baseline = (lc > 0 && lm.baseline > 1.0f) ? lm.baseline : (font_sz * 0.85f);
+                float draw_x = cx - tm.width * 0.5f - tm.left;
+                float draw_y = 0.0f;
+                if (dev->kind == OCTANS_DEV_KEYBOARD ||
+                    dev->kind == OCTANS_DEV_GAMEPAD ||
+                    dev->kind == OCTANS_DEV_EARBUDS ||
+                    dev->kind == OCTANS_DEV_STYLUS) {
+                    float bot_pad = sz * ((s_extra > 0.0f)
+                        ? LerpF(0.06f, 0.05f, s_extra)
+                        : LerpF(0.09f, 0.06f, s01));
+                    draw_y = (sz - bot_pad) - baseline;
+                } else {
+                    float cap_h_actual = font_sz * 0.690f;
+                    float digit_cy = cy;
+                    if (dev->kind == OCTANS_DEV_MOUSE || dev->kind == OCTANS_DEV_HEADSET) {
+                        digit_cy = cy + sz * 0.04f;
+                    }
+                    draw_y = digit_cy + cap_h_actual * 0.5f - baseline;
+                }
+
+                bool show_bolt = (dev->power_state == OCTANS_PWR_CHARGING);
+                float bolt_x = sz - sz * 0.16f;
+                float bolt_y = sz * 0.17f;
+                float bolt_r = sz * 0.155f;
+
+                /* Pass 2: Crisp knockout cushion breaking overlapped lines cleanly */
+                rt->BeginDraw();
+                rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                rt->Clear(MakeColor(0.0f, 0.0f, 0.0f, 0.0f));
+                ComPtr<ID2D1SolidColorBrush> mask_brush;
+                rt->CreateSolidColorBrush(HexColor(0xFFFFFF, 1.0f), mask_brush.Put());
+                if (mask_brush) {
+                    float halo_r = sz * 0.045f;
+                    static const float kOffX[8] = { 1.0f, 0.7071f, 0.0f, -0.7071f, -1.0f, -0.7071f, 0.0f, 0.7071f };
+                    static const float kOffY[8] = { 0.0f, 0.7071f, 1.0f,  0.7071f,  0.0f, -0.7071f, -1.0f, -0.7071f };
+                    if (has_layout) {
+                        rt->DrawTextLayout(MakePt(draw_x, draw_y), layout.Get(), mask_brush.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
+                        for (int k = 0; k < 8; ++k) {
+                            rt->DrawTextLayout(
+                                MakePt(draw_x + kOffX[k] * halo_r, draw_y + kOffY[k] * halo_r),
+                                layout.Get(), mask_brush.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE
+                            );
+                        }
+                    }
+                    if (show_bolt) {
+                        rt->FillEllipse(MakeEllipse(bolt_x, bolt_y, bolt_r + halo_r * 0.75f, bolt_r + halo_r * 0.75f), mask_brush.Get());
+                    }
+                }
+                rt->EndDraw();
+
+                auto *raw_bits = static_cast<uint8_t *>(bits);
+                for (size_t i = 0; i < px_count; ++i) {
+                    uint8_t ma = raw_bits[i * 4u + 3u];
+                    if (ma > 0) {
+                        float keep = 1.0f - (static_cast<float>(ma) / 255.0f);
+                        uint8_t *bg = bg_buf + i * 4u;
+                        for (int c = 0; c < 4; ++c) {
+                            bg[c] = static_cast<uint8_t>(roundf(static_cast<float>(bg[c]) * keep));
+                        }
+                    }
+                }
+
+                /* Pass 3: Render crisp foreground digits (+ bolt) and SrcOver composite over hollow outline */
+                rt->BeginDraw();
+                rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                rt->Clear(MakeColor(0.0f, 0.0f, 0.0f, 0.0f));
+                ComPtr<ID2D1SolidColorBrush> num_brush;
+                rt->CreateSolidColorBrush(num_col, num_brush.Put());
+                if (num_brush) {
+                    if (has_layout) {
+                        float emb = sz * 0.011f;
+                        rt->DrawTextLayout(MakePt(draw_x - emb, draw_y), layout.Get(), num_brush.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
+                        rt->DrawTextLayout(MakePt(draw_x + emb, draw_y), layout.Get(), num_brush.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
+                        rt->DrawTextLayout(MakePt(draw_x, draw_y + emb * 0.40f), layout.Get(), num_brush.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
+                        rt->DrawTextLayout(MakePt(draw_x, draw_y), layout.Get(), num_brush.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
+                    }
+                    if (show_bolt) {
+                        DrawLightningBolt(g_tray.d2d_factory.Get(), rt.Get(), num_brush.Get(), bolt_x, bolt_y, bolt_r);
+                    }
+                }
+                rt->EndDraw();
+                ended_draw = true;
+
+                for (size_t i = 0; i < px_count; ++i) {
+                    uint8_t *fg = raw_bits + i * 4u;
+                    const uint8_t *bg = bg_buf + i * 4u;
+                    uint32_t inv_a = 255u - static_cast<uint32_t>(fg[3]);
+                    for (int c = 0; c < 4; ++c) {
+                        uint32_t v = static_cast<uint32_t>(fg[c]) + ((static_cast<uint32_t>(bg[c]) * inv_a + 127u) / 255u);
+                        fg[c] = static_cast<uint8_t>(v > 255u ? 255u : v);
+                    }
+                }
             } else if (style == TRAY_STYLE_PULSAR && g_tray.dwrite_factory) {
                 /* =====================================================================
-                 * SCHEME 3 (Pulsar): High-impact full-bleed device icon + large bold digits
-                 * Scale calibrated so previous 100% becomes new 0%; 50% (default) & 100%
-                 * fill the taskbar slot boldly with exact IDWriteTextLayout cap-height
-                 * placement guaranteeing >= 1px clean separator (ZERO overlap!).
+                 * SCHEME 3 (Pulsar): Clean stacked 1:1 top device icon + 1:1 bottom
+                 * Anthropic Serif battery percentage (no horizontal stretching, generous
+                 * bottom clearance so curved digit bottoms never clip on taskbar).
                  * ===================================================================== */
-                D2D1_COLOR_F glyph_ink = IsDeviceMuted(*dev)
+                bool muted_dev = IsDeviceMuted(*dev);
+                D2D1_COLOR_F glyph_ink = muted_dev
                     ? (tb_dark ? HexColor(0xAEAEB2, 0.72f) : HexColor(0x636366, 0.78f))
-                    : (tb_dark ? HexColor(0xFFFFFF, 0.99f) : HexColor(0x141416, 0.98f));
+                    : (tb_dark ? HexColor(0xF2F4F8, 0.98f) : HexColor(0x2F3746, 0.96f));
+
                 D2D1_COLOR_F num_col = GetDeviceAccentColor(*dev, pal, TRAY_STYLE_PULSAR);
-                if (!tb_dark && !IsDeviceMuted(*dev) && dev->battery_percent >= 0) {
-                    if (dev->power_state == OCTANS_PWR_CHARGING || dev->power_state == OCTANS_PWR_FULL || dev->battery_percent > 40) {
-                        num_col = HexColor(0x149B38, 1.0f);
-                    } else if (dev->is_low_battery || dev->battery_percent <= 10) {
-                        num_col = HexColor(0xDC2620, 1.0f);
+                if (!muted_dev && dev->battery_percent >= 0) {
+                    if (!tb_dark) {
+                        if (dev->power_state == OCTANS_PWR_CHARGING) {
+                            num_col = HexColor(0x14B4FF, 1.0f);
+                        } else if (dev->power_state == OCTANS_PWR_FULL || dev->battery_percent > 40) {
+                            num_col = HexColor(0x0EA85C, 1.0f);
+                        } else if (dev->is_low_battery || dev->battery_percent <= 10) {
+                            num_col = HexColor(0xFF4258, 1.0f);
+                        } else {
+                            num_col = HexColor(0xFF9814, 1.0f);
+                        }
                     } else {
-                        num_col = HexColor(0xD97706, 1.0f);
+                        if (dev->power_state == OCTANS_PWR_CHARGING) {
+                            num_col = HexColor(0x46C8FF, 1.0f);
+                        } else if (dev->power_state == OCTANS_PWR_FULL || dev->battery_percent > 40) {
+                            num_col = HexColor(0x24CC7A, 1.0f);
+                        } else if (dev->is_low_battery || dev->battery_percent <= 10) {
+                            num_col = HexColor(0xFF6475, 1.0f);
+                        } else {
+                            num_col = HexColor(0xFFB838, 1.0f);
+                        }
                     }
                 }
 
@@ -299,88 +531,58 @@ static HICON RenderTrayIcon(
                 rt->CreateSolidColorBrush(glyph_ink, ink_brush.Put());
                 rt->CreateSolidColorBrush(num_col, num_brush.Put());
 
-                bool is_tall = (dev->kind == OCTANS_DEV_MOUSE ||
-                                dev->kind == OCTANS_DEV_SPEAKER ||
-                                dev->kind == OCTANS_DEV_STYLUS ||
-                                dev->kind == OCTANS_DEV_EARBUDS);
-                bool is_headset = (dev->kind == OCTANS_DEV_HEADSET);
-
-                float top_pad = LerpF(sz * 0.020f, 0.0f, ClampF(s01 * 1.6f, 0.0f, 1.0f));
-                float target_icon_h = is_tall
-                    ? LerpF(sz * 0.485f, sz * 0.496f, s01)
-                    : (is_headset ? LerpF(sz * 0.480f, sz * 0.494f, s01)
-                                  : LerpF(sz * 0.470f, sz * 0.496f, s01));
+                float top_pad = (s01 <= 0.50f)
+                    ? LerpF(sz * 0.065f, sz * 0.015f, s01 * 2.0f)
+                    : LerpF(sz * 0.015f, sz * 0.005f, (s01 - 0.50f) * 2.0f);
+                float bot_pad = (s01 <= 0.50f)
+                    ? LerpF(sz * 0.080f, sz * 0.052f, s01 * 2.0f)
+                    : LerpF(sz * 0.052f, sz * 0.048f, (s01 - 0.50f) * 2.0f);
                 if (s_extra > 0.0f) {
-                    target_icon_h += 0.018f * sz * s_extra;
+                    top_pad = LerpF(sz * 0.005f, sz * 0.002f, s_extra);
+                    bot_pad = LerpF(sz * 0.048f, sz * 0.045f, s_extra);
                 }
+                float gap_px = (s_extra > 0.0f)
+                    ? LerpF(sz * 0.036f, sz * 0.030f, s_extra)
+                    : LerpF(sz * 0.050f, sz * 0.036f, s01);
+                if (gap_px < 1.25f) gap_px = 1.25f;
+                float unit_h = sz - top_pad - bot_pad;
+                float target_icon_h = (unit_h - gap_px) * 0.57f;
 
-                float g_half = 0.0f;
-                float visual_half_h = 0.0f;
-                float sx_icon = 1.0f;
-                if (is_tall) {
-                    g_half = target_icon_h / 2.10f;
-                    visual_half_h = target_icon_h * 0.5f;
-                    sx_icon = (dev->kind == OCTANS_DEV_MOUSE)
-                        ? ((s01 <= 0.50f) ? LerpF(1.26f, 1.40f, s01 * 2.0f) : LerpF(1.40f, 1.52f, (s01 - 0.50f) * 2.0f))
-                        : LerpF(1.06f, 1.24f, s01);
-                    if (s_extra > 0.0f) {
-                        sx_icon = (dev->kind == OCTANS_DEV_MOUSE)
-                            ? LerpF(1.52f, 1.72f, s_extra)
-                            : LerpF(1.24f, 1.38f, s_extra);
-                    }
-                } else if (is_headset) {
-                    g_half = target_icon_h / 1.78f;
-                    visual_half_h = target_icon_h * 0.5f;
-                    sx_icon = (s01 <= 0.50f) ? LerpF(1.08f, 1.24f, s01 * 2.0f) : LerpF(1.24f, 1.38f, (s01 - 0.50f) * 2.0f);
-                    if (s_extra > 0.0f) {
-                        sx_icon = LerpF(1.38f, 1.54f, s_extra);
-                    }
-                } else {
-                    float h_fac = (dev->kind == OCTANS_DEV_GAMEPAD) ? 1.52f : 1.38f;
-                    g_half = target_icon_h / h_fac;
-                    float max_g_half = sz * LerpF(0.395f, 0.480f, s01);
-                    if (s_extra > 0.0f) {
-                        max_g_half = sz * LerpF(0.480f, 0.498f, s_extra);
-                    }
-                    if (g_half > max_g_half) g_half = max_g_half;
-                    visual_half_h = (g_half * h_fac) * 0.5f;
-                    sx_icon = (s01 <= 0.50f) ? LerpF(1.02f, 1.12f, s01 * 2.0f) : LerpF(1.12f, 1.20f, (s01 - 0.50f) * 2.0f);
-                    if (s_extra > 0.0f) {
-                        sx_icon = LerpF(1.20f, 1.34f, s_extra);
-                    }
+                float h_fac = 1.16f, w_fac = 0.88f;
+                switch (dev->kind) {
+                    case OCTANS_DEV_MOUSE:    h_fac = 2.10f; w_fac = 0.72f; break;
+                    case OCTANS_DEV_KEYBOARD: h_fac = 1.38f; w_fac = 1.06f; break;
+                    case OCTANS_DEV_HEADSET:  h_fac = 1.78f; w_fac = 0.99f; break;
+                    case OCTANS_DEV_GAMEPAD:  h_fac = 1.52f; w_fac = 1.11f; break;
+                    case OCTANS_DEV_EARBUDS:  h_fac = 1.92f; w_fac = 1.02f; break;
+                    case OCTANS_DEV_SPEAKER:  h_fac = 1.785f; w_fac = 0.745f; break;
+                    case OCTANS_DEV_STYLUS:   h_fac = 1.52f; w_fac = 0.65f; break;
+                    default:                  h_fac = 1.16f; w_fac = 0.88f; break;
                 }
-
+                float g_half = target_icon_h / h_fac;
+                float max_w_half = sz * 0.485f;
+                if (g_half * w_fac > max_w_half) g_half = max_w_half / w_fac;
+                float visual_half_h = (g_half * h_fac) * 0.5f;
                 float g_cy = top_pad + visual_half_h;
                 float icon_bottom = g_cy + visual_half_h;
 
                 if (ink_brush) {
-                    D2D1_MATRIX_3X2_F prev_xf = {};
-                    rt->GetTransform(&prev_xf);
-                    float eff_half_w = g_half * sx_icon;
-                    float max_half_w = sz * LerpF(0.485f, 0.498f, s_extra);
-                    if (eff_half_w > max_half_w && g_half > 0.1f) {
-                        sx_icon = max_half_w / g_half;
-                    }
-                    rt->SetTransform(MatrixScaleTranslate(sx_icon, 1.0f, cx, g_cy, 0.0f, 0.0f));
                     DrawDeviceGlyph(g_tray.d2d_factory.Get(), rt.Get(), ink_brush.Get(), dev->kind, cx, g_cy, g_half, true);
-                    rt->SetTransform(prev_xf);
                 }
 
                 if (dev->power_state == OCTANS_PWR_CHARGING && num_brush) {
-                    float br = sz * LerpF(0.135f, 0.160f, s01);
-                    if (s_extra > 0.0f) {
-                        br = sz * LerpF(0.160f, 0.172f, s_extra);
-                    }
-                    float bx = sz - br - 0.25f;
-                    float by = g_cy + visual_half_h * 0.08f;
+                    float br = sz * ((s_extra > 0.0f) ? LerpF(0.150f, 0.162f, s_extra) : LerpF(0.128f, 0.150f, s01));
+                    float bx = sz - br - 0.5f;
+                    float by = g_cy;
                     if (by + br > icon_bottom) by = icon_bottom - br;
+                    if (by - br < 0.5f) by = br + 0.5f;
                     ComPtr<ID2D1SolidColorBrush> bg_b;
                     rt->CreateSolidColorBrush(
                         tb_dark ? HexColor(0x18181A, 0.96f) : HexColor(0xFFFFFF, 0.96f),
                         bg_b.Put()
                     );
                     if (bg_b) rt->FillEllipse(MakeEllipse(bx, by, br, br), bg_b.Get());
-                    DrawLightningBolt(g_tray.d2d_factory.Get(), rt.Get(), num_brush.Get(), bx, by, br * 0.88f);
+                    DrawLightningBolt(g_tray.d2d_factory.Get(), rt.Get(), num_brush.Get(), bx, by, br * 0.86f);
                 }
 
                 wchar_t num_buf[8] = {};
@@ -391,96 +593,96 @@ static HICON RenderTrayIcon(
                 }
                 UINT32 nlen = static_cast<UINT32>(wcslen(num_buf));
 
-                /* Exact baseline-aligned digit band below icon_bottom with guaranteed >= 1.35px blank separator */
-                float gap_px = (s_extra > 0.0f)
-                    ? LerpF(sz * 0.062f, sz * 0.044f, s_extra)
-                    : LerpF(sz * 0.095f, sz * 0.062f, s01);
-                float min_gap = (s_extra > 0.0f) ? 1.35f : 1.95f;
-                if (gap_px < min_gap) gap_px = min_gap;
                 float want_top = icon_bottom + gap_px;
-                float want_bot = sz - LerpF(sz * 0.025f, 0.25f, s01);
-                if (s_extra > 0.0f) {
-                    want_bot = sz - LerpF(0.25f, 0.0f, s_extra);
-                }
-                float want_h = want_bot - want_top;
-                if (want_h < 8.0f) want_h = 8.0f;
+                float want_bot = sz - bot_pad;
+                float band_h = want_bot - want_top;
+                float want_h = (band_h > sz * 0.43f) ? (sz * 0.43f) : band_h;
+                if (want_h < 6.0f) want_h = 6.0f;
+                float font_sz = want_h / 0.690f;
 
-                float font_sz = want_h / 0.725f;
-                if (font_sz < 11.0f) font_sz = 11.0f;
+                ComPtr<IDWriteTypography> typo;
+                if (nlen < 3 && SUCCEEDED(g_tray.dwrite_factory->CreateTypography(typo.Put()))) {
+                    DWRITE_FONT_FEATURE feat = {};
+                    feat.nameTag = DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES;
+                    feat.parameter = 1;
+                    typo->AddFontFeature(feat);
+                }
 
                 ComPtr<IDWriteTextFormat> fmt;
-                if (num_brush && CreateOctansDigitFormat(g_tray.dwrite_factory.Get(), DWRITE_FONT_WEIGHT_BLACK, font_sz, fmt)) {
-                    fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-                    fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                ComPtr<IDWriteTextLayout> layout;
+                DWRITE_TEXT_METRICS tm = {};
+                DWRITE_LINE_METRICS lm = {};
+                UINT32 lc = 0;
 
-                    ComPtr<IDWriteTextLayout> layout;
-                    if (SUCCEEDED(g_tray.dwrite_factory->CreateTextLayout(num_buf, nlen, fmt.Get(), sz * 3.0f, sz * 2.0f, layout.Put()))) {
-                        DWRITE_TEXT_METRICS tm = {};
-                        DWRITE_LINE_METRICS lm = {};
-                        UINT32 lc = 0;
-                        layout->GetMetrics(&tm);
-                        layout->GetLineMetrics(&lm, 1, &lc);
-
-                        float nat_w = (tm.width > 1.0f) ? tm.width : (font_sz * 0.9f);
-                        float baseline = (lc > 0 && lm.baseline > 1.0f) ? lm.baseline : (font_sz * 0.85f);
-
-                        float target_w_frac = 0.74f;
-                        if (nlen >= 3) {
-                            target_w_frac = (s01 <= 0.50f) ? LerpF(0.78f, 0.90f, s01 * 2.0f) : LerpF(0.90f, 0.96f, (s01 - 0.50f) * 2.0f);
-                            if (s_extra > 0.0f) target_w_frac = LerpF(0.96f, 0.99f, s_extra);
-                        } else if (nlen == 2) {
-                            target_w_frac = (s01 <= 0.50f) ? LerpF(0.64f, 0.77f, s01 * 2.0f) : LerpF(0.77f, 0.88f, (s01 - 0.50f) * 2.0f);
-                            if (s_extra > 0.0f) target_w_frac = LerpF(0.88f, 0.98f, s_extra);
-                        } else {
-                            target_w_frac = (s01 <= 0.50f) ? LerpF(0.36f, 0.45f, s01 * 2.0f) : LerpF(0.45f, 0.54f, (s01 - 0.50f) * 2.0f);
-                            if (s_extra > 0.0f) target_w_frac = LerpF(0.54f, 0.66f, s_extra);
-                        }
-                        float max_sx_num = LerpF(1.24f, 1.48f, s_extra);
-                        float sx_num = ClampF((sz * target_w_frac) / nat_w, 0.62f, max_sx_num);
-                        float sy_num = LerpF(1.0f, 1.06f, s_extra);
-                        float draw_x = cx - nat_w * 0.5f - tm.left;
-                        float draw_y = want_bot - baseline;
-
-                        D2D1_MATRIX_3X2_F prev_xf = {};
-                        rt->GetTransform(&prev_xf);
-                        rt->SetTransform(MatrixScaleTranslate(sx_num, sy_num, cx, want_bot, 0.0f, 0.0f));
-                        rt->DrawTextLayout(MakePt(draw_x, draw_y), layout.Get(), num_brush.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
-
-                        /* Purely horizontal micro-bolding (+0.0px vertical height -> zero overlap!) */
-                        float bold_dx = (s_extra > 0.0f)
-                            ? (LerpF(0.46f, 0.72f, s_extra) * (sz / 32.0f))
-                            : (LerpF(0.16f, 0.46f, s01) * (sz / 32.0f));
-                        if (bold_dx >= 0.18f) {
-                            rt->DrawTextLayout(MakePt(draw_x - bold_dx, draw_y), layout.Get(), num_brush.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
-                            rt->DrawTextLayout(MakePt(draw_x + bold_dx, draw_y), layout.Get(), num_brush.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
-                        }
-                        rt->SetTransform(prev_xf);
+                if (num_brush &&
+                    CreatePulsarDigitFormat(g_tray.dwrite_factory.Get(), DWRITE_FONT_WEIGHT_BOLD, font_sz, fmt) &&
+                    SUCCEEDED(g_tray.dwrite_factory->CreateTextLayout(num_buf, nlen, fmt.Get(), sz * 2.5f, sz * 2.0f, layout.Put()))) {
+                    if (typo) {
+                        DWRITE_TEXT_RANGE rng = { 0, nlen };
+                        layout->SetTypography(typo.Get(), rng);
                     }
+                    layout->GetMetrics(&tm);
+                    layout->GetLineMetrics(&lm, 1, &lc);
+
+                    float max_w = sz * 0.96f;
+                    if (tm.width > max_w && tm.width > 0.1f) {
+                        font_sz *= (max_w / tm.width);
+                        ComPtr<IDWriteTextFormat> fit_fmt;
+                        ComPtr<IDWriteTextLayout> fit_layout;
+                        if (CreatePulsarDigitFormat(g_tray.dwrite_factory.Get(), DWRITE_FONT_WEIGHT_BOLD, font_sz, fit_fmt) &&
+                            SUCCEEDED(g_tray.dwrite_factory->CreateTextLayout(num_buf, nlen, fit_fmt.Get(), sz * 2.5f, sz * 2.0f, fit_layout.Put()))) {
+                            if (typo) {
+                                DWRITE_TEXT_RANGE rng = { 0, nlen };
+                                fit_layout->SetTypography(typo.Get(), rng);
+                            }
+                            layout.Reset(fit_layout.Get());
+                            layout->AddRef();
+                            layout->GetMetrics(&tm);
+                            layout->GetLineMetrics(&lm, 1, &lc);
+                        }
+                    }
+
+                    float baseline = (lc > 0 && lm.baseline > 1.0f) ? lm.baseline : (font_sz * 0.85f);
+                    float cap_h_actual = font_sz * 0.690f;
+                    float digit_cy = (want_top + want_bot) * 0.5f;
+                    float draw_x = cx - tm.width * 0.5f - tm.left;
+                    float draw_y = digit_cy + cap_h_actual * 0.5f - baseline;
+                    if (draw_y + baseline > want_bot) {
+                        draw_y = want_bot - baseline;
+                    }
+
+                    float emb = sz * 0.008f;
+                    rt->DrawTextLayout(MakePt(draw_x - emb, draw_y), layout.Get(), num_brush.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
+                    rt->DrawTextLayout(MakePt(draw_x + emb, draw_y), layout.Get(), num_brush.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
+                    rt->DrawTextLayout(MakePt(draw_x, draw_y + emb * 0.35f), layout.Get(), num_brush.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
+                    rt->DrawTextLayout(MakePt(draw_x, draw_y), layout.Get(), num_brush.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
                 }
             } else {
                 /* =====================================================================
-                 * SCHEME 2 (Nebula): Classic Circular Battery Ring + Sleek Outline Icon
-                 * Outer ring pushed cleanly outward + inner glyph ratio tuned so there
-                 * is a crisp hairline clearance with ZERO ring-to-icon overlap!
+                 * SCHEME 2 (Nebula): Truly proportional Circular Battery Ring + Inner Glyph
+                 * Slider genuinely scales overall radius + inner glyph together while keeping
+                 * constant proportional stroke ratio and zero flat-edge clipping.
                  * ===================================================================== */
-                float radius_ratio = (s01 <= 0.50f)
-                    ? LerpF(0.435f, 0.500f, s01 * 2.0f)
-                    : 0.500f;
-                float stroke_ratio = (s01 <= 0.50f)
-                    ? LerpF(0.072f, 0.086f, s01 * 2.0f)
-                    : LerpF(0.086f, 0.104f, (s01 - 0.50f) * 2.0f);
+                float max_outer_r = sz * 0.5f;
+                float outer_r = (s01 <= 0.50f)
+                    ? LerpF(sz * 0.360f, sz * 0.495f, s01 * 2.0f)
+                    : LerpF(sz * 0.495f, max_outer_r, (s01 - 0.50f) * 2.0f);
                 if (s_extra > 0.0f) {
-                    stroke_ratio = LerpF(0.104f, 0.126f, s_extra);
+                    outer_r = max_outer_r;
                 }
-                float stroke = sz * stroke_ratio;
-                if (stroke < 2.1f) stroke = 2.1f;
-                float edge_inset = (s01 <= 0.50f)
-                    ? LerpF(0.48f, 0.42f, s01 * 2.0f)
-                    : LerpF(0.42f, 0.36f, (s01 - 0.50f) * 2.0f);
+                if (outer_r > max_outer_r) outer_r = max_outer_r;
+
+                /* Slightly sleeker proportional ring at higher scales so inner glyph opens up larger with generous clearance */
+                float stroke_mul = (s01 <= 0.50f)
+                    ? 0.185f
+                    : LerpF(0.185f, 0.175f, (s01 - 0.50f) * 2.0f);
                 if (s_extra > 0.0f) {
-                    edge_inset = LerpF(0.36f, 0.28f, s_extra);
+                    stroke_mul = LerpF(0.175f, 0.168f, s_extra);
                 }
-                float radius = (sz * radius_ratio) - (stroke * edge_inset);
+                float stroke = outer_r * stroke_mul;
+                if (stroke < 2.0f) stroke = 2.0f;
+
+                float radius = outer_r - (stroke * 0.5f);
                 float inner_r = radius - (stroke * 0.5f);
 
                 D2D1_COLOR_F track_col = tb_dark
@@ -495,7 +697,7 @@ static HICON RenderTrayIcon(
                 float pct = (dev->battery_percent >= 0)
                     ? ClampF(static_cast<float>(dev->battery_percent) / 100.0f, 0.0f, 1.0f)
                     : 0.0f;
-                D2D1_COLOR_F ring_col = GetDeviceAccentColor(*dev, pal, TRAY_STYLE_OCTANS);
+                D2D1_COLOR_F ring_col = GetDeviceAccentColor(*dev, pal, TRAY_STYLE_NEBULA);
                 ComPtr<ID2D1SolidColorBrush> ring_brush;
                 rt->CreateSolidColorBrush(ring_col, ring_brush.Put());
                 if (ring_brush && pct > 0.0f) {
@@ -512,30 +714,31 @@ static HICON RenderTrayIcon(
                     );
                 }
 
+                /* Sleek hollow vector outline (refined cool slate on light, soft white on dark; NO white fill!) */
                 D2D1_COLOR_F glyph_ink = IsDeviceMuted(*dev)
-                    ? (tb_dark ? HexColor(0xAEAEB2, 0.72f) : HexColor(0x636366, 0.78f))
-                    : (tb_dark ? HexColor(0xFFFFFF, 0.98f) : HexColor(0x2C2C2E, 0.92f));
+                    ? (tb_dark ? HexColor(0xAEAEB2, 0.68f) : HexColor(0x78808D, 0.72f))
+                    : (tb_dark ? HexColor(0xF2F4F8, 0.94f) : HexColor(0x464E5C, 0.90f));
                 ComPtr<ID2D1SolidColorBrush> ink_brush;
                 rt->CreateSolidColorBrush(glyph_ink, ink_brush.Put());
 
                 if (ink_brush) {
-                    bool wide_diag = (dev->kind == OCTANS_DEV_KEYBOARD ||
-                                      dev->kind == OCTANS_DEV_GAMEPAD  ||
-                                      dev->kind == OCTANS_DEV_HEADSET);
-                    /* Clean non-overlapping ratio inside inner_r */
-                    float glyph_ratio;
-                    if (wide_diag) {
-                        glyph_ratio = (s01 <= 0.50f)
-                            ? LerpF(0.62f, 0.67f, s01 * 2.0f)
-                            : LerpF(0.67f, 0.71f, (s01 - 0.50f) * 2.0f);
-                        if (s_extra > 0.0f) glyph_ratio = LerpF(0.71f, 0.78f, s_extra);
-                    } else {
-                        glyph_ratio = (s01 <= 0.50f)
-                            ? LerpF(0.64f, 0.70f, s01 * 2.0f)
-                            : LerpF(0.70f, 0.74f, (s01 - 0.50f) * 2.0f);
-                        if (s_extra > 0.0f) glyph_ratio = LerpF(0.74f, 0.82f, s_extra);
+                    float diag_factor = 0.95f;
+                    switch (dev->kind) {
+                        case OCTANS_DEV_MOUSE:    diag_factor = 0.97f; break;
+                        case OCTANS_DEV_KEYBOARD: diag_factor = 1.06f; break;
+                        case OCTANS_DEV_HEADSET:  diag_factor = 1.13f; break;
+                        case OCTANS_DEV_GAMEPAD:  diag_factor = 1.18f; break;
+                        case OCTANS_DEV_EARBUDS:  diag_factor = 1.24f; break;
+                        case OCTANS_DEV_SPEAKER:  diag_factor = 1.02f; break;
+                        case OCTANS_DEV_STYLUS:   diag_factor = 0.85f; break;
+                        default:                  diag_factor = 0.95f; break;
                     }
-                    float glyph_half = inner_r * glyph_ratio;
+                    float min_gap = outer_r * 0.115f;
+                    if (min_gap < 1.85f) min_gap = 1.85f;
+                    float avail_r = inner_r - min_gap;
+                    if (avail_r < 3.0f) avail_r = 3.0f;
+                    float glyph_fill = 0.98f;
+                    float glyph_half = (avail_r / diag_factor) * glyph_fill;
                     DrawDeviceGlyph(
                         g_tray.d2d_factory.Get(),
                         rt.Get(),
@@ -543,7 +746,7 @@ static HICON RenderTrayIcon(
                         dev->kind,
                         cx, cy,
                         glyph_half,
-                        true
+                        false
                     );
                 }
 
@@ -565,7 +768,9 @@ static HICON RenderTrayIcon(
                 }
             }
 
-            rt->EndDraw();
+            if (!ended_draw) {
+                rt->EndDraw();
+            }
         }
     }
 

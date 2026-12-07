@@ -14,6 +14,7 @@ struct FontEngine {
     ComPtr<IDWriteFactory5> factory5;
     ComPtr<IDWriteFontCollection1> custom_collection;
     ComPtr<IDWriteFontFallback> font_fallback;
+    ComPtr<IDWriteRenderingParams> crisp_params;
 };
 
 static FontEngine g_fonts;
@@ -178,6 +179,7 @@ bool FontsInit() {
 }
 
 void FontsShutdown() {
+    g_fonts.crisp_params.Reset();
     g_fonts.font_fallback.Reset();
     g_fonts.custom_collection.Reset();
     g_fonts.factory5.Reset();
@@ -289,6 +291,74 @@ bool CreateOctansDigitFormat(
         }
     }
     return true;
+}
+
+bool CreatePulsarDigitFormat(
+    IDWriteFactory *dwrite,
+    DWRITE_FONT_WEIGHT weight,
+    float font_size,
+    ComPtr<IDWriteTextFormat> &out
+) {
+    if (!dwrite) return false;
+    if (!g_fonts.initialized) FontsInit();
+    EnsureDirectWriteResources();
+
+    const wchar_t *primary = g_fonts.anthropic_path[0] ? L"Anthropic Serif Web Text" : L"Noto Serif SC";
+    HRESULT hr = dwrite->CreateTextFormat(
+        primary,
+        g_fonts.custom_collection.Get(),
+        weight,
+        DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_STRETCH_NORMAL,
+        font_size,
+        L"en-US",
+        out.Put()
+    );
+    if (FAILED(hr) || !out) {
+        hr = dwrite->CreateTextFormat(
+            L"Segoe UI",
+            nullptr,
+            weight,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            font_size,
+            L"en-US",
+            out.Put()
+        );
+        if (FAILED(hr) || !out) return false;
+    }
+
+    out->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    out->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+    out->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+
+    if (g_fonts.font_fallback) {
+        ComPtr<IDWriteTextFormat1> fmt1;
+        if (SUCCEEDED(out->QueryInterface(__uuidof(IDWriteTextFormat1), fmt1.PutVoid()))) {
+            fmt1->SetFontFallback(g_fonts.font_fallback.Get());
+        }
+    }
+    return true;
+}
+
+void ApplyCrispTextRenderingParams(IDWriteFactory *dwrite, ID2D1RenderTarget *rt) {
+    if (!rt) return;
+    if (!g_fonts.crisp_params) {
+        IDWriteFactory *f = dwrite ? dwrite : static_cast<IDWriteFactory *>(g_fonts.factory5.Get());
+        if (f) {
+            f->CreateCustomRenderingParams(
+                1.50f,
+                1.0f,
+                0.0f,
+                DWRITE_PIXEL_GEOMETRY_FLAT,
+                DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+                g_fonts.crisp_params.Put()
+            );
+        }
+    }
+    if (g_fonts.crisp_params) {
+        rt->SetTextRenderingParams(g_fonts.crisp_params.Get());
+    }
 }
 
 const wchar_t *GetEditControlFontFamily() {

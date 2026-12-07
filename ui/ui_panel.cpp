@@ -835,6 +835,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
     }
     ctx->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     ctx->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    ApplyCrispTextRenderingParams(g_panel.dwrite_factory.Get(), ctx);
     ctx->Clear(MakeColor(0.0f, 0.0f, 0.0f, 0.0f));
 
     ComPtr<ID2D1SolidColorBrush> brush;
@@ -1199,6 +1200,44 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                     set_card_col(accent);
                     DrawLightningBolt(g_panel.d2d_factory.Get(), ctx, brush.Get(), bx, by, 5.2f);
                 }
+            } else if (card_style == TRAY_STYLE_QUASAR) {
+                /* Scheme 4 (Quasar): Minimalist symmetrical dual orbital wings rising bottom-up */
+                ComPtr<ID2D1SolidColorBrush> act_b, trk_b;
+                D2D1_COLOR_F ac = accent;
+                D2D1_COLOR_F tc = pal.kit_track;
+                ac.a *= (content_alpha * card_alpha);
+                tc.a *= (content_alpha * card_alpha);
+                ctx->CreateSolidColorBrush(ac, act_b.Put());
+                ctx->CreateSolidColorBrush(tc, trk_b.Put());
+                if (act_b && trk_b) {
+                    DrawQuasarDualArcs(
+                        g_panel.d2d_factory.Get(),
+                        ctx,
+                        act_b.Get(),
+                        trk_b.Get(),
+                        g_panel.round_stroke.Get(),
+                        cx, ring_cy,
+                        25.0f,
+                        4.4f,
+                        frac
+                    );
+                }
+
+                set_card_col(muted ? pal.glyph_muted : pal.glyph_active);
+                DrawDeviceGlyph(
+                    g_panel.d2d_factory.Get(),
+                    ctx,
+                    brush.Get(),
+                    d.kind,
+                    cx, ring_cy,
+                    12.6f,
+                    false
+                );
+
+                if (d.power_state == OCTANS_PWR_CHARGING || d.power_state == OCTANS_PWR_FULL) {
+                    set_card_col(accent);
+                    DrawLightningBolt(g_panel.d2d_factory.Get(), ctx, brush.Get(), cx, ring_cy + 20.5f, 5.8f);
+                }
             } else {
                 /* Scheme 2 (Nebula): Classic Circular Battery Ring + sleek outline icon */
                 set_card_col(pal.ring_track);
@@ -1236,7 +1275,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                     float br = 8.2f;
                     set_card_col(pal.bolt_badge_bg);
                     ctx->FillEllipse(MakeEllipse(bx, by, br, br), brush.Get());
-                    set_card_col(pal.bolt_color);
+                    set_card_col(accent);
                     DrawLightningBolt(g_panel.d2d_factory.Get(), ctx, brush.Get(), bx, by, 5.6f);
                 }
             }
@@ -1268,9 +1307,11 @@ static void RenderPanel(HDC paint_dc = nullptr) {
             if (sem_kind == 1) {
                 set_card_col(pal.ring_low, 0.94f);
             } else if (sem_kind == 2) {
-                set_card_col((card_style == TRAY_STYLE_OCTANS && d.power_state == OCTANS_PWR_CHARGING)
-                    ? (st.is_dark ? HexColor(0x38BDF8, 1.0f) : HexColor(0x0284C7, 1.0f))
-                    : pal.ring_charging, 0.94f);
+                if (d.power_state == OCTANS_PWR_CHARGING) {
+                    set_card_col(st.is_dark ? HexColor(0x38BDF8, 1.0f) : HexColor(0x0EA5E9, 1.0f), 0.94f);
+                } else {
+                    set_card_col(st.is_dark ? HexColor(0x34DE89, 1.0f) : HexColor(0x1EB870, 1.0f), 0.94f);
+                }
             } else if (sem_kind == 3) {
                 set_card_col(pal.text_muted);
             } else {

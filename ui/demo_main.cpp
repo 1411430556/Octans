@@ -303,7 +303,7 @@ static bool DemoHandleKey(WPARAM vk, void *ctx) {
     if (vk == 'C') { DemoCycleCount();          return true; }
     if (vk == 'R') { ActionTriggerRefresh();    return true; }
     if (vk == 'S') {
-        int next_i = (static_cast<int>(GetState().tray_style) + 1) % 3;
+        int next_i = (static_cast<int>(GetState().tray_style) + 1) % 4;
         ActionToggleTrayStyle(static_cast<TrayStyle>(next_i));
         return true;
     }

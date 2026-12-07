@@ -29,6 +29,18 @@ bool CreateOctansDigitFormat(
     ComPtr<IDWriteTextFormat> &out
 );
 
+/* Create a clean geometric sans-serif tabular digit format (Segoe UI Variable / Segoe UI) for Pulsar. */
+bool CreatePulsarDigitFormat(
+    IDWriteFactory *dwrite,
+    DWRITE_FONT_WEIGHT weight,
+    float font_size,
+    ComPtr<IDWriteTextFormat> &out
+);
+
+/* Apply low-gamma + contrast-enhanced DirectWrite rendering parameters so high-contrast
+ * thin serif strokes (e.g. 'W', 'a') render evenly without hairline fade or clipping. */
+void ApplyCrispTextRenderingParams(IDWriteFactory *dwrite, ID2D1RenderTarget *rt);
+
 /* Primary GDI font family name for native child EDIT controls. */
 const wchar_t *GetEditControlFontFamily();
 /* Script-aware GDI font family matching DirectWrite primary/fallback for inline EDIT controls. */

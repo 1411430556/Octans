@@ -46,7 +46,8 @@ static constexpr UINT WM_APP_BG_UPDATE_DONE   = WM_APP + 15;
 enum TrayStyle : uint8_t {
     TRAY_STYLE_OCTANS = 0, /* Scheme 1 (Default): Liquid silhouette fill with 3-stop gradient (+ flowing wave in panel) */
     TRAY_STYLE_NEBULA = 1, /* Scheme 2: Classic circular battery ring + sleek outline icons */
-    TRAY_STYLE_PULSAR = 2  /* Scheme 3: 12-segment precision dial (panel) + bold icon with bottom digits (tray) */
+    TRAY_STYLE_PULSAR = 2, /* Scheme 3: 12-segment precision dial (panel) + stacked icon & battery number (tray) */
+    TRAY_STYLE_QUASAR = 3  /* Scheme 4: 12-segment precision dial (panel) + hollow outline with centered hero digits (tray) */
 };
 
 enum MenuMode : uint8_t {

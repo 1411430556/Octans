@@ -55,6 +55,7 @@ static void LoadUiConfig() {
     int style_v = static_cast<int>(GetPrivateProfileIntW(L"UI", L"TrayStyle", 0, ini));
     if (style_v == 1) g_state.tray_style = TRAY_STYLE_NEBULA;
     else if (style_v == 2) g_state.tray_style = TRAY_STYLE_PULSAR;
+    else if (style_v == 3) g_state.tray_style = TRAY_STYLE_QUASAR;
     else g_state.tray_style = TRAY_STYLE_OCTANS;
 
     int scale_pct = static_cast<int>(GetPrivateProfileIntW(L"UI", L"TrayScalePct", 50, ini));
@@ -162,7 +163,7 @@ static void LoadUiConfig() {
             const wchar_t *eq = wcschr(p, L'=');
             if (eq && eq > p && eq[1] != L'\0') {
                 int sv = _wtoi(eq + 1);
-                if (sv >= 0 && sv <= 2) {
+                if (sv >= 0 && sv <= 3) {
                     wchar_t wid[64] = {};
                     size_t wlen = static_cast<size_t>(eq - p);
                     if (wlen >= 64) wlen = 63;
@@ -368,6 +369,7 @@ TrayStyle GetEffectiveDeviceStyle(const UiState &st, const char *device_id) {
                 uint8_t s = st.style_overrides[i].style;
                 if (s == 1) return TRAY_STYLE_NEBULA;
                 if (s == 2) return TRAY_STYLE_PULSAR;
+                if (s == 3) return TRAY_STYLE_QUASAR;
                 return TRAY_STYLE_OCTANS;
             }
         }
@@ -801,7 +803,7 @@ void ActionSetDeviceStyle(const char *device_id, int style_or_reset) {
         }
     }
 
-    if (style_or_reset < 0 || style_or_reset > 2) {
+    if (style_or_reset < 0 || style_or_reset > 3) {
         if (found >= 0) {
             for (size_t j = static_cast<size_t>(found); j + 1 < g_state.style_override_count; ++j) {
                 g_state.style_overrides[j] = g_state.style_overrides[j + 1];
@@ -827,7 +829,7 @@ void ActionSetDeviceStyle(const char *device_id, int style_or_reset) {
         wchar_t wid[64] = {};
         MultiByteToWideChar(CP_UTF8, 0, device_id, -1, wid, 64);
         if (wid[0]) {
-            if (style_or_reset < 0 || style_or_reset > 2) {
+            if (style_or_reset < 0 || style_or_reset > 3) {
                 WritePrivateProfileStringW(L"DeviceStyles", wid, nullptr, ini);
             } else {
                 wchar_t vbuf[16] = {};
@@ -1077,8 +1079,22 @@ void ActionPromptRenameDevice(int device_index) {
 }
 
 void ActionToggleTrayStyle(TrayStyle style) {
-    if (g_state.tray_style != style) {
+    bool had_overrides = (g_state.style_override_count > 0);
+    if (g_state.tray_style != style || had_overrides) {
         g_state.tray_style = style;
+        if (had_overrides) {
+            g_state.style_override_count = 0;
+            for (size_t i = 0; i < MAX_DEVICES; ++i) {
+                g_state.style_overrides[i].id[0] = '\0';
+                g_state.style_overrides[i].style = 0;
+            }
+            if (g_state.demo_hooks.on_action == nullptr) {
+                wchar_t dir[MAX_PATH] = {};
+                wchar_t ini[MAX_PATH] = {};
+                GetUiIniPath(dir, ini);
+                WritePrivateProfileStringW(L"DeviceStyles", nullptr, nullptr, ini);
+            }
+        }
         SaveUiConfig();
         PanelOnStyleChanged();
         TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
@@ -1087,8 +1103,22 @@ void ActionToggleTrayStyle(TrayStyle style) {
 
 void ActionSetTrayScale(float scale) {
     float clamped = ClampF(scale, 0.0f, kMaxTrayScale);
-    if (fabsf(g_state.tray_scale - clamped) >= 0.005f) {
+    bool had_overrides = (g_state.scale_override_count > 0);
+    if (fabsf(g_state.tray_scale - clamped) >= 0.005f || had_overrides) {
         g_state.tray_scale = clamped;
+        if (had_overrides) {
+            g_state.scale_override_count = 0;
+            for (size_t i = 0; i < MAX_DEVICES; ++i) {
+                g_state.scale_overrides[i].id[0] = '\0';
+                g_state.scale_overrides[i].scale = kDefaultTrayScale;
+            }
+            if (g_state.demo_hooks.on_action == nullptr) {
+                wchar_t dir[MAX_PATH] = {};
+                wchar_t ini[MAX_PATH] = {};
+                GetUiIniPath(dir, ini);
+                WritePrivateProfileStringW(L"DeviceScales", nullptr, nullptr, ini);
+            }
+        }
         SaveUiConfig();
         TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
     }
