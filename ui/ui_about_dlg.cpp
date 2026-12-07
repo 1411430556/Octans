@@ -128,7 +128,7 @@ static bool EnsureAboutResources(AboutState &st) {
             CreateOctansTextFormat(st.dwrite.Get(), w, sz, al, DWRITE_FONT_STRETCH_NORMAL, ell, out);
         };
         mk(st.fmt_meta,   DWRITE_FONT_WEIGHT_REGULAR,   11.2f, DWRITE_TEXT_ALIGNMENT_CENTER,  false);
-        mk(st.fmt_status, DWRITE_FONT_WEIGHT_SEMI_BOLD, 12.2f, DWRITE_TEXT_ALIGNMENT_CENTER,  true);
+        mk(st.fmt_status, DWRITE_FONT_WEIGHT_REGULAR,   12.2f, DWRITE_TEXT_ALIGNMENT_CENTER,  true);
         mk(st.fmt_detail, DWRITE_FONT_WEIGHT_REGULAR,   10.8f, DWRITE_TEXT_ALIGNMENT_CENTER,  false);
         if (st.fmt_detail) st.fmt_detail->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
         mk(st.fmt_notes,  DWRITE_FONT_WEIGHT_REGULAR,   11.2f, DWRITE_TEXT_ALIGNMENT_LEADING, false);

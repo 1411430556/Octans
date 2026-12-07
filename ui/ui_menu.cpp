@@ -676,10 +676,10 @@ static bool EnsureMenuResources(MenuState &m) {
             CreateOctansTextFormat(m.dwrite.Get(), wt, sz, al, DWRITE_FONT_STRETCH_NORMAL, true, out);
         };
         mk(m.fmt_item,     DWRITE_FONT_WEIGHT_REGULAR,   12.5f, DWRITE_TEXT_ALIGNMENT_LEADING);
-        mk(m.fmt_dev_name, DWRITE_FONT_WEIGHT_SEMI_BOLD, 12.5f, DWRITE_TEXT_ALIGNMENT_LEADING);
-        mk(m.fmt_small,    DWRITE_FONT_WEIGHT_MEDIUM,    11.0f, DWRITE_TEXT_ALIGNMENT_LEADING);
-        mk(m.fmt_seg,      DWRITE_FONT_WEIGHT_SEMI_BOLD, 11.2f, DWRITE_TEXT_ALIGNMENT_CENTER);
-        mk(m.fmt_right,    DWRITE_FONT_WEIGHT_SEMI_BOLD, 11.0f, DWRITE_TEXT_ALIGNMENT_TRAILING);
+        mk(m.fmt_dev_name, DWRITE_FONT_WEIGHT_REGULAR,   12.5f, DWRITE_TEXT_ALIGNMENT_LEADING);
+        mk(m.fmt_small,    DWRITE_FONT_WEIGHT_REGULAR,   11.0f, DWRITE_TEXT_ALIGNMENT_LEADING);
+        mk(m.fmt_seg,      DWRITE_FONT_WEIGHT_REGULAR,   11.2f, DWRITE_TEXT_ALIGNMENT_CENTER);
+        mk(m.fmt_right,    DWRITE_FONT_WEIGHT_REGULAR,   11.0f, DWRITE_TEXT_ALIGNMENT_TRAILING);
         if (m.fmt_dev_name) {
             m.fmt_dev_name->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             ComPtr<IDWriteInlineObject> ellipsis;

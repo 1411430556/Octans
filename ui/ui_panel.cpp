@@ -276,13 +276,13 @@ static bool EnsureDirectWriteResources() {
         );
     };
 
-    make_fmt(g_panel.fmt_title,    DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.5f, DWRITE_TEXT_ALIGNMENT_LEADING,  true);
+    make_fmt(g_panel.fmt_title,    DWRITE_FONT_WEIGHT_REGULAR,   13.5f, DWRITE_TEXT_ALIGNMENT_LEADING,  true);
     make_fmt(g_panel.fmt_subtitle, DWRITE_FONT_WEIGHT_REGULAR,   11.5f, DWRITE_TEXT_ALIGNMENT_LEADING,  true);
     make_fmt(g_panel.fmt_percent,  DWRITE_FONT_WEIGHT_SEMI_BOLD, 19.5f, DWRITE_TEXT_ALIGNMENT_CENTER,   false);
-    make_fmt(g_panel.fmt_name,     DWRITE_FONT_WEIGHT_MEDIUM,    12.0f, DWRITE_TEXT_ALIGNMENT_CENTER,   true);
+    make_fmt(g_panel.fmt_name,     DWRITE_FONT_WEIGHT_REGULAR,   12.0f, DWRITE_TEXT_ALIGNMENT_CENTER,   true);
     make_fmt(g_panel.fmt_sublabel, DWRITE_FONT_WEIGHT_REGULAR,   10.2f, DWRITE_TEXT_ALIGNMENT_CENTER,   true);
     make_fmt(g_panel.fmt_tooltip,  DWRITE_FONT_WEIGHT_REGULAR,   10.5f, DWRITE_TEXT_ALIGNMENT_CENTER,   true);
-    make_fmt(g_panel.fmt_empty,    DWRITE_FONT_WEIGHT_MEDIUM,    12.5f, DWRITE_TEXT_ALIGNMENT_CENTER,   false);
+    make_fmt(g_panel.fmt_empty,    DWRITE_FONT_WEIGHT_REGULAR,   12.5f, DWRITE_TEXT_ALIGNMENT_CENTER,   false);
     return true;
 }
 

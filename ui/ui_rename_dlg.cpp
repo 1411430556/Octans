@@ -59,7 +59,7 @@ static bool EnsureSheetResources(RenameSheetState &st) {
         auto make_fmt = [&](ComPtr<IDWriteTextFormat> &out, DWRITE_FONT_WEIGHT w, float sz, DWRITE_TEXT_ALIGNMENT al) {
             CreateOctansTextFormat(st.dwrite.Get(), w, sz, al, DWRITE_FONT_STRETCH_NORMAL, false, out);
         };
-        make_fmt(st.fmt_title, DWRITE_FONT_WEIGHT_SEMI_BOLD, 15.0f, DWRITE_TEXT_ALIGNMENT_LEADING);
+        make_fmt(st.fmt_title, DWRITE_FONT_WEIGHT_REGULAR,   15.0f, DWRITE_TEXT_ALIGNMENT_LEADING);
         make_fmt(st.fmt_sub,   DWRITE_FONT_WEIGHT_REGULAR,   11.5f, DWRITE_TEXT_ALIGNMENT_LEADING);
     }
     if (!st.rt) {
