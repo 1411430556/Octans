@@ -151,6 +151,7 @@ int octans_proto_parse_mchose_qhw(const uint8_t *buf,
                                   uint8_t expected_seq,
                                   octans_proto_reading_t *out);
 void octans_proto_build_mchose_glw(uint8_t cmd, uint16_t offset, uint8_t count, int with_rid0, uint8_t *out_buf, size_t len);
+uint16_t octans_glw_block_offset(uint8_t slot);
 int octans_proto_parse_mchose_glw_slot(const uint8_t *buf, size_t len, uint8_t *out_slot);
 int octans_proto_parse_mchose_glw(const uint8_t *buf, size_t len, uint16_t expected_offset, octans_proto_reading_t *out);
 void octans_proto_build_flydigi_v1(uint8_t *out_buf, size_t len);

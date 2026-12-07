@@ -6721,6 +6721,184 @@ static void test_firstplayer_neo108(void) {
        there is no distinct full state, so battery level alone represents full. */
 }
 
+static void test_rk_r87_pro_v2_glw(void) {
+    octans_hid_info_t info;
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x19F5u;
+    info.pid = 0x8F0Bu;
+    info.interface_num = 1;
+    info.usage_page = 0x0001u;
+    info.usage = 0x0000u;
+    info.input_len = 65u;
+    info.output_len = 65u;
+    wcscpy(info.product, L"RK R87ProV2 2.4G");
+    ASSERT_EQ_INT((int)VAR_KB_MCHOSE_GLW, first_matching_variant_info(&info));
+
+    info.interface_num = 2;
+    info.usage_page = 0xFF31u;
+    info.usage = 0x0074u;
+    ASSERT_EQ_INT((int)VAR_KB_MCHOSE_GLW, first_matching_variant_info(&info));
+
+    /* Auxiliary 0xFF70:0x0071 collection must not match RK R87 Pro V2. */
+    info.interface_num = 3;
+    info.usage_page = 0xFF70u;
+    info.usage = 0x0071u;
+    ASSERT_TRUE(first_matching_variant_info(&info) != (int)VAR_KB_MCHOSE_GLW);
+
+    ASSERT_EQ_INT(0u, octans_glw_block_offset(0u));
+    ASSERT_EQ_INT(64u, octans_glw_block_offset(1u));
+    ASSERT_EQ_INT(192u, octans_glw_block_offset(3u));
+    ASSERT_EQ_INT(0u, octans_glw_block_offset(4u));
+    ASSERT_EQ_INT(0u, octans_glw_block_offset(255u));
+
+    uint8_t rep[65] = {0};
+    rep[0] = 0x00u;
+    rep[1] = 0xAAu;
+    rep[2] = 0x05u;
+    rep[5] = 56u;
+    rep[41] = 0x80u | 68u;
+    rep[4] = octans_crc_sum_range(rep + 1, 4u, 7u + 56u);
+    octans_proto_reading_t r;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_glw(rep, sizeof(rep), 0u, &r));
+    ASSERT_EQ_INT(68, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_glw(rep, sizeof(rep), 64u, &r));
+}
+
+static void test_razer_sleep_debounce(void) {
+    octans_merge_state_t m;
+    octans_merge_init(&m);
+    octans_device_view_t views[OCTANS_MAX_DEVICES];
+
+    octans_proto_reading_t active;
+    octans_reading_init(&active);
+    active.valid = 1;
+    active.vid = 0x1532u;
+    active.pid = 0x00D7u;
+    active.kind = OCTANS_DEV_MOUSE;
+    active.conn = OCTANS_CONN_DONGLE_24G;
+    active.power_state = OCTANS_PWR_DISCHARGING;
+    active.battery_percent = 74;
+    wcscpy(active.brand, L"Razer");
+    wcscpy(active.name, L"Razer Basilisk V3 Pro 35K");
+    strcpy(active.stable_id, "1532:vid_1532&pid_00d7@0001");
+
+    octans_merge_apply(&m, &active, 1u, 100000ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&m, views, OCTANS_MAX_DEVICES));
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, views[0].power_state);
+    ASSERT_EQ_INT(74, views[0].battery_percent);
+
+    /* Single transient 0x04 asleep tick at +15s must keep active discharging state. */
+    octans_proto_reading_t asleep = active;
+    asleep.valid = 0;
+    asleep.asleep = 1;
+    asleep.battery_percent = -1;
+    asleep.power_state = OCTANS_PWR_SLEEPING;
+    octans_merge_apply(&m, &asleep, 1u, 115000ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&m, views, OCTANS_MAX_DEVICES));
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, views[0].power_state);
+    ASSERT_EQ_INT(74, views[0].battery_percent);
+
+    /* Single missed poll at +30s also stays active within the 45s Razer grace window. */
+    octans_merge_apply(&m, NULL, 0u, 130000ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&m, views, OCTANS_MAX_DEVICES));
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, views[0].power_state);
+
+    /* Sustained asleep / missing past 45s transitions cleanly to SLEEPING. */
+    octans_merge_apply(&m, &asleep, 1u, 146000ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&m, views, OCTANS_MAX_DEVICES));
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, views[0].power_state);
+
+    /* Explicit offline transitions immediately even within 45s. */
+    octans_merge_apply(&m, &active, 1u, 160000ULL);
+    octans_proto_reading_t offline = active;
+    offline.valid = 0;
+    offline.offline = 1;
+    offline.battery_percent = -1;
+    offline.power_state = OCTANS_PWR_OFFLINE;
+    octans_merge_apply(&m, &offline, 1u, 175000ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&m, views, OCTANS_MAX_DEVICES));
+    ASSERT_EQ_INT(OCTANS_PWR_OFFLINE, views[0].power_state);
+}
+
+static void test_duplicate_same_model_dongles_merge(void) {
+    octans_merge_state_t m;
+    octans_merge_init(&m);
+    octans_device_view_t views[OCTANS_MAX_DEVICES];
+
+    octans_proto_reading_t pads[2];
+    octans_reading_init(&pads[0]);
+    pads[0].valid = 1;
+    pads[0].vid = 0x20BCu;
+    pads[0].pid = 0x515Cu;
+    pads[0].kind = OCTANS_DEV_GAMEPAD;
+    pads[0].conn = OCTANS_CONN_DONGLE_24G;
+    pads[0].power_state = OCTANS_PWR_DISCHARGING;
+    pads[0].battery_percent = 80;
+    wcscpy(pads[0].brand, L"Beitong");
+    wcscpy(pads[0].name, L"Beitong KP40D");
+    strcpy(pads[0].stable_id, "20bc:vid_20bc&pid_515c@11111111");
+
+    pads[1] = pads[0];
+    pads[1].battery_percent = 45;
+    strcpy(pads[1].stable_id, "20bc:vid_20bc&pid_515c@22222222");
+
+    octans_merge_apply(&m, pads, 2u, 1000ULL);
+    ASSERT_EQ_INT(2, (int)octans_merge_export(&m, views, OCTANS_MAX_DEVICES));
+    ASSERT_TRUE(strcmp(views[0].id, views[1].id) != 0);
+
+    /* Assign independent aliases and reverse enumeration order on the next tick. */
+    ASSERT_EQ_INT(0, octans_merge_set_alias(&m, "dev:20bc:beitongkp40d", L"Gamepad P1"));
+    ASSERT_EQ_INT(0, octans_merge_set_alias(&m, "20bc:vid_20bc&pid_515c@22222222", L"Gamepad P2"));
+
+    octans_proto_reading_t rev[2] = { pads[1], pads[0] };
+    rev[0].battery_percent = 40;
+    rev[1].battery_percent = 78;
+    octans_merge_apply(&m, rev, 2u, 16000ULL);
+    ASSERT_EQ_INT(2, (int)octans_merge_export(&m, views, OCTANS_MAX_DEVICES));
+    int saw_p1 = 0, saw_p2 = 0;
+    for (int i = 0; i < 2; ++i) {
+        if (wcscmp(views[i].name, L"Gamepad P1") == 0) {
+            ASSERT_EQ_INT(78, views[i].battery_percent);
+            saw_p1 = 1;
+        } else if (wcscmp(views[i].name, L"Gamepad P2") == 0) {
+            ASSERT_EQ_INT(40, views[i].battery_percent);
+            saw_p2 = 1;
+        }
+    }
+    ASSERT_EQ_INT(1, saw_p1);
+    ASSERT_EQ_INT(1, saw_p2);
+
+    /* Single device with 2.4G + Wired (different bus) must still merge into 1 card preferring 2.4G. */
+    octans_merge_state_t dm;
+    octans_merge_init(&dm);
+    octans_proto_reading_t dual[2];
+    octans_reading_init(&dual[0]);
+    dual[0].valid = 1;
+    dual[0].vid = 0x3837u;
+    dual[0].pid = 0x1018u;
+    dual[0].kind = OCTANS_DEV_MOUSE;
+    dual[0].conn = OCTANS_CONN_DONGLE_24G;
+    dual[0].power_state = OCTANS_PWR_DISCHARGING;
+    dual[0].battery_percent = 65;
+    wcscpy(dual[0].brand, L"MCHOSE");
+    wcscpy(dual[0].name, L"MCHOSE A7");
+    strcpy(dual[0].stable_id, "3837:vid_3837&pid_1018@aaaa1111");
+
+    dual[1] = dual[0];
+    dual[1].pid = 0x2018u;
+    dual[1].conn = OCTANS_CONN_WIRED;
+    dual[1].power_state = OCTANS_PWR_CHARGING;
+    strcpy(dual[1].stable_id, "3837:vid_3837&pid_2018@bbbb2222");
+
+    octans_merge_apply(&dm, dual, 2u, 2000ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&dm, views, OCTANS_MAX_DEVICES));
+    ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, views[0].conn);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, views[0].power_state);
+    ASSERT_EQ_INT(65, views[0].battery_percent);
+}
+
 int main(void) {
     test_delux_m900_and_cmk75();
     test_togar_t9_wired();
@@ -6792,6 +6970,9 @@ int main(void) {
     test_razer_kitty_v3();
     test_firstplayer_neo108();
     test_inphic_m9_24g();
+    test_rk_r87_pro_v2_glw();
+    test_razer_sleep_debounce();
+    test_duplicate_same_model_dongles_merge();
 
     printf("test_engine: %d/%d assertions passed\n",
            g_tests_run - g_tests_failed, g_tests_run);

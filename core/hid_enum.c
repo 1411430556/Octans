@@ -3,6 +3,7 @@
 #endif
 #include <windows.h>
 #include <setupapi.h>
+#include <cfgmgr32.h>
 #include <hidsdi.h>
 #include <hidpi.h>
 
@@ -129,6 +130,53 @@ static void build_group_key(const wchar_t *path, char *out, size_t out_cap) {
     out[pos] = '\0';
 }
 
+static int wcs_contains_ci(const wchar_t *haystack, const wchar_t *needle) {
+    if (!haystack || !needle || !needle[0]) return 0;
+    size_t nlen = wcslen(needle);
+    for (const wchar_t *p = haystack; *p; ++p) {
+        if (_wcsnicmp(p, needle, nlen) == 0) return 1;
+    }
+    return 0;
+}
+
+static uint32_t resolve_usb_parent_hash(DEVINST dev_inst) {
+    if (dev_inst == 0) return 0u;
+    DEVINST cur = dev_inst;
+    wchar_t id[256];
+    for (int hop = 0; hop < 6; ++hop) {
+        DEVINST parent = 0;
+        if (CM_Get_Parent(&parent, cur, 0) != CR_SUCCESS || parent == 0) break;
+        cur = parent;
+        memset(id, 0, sizeof(id));
+        if (CM_Get_Device_IDW(cur, id, 256, 0) == CR_SUCCESS &&
+            _wcsnicmp(id, L"USB\\VID_", 8) == 0 &&
+            !wcs_contains_ci(id, L"&MI_")) {
+            uint32_t h = 2166136261u;
+            for (size_t i = 0; id[i]; ++i) {
+                wchar_t c = id[i];
+                if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
+                h ^= (uint32_t)(c & 0xFFu);
+                h *= 16777619u;
+                h ^= (uint32_t)((c >> 8) & 0xFFu);
+                h *= 16777619u;
+            }
+            return h ? h : 1u;
+        }
+    }
+    return 0u;
+}
+
+static void append_group_key_tag(char *out, size_t out_cap, uint32_t usb_hash) {
+    if (!out || out_cap < 10u || usb_hash == 0u) return;
+    char tag[10];
+    snprintf(tag, sizeof(tag), "@%08x", usb_hash);
+    size_t tlen = strlen(tag);
+    size_t max_prefix = out_cap - 1u - tlen;
+    size_t cur_len = strlen(out);
+    if (cur_len > max_prefix) cur_len = max_prefix;
+    memcpy(out + cur_len, tag, tlen + 1u);
+}
+
 int octans_hid_is_exclusive_usage(uint16_t usage_page, uint16_t usage) {
     if (usage_page == 0x0001) {
         return usage == 0x0001 || usage == 0x0002 || usage == 0x0006 || usage == 0x0007;
@@ -149,7 +197,7 @@ void octans_wide_to_utf8(const wchar_t *src, char *dst, size_t dst_cap) {
     }
 }
 
-static void probe_single_interface(const wchar_t *path, octans_hid_info_t *info) {
+static void probe_single_interface(const wchar_t *path, DEVINST dev_inst, octans_hid_info_t *info) {
     memset(info, 0, sizeof(*info));
     wcsncpy(info->path, path, 511);
     info->path[511] = L'\0';
@@ -170,6 +218,12 @@ static void probe_single_interface(const wchar_t *path, octans_hid_info_t *info)
     }
 
     build_group_key(path, info->group_key, sizeof(info->group_key));
+    if (!info->is_bluetooth) {
+        uint32_t usb_hash = resolve_usb_parent_hash(dev_inst);
+        if (usb_hash != 0u) {
+            append_group_key_tag(info->group_key, sizeof(info->group_key), usb_hash);
+        }
+    }
 
     /* Always open with dwDesiredAccess = 0 during enumeration (zero-interference). */
     HANDLE h = CreateFileW(path,
@@ -253,12 +307,16 @@ size_t octans_hid_enumerate(octans_hid_info_t *out, size_t max_count) {
             (PSP_DEVICE_INTERFACE_DETAIL_DATA_W)detail_buf;
         detail->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
 
+        SP_DEVINFO_DATA dev_data;
+        memset(&dev_data, 0, sizeof(dev_data));
+        dev_data.cbSize = sizeof(SP_DEVINFO_DATA);
+
         if (!SetupDiGetDeviceInterfaceDetailW(
-                dev_info, &iface_data, detail, required, NULL, NULL)) {
+                dev_info, &iface_data, detail, required, NULL, &dev_data)) {
             continue;
         }
 
-        probe_single_interface(detail->DevicePath, &out[count]);
+        probe_single_interface(detail->DevicePath, dev_data.DevInst, &out[count]);
         ++count;
     }
 

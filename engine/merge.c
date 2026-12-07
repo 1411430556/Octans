@@ -337,11 +337,63 @@ static int is_barracuda_race(const char *id) {
     return strncmp(id, "razer:0552:", sizeof("razer:0552:") - 1u) == 0;
 }
 
+static int has_same_bus_sibling_in_batch(const octans_proto_reading_t *readings,
+                                         size_t count,
+                                         const char *stable_id,
+                                         uint16_t vid,
+                                         octans_conn_kind_t conn) {
+    if (!readings || !stable_id || !stable_id[0] || vid == 0 || conn == OCTANS_CONN_UNKNOWN) return 0;
+    int target_bt = is_bt_id(stable_id);
+    for (size_t i = 0; i < count; ++i) {
+        const octans_proto_reading_t *cand = &readings[i];
+        if (!cand->valid && !cand->asleep && !cand->offline && !cand->link_online) continue;
+        if (cand->vid == vid && cand->conn == conn &&
+            is_bt_id(cand->stable_id) == target_bt &&
+            strcmp(cand->stable_id, stable_id) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int slot_blocked_by_sibling(const octans_device_slot_t *s,
+                                   const octans_proto_reading_t *r,
+                                   int updated_this_tick_i,
+                                   const octans_proto_reading_t *readings,
+                                   size_t count) {
+    if (!s || !r || !r->stable_id[0] || !s->last_stable_id[0]) return 0;
+    if (is_bt_id(r->stable_id) != is_bt_id(s->last_stable_id)) return 0;
+    if (r->vid == 0 || s->view.vid != r->vid) return 0;
+    if (strcmp(r->stable_id, s->last_stable_id) == 0) return 0;
+    if (r->conn == OCTANS_CONN_UNKNOWN || s->view.conn != r->conn) return 0;
+    return updated_this_tick_i ||
+           has_same_bus_sibling_in_batch(readings, count, s->last_stable_id, r->vid, r->conn);
+}
+
 static int find_matching_slot(const octans_merge_state_t *m,
                               const octans_proto_reading_t *r,
-                              const char *key) {
+                              const char *key,
+                              const octans_proto_reading_t *readings,
+                              size_t count,
+                              const int *updated_this_tick) {
+    if (r->stable_id[0] && !is_barracuda_race(key)) {
+        for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
+            if (!m->slots[i].in_use) continue;
+            const octans_device_slot_t *s = &m->slots[i];
+            if (!kinds_compatible(r->kind, s->view.kind) || is_barracuda_race(s->view.id)) continue;
+            if (s->last_stable_id[0] && strcmp(s->last_stable_id, r->stable_id) == 0) {
+                return (int)i;
+            }
+        }
+    }
+
     int exact = find_slot_by_id(m, key);
-    if (exact >= 0) return exact;
+    if (exact >= 0 &&
+        !slot_blocked_by_sibling(&m->slots[exact], r,
+                                 updated_this_tick ? updated_this_tick[exact] : 0,
+                                 readings, count)) {
+        return exact;
+    }
     if (!r->valid || !r->name[0] || is_barracuda_race(key)) return -1;
 
     char r_tok[12][24];
@@ -356,6 +408,11 @@ static int find_matching_slot(const octans_merge_state_t *m,
         if (!m->slots[i].in_use) continue;
         const octans_device_slot_t *s = &m->slots[i];
         if (!kinds_compatible(r->kind, s->view.kind) || is_barracuda_race(s->view.id)) continue;
+        if (slot_blocked_by_sibling(s, r,
+                                    updated_this_tick ? updated_this_tick[i] : 0,
+                                    readings, count)) {
+            continue;
+        }
 
         const wchar_t *sname = s->raw_name[0] ? s->raw_name : s->view.name;
         char s_tok[12][24];
@@ -480,7 +537,7 @@ static void apply_readings(octans_merge_state_t *m,
             compute_merge_key(r, key, sizeof(key));
         }
 
-        int idx = find_matching_slot(m, r, key);
+        int idx = find_matching_slot(m, r, key, readings, count, updated_this_tick);
         if (idx < 0) {
             if (!r->valid) {
                 /* Never conjure a brand-new ghost card from an unseen offline/asleep reading. */
@@ -488,12 +545,17 @@ static void apply_readings(octans_merge_state_t *m,
             }
             idx = alloc_slot(m, is_barracuda_race(key));
             if (idx < 0) continue;
+            const char *slot_id = key;
+            if (find_slot_by_id(m, key) >= 0 && r->stable_id[0] &&
+                find_slot_by_id(m, r->stable_id) < 0) {
+                slot_id = r->stable_id;
+            }
             memset(&m->slots[idx], 0, sizeof(m->slots[idx]));
             m->slots[idx].in_use = 1;
             m->slots[idx].view.battery_percent = -1;
             m->slots[idx].view.signal_percent = -1;
-            strncpy(m->slots[idx].view.id, key, sizeof(m->slots[idx].view.id) - 1);
-            const wchar_t *saved = find_saved_alias(m, key);
+            strncpy(m->slots[idx].view.id, slot_id, sizeof(m->slots[idx].view.id) - 1);
+            const wchar_t *saved = find_saved_alias(m, slot_id);
             if (saved) {
                 wcsncpy(m->slots[idx].alias, saved, 63);
                 m->slots[idx].alias[63] = L'\0';
@@ -521,6 +583,10 @@ static void apply_readings(octans_merge_state_t *m,
             best_prio_this_tick[idx] = prio;
             s->last_valid_ms = now_ms;
             s->drop_when_missing = r->drop_when_missing;
+            if (r->stable_id[0]) {
+                strncpy(s->last_stable_id, r->stable_id, sizeof(s->last_stable_id) - 1);
+                s->last_stable_id[sizeof(s->last_stable_id) - 1] = '\0';
+            }
 
             if (r->vid != 0) {
                 s->view.vid = r->vid;
@@ -587,6 +653,13 @@ static void apply_readings(octans_merge_state_t *m,
             if (!updated_this_tick[idx]) {
                 updated_this_tick[idx] = 1;
                 best_prio_this_tick[idx] = prio;
+                if (!r->offline && r->asleep && s->view.vid == 0x1532u && s->last_valid_ms > 0 &&
+                    (now_ms - s->last_valid_ms) < 45000ULL &&
+                    s->view.power_state != OCTANS_PWR_SLEEPING &&
+                    s->view.power_state != OCTANS_PWR_OFFLINE) {
+                    /* Debounce transient Razer 0x04 RF no-response ticks during active 2.4G use. */
+                    continue;
+                }
                 s->view.vid = r->vid;
                 s->view.pid = r->pid;
                 if (r->kind != OCTANS_DEV_UNKNOWN) s->view.kind = r->kind;
@@ -630,10 +703,12 @@ static void apply_readings(octans_merge_state_t *m,
             if (!m->slots[i].drop_when_missing && !is_bt_id(m->slots[i].view.id) &&
                 m->slots[i].last_valid_ms > 0 &&
                 (now_ms - m->slots[i].last_valid_ms) <= OCTANS_ASLEEP_KEEP_MS) {
-                /* Rapoo 2.4G mice (passive Report 0x07 push & Gen-1 0xBA) can miss single 15s poll windows
-                 * while actively moving; wait 120s without a valid report before flipping to SLEEPING. */
+                /* Rapoo 2.4G mice (passive Report 0x07 push & Gen-1 0xBA) and Razer 2.4G devices
+                 * can miss single 15s poll windows while actively moving; debounce before SLEEPING. */
                 if (!(m->slots[i].view.vid == 0x24AEu &&
-                      (now_ms - m->slots[i].last_valid_ms) < 120000ULL)) {
+                      (now_ms - m->slots[i].last_valid_ms) < 120000ULL) &&
+                    !(m->slots[i].view.vid == 0x1532u &&
+                      (now_ms - m->slots[i].last_valid_ms) < 45000ULL)) {
                     m->slots[i].view.power_state = OCTANS_PWR_SLEEPING;
                 }
             } else {

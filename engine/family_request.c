@@ -1770,6 +1770,11 @@ void octans_proto_build_mchose_glw(uint8_t cmd,
     f[7] = 0x00u;
 }
 
+uint16_t octans_glw_block_offset(uint8_t slot) {
+    if (slot > 3u) slot = 0u;
+    return (uint16_t)((uint16_t)slot * 64u);
+}
+
 int octans_proto_parse_mchose_glw_slot(const uint8_t *buf, size_t len, uint8_t *out_slot) {
     if (!buf || !out_slot || len < 14u) return 0;
     const uint8_t *p = (buf[0] == 0x00u && len >= 15u && buf[1] == 0xAAu) ? (buf + 1) : buf;
@@ -5624,20 +5629,41 @@ static int run_razer90_live(const proto_entry_t *e, const octans_hid_info_t *inf
     static const DWORD wait_ms[4] = {20u, 45u, 85u, 140u};
     for (int ti = 0; ti < tx_cnt && !ok; ++ti) {
         uint8_t tx_id = tx_list[ti];
-        octans_proto_build_razer90(tx_id, 0x80u, req);
-        const uint8_t *send_ptr = send_90 ? (req + 1) : req;
-        size_t send_len = send_90 ? 90u : 91u;
-        if (octans_hid_set_feature(&dev, send_ptr, send_len) != 0) break;
+        for (int round = 0; round < 2 && !ok; ++round) {
+            int got_no_resp = 0;
+            int not_supported = 0;
+            if (round > 0) Sleep(60u);
+            octans_proto_build_razer90(tx_id, 0x80u, req);
+            const uint8_t *send_ptr = send_90 ? (req + 1) : req;
+            size_t send_len = send_90 ? 90u : 91u;
+            if (octans_hid_set_feature(&dev, send_ptr, send_len) != 0) break;
 
-        for (int attempt = 0; attempt < 4; ++attempt) {
-            Sleep(wait_ms[attempt]);
-            if (octans_hid_get_feature(&dev, 0x00u, resp, flen) < 0) continue;
-            uint8_t st = 0, val = 0;
-            if (!octans_proto_parse_razer90(resp, flen, 0x80u, &st, &val)) continue;
-            if (st == 0x05u) break; /* Not supported on this tx_id */
-            if (st == 0x01u) {
-                if (attempt == 3 && val > 0u) {
-                    /* OpenRazer / Synapse treats 0x01 busy with non-zero level as valid */
+            for (int attempt = 0; attempt < 4; ++attempt) {
+                Sleep(wait_ms[attempt]);
+                if (octans_hid_get_feature(&dev, 0x00u, resp, flen) < 0) continue;
+                uint8_t st = 0, val = 0;
+                if (!octans_proto_parse_razer90(resp, flen, 0x80u, &st, &val)) continue;
+                if (st == 0x05u) {
+                    not_supported = 1;
+                    break; /* Not supported on this tx_id */
+                }
+                if (st == 0x01u) {
+                    if (attempt == 3 && val > 0u) {
+                        /* OpenRazer / Synapse treats 0x01 busy with non-zero level as valid */
+                        out->battery_percent = (int8_t)octans_clamp_percent(octans_round_div((uint32_t)val * 100u, 255u));
+                        out->power_state = OCTANS_PWR_DISCHARGING;
+                        out->valid = 1;
+                        used_tx = tx_id;
+                        ok = 1;
+                        break;
+                    }
+                    continue;
+                }
+                if (st == 0x04u) {
+                    got_no_resp = 1;
+                    break;
+                }
+                if (st == 0x02u) {
                     out->battery_percent = (int8_t)octans_clamp_percent(octans_round_div((uint32_t)val * 100u, 255u));
                     out->power_state = OCTANS_PWR_DISCHARGING;
                     out->valid = 1;
@@ -5645,22 +5671,14 @@ static int run_razer90_live(const proto_entry_t *e, const octans_hid_info_t *inf
                     ok = 1;
                     break;
                 }
-                continue;
             }
-            if (st == 0x04u) {
+            if (not_supported) break;
+            if (!got_no_resp) break;
+            if (round == 1) {
                 out->asleep = 1;
                 out->power_state = OCTANS_PWR_SLEEPING;
                 used_tx = tx_id;
                 ok = 1;
-                break;
-            }
-            if (st == 0x02u) {
-                out->battery_percent = (int8_t)octans_clamp_percent(octans_round_div((uint32_t)val * 100u, 255u));
-                out->power_state = OCTANS_PWR_DISCHARGING;
-                out->valid = 1;
-                used_tx = tx_id;
-                ok = 1;
-                break;
             }
         }
     }
@@ -7083,21 +7101,30 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                     }
                 }
             }
-            /* Step 2: Read func-config block (cmd 0x05, 56 bytes at 64 * slot) */
-            uint16_t blk_off = (uint16_t)(slot * 64u);
-            for (int a = 0; a < 2 && !ok; ++a) {
-                octans_proto_build_mchose_glw(0x05u, blk_off, 56u, with_rid0, req, olen);
-                if (hid_write_intr_or_out(&dev, req, olen) != 0) {
-                    break;
-                }
-                for (int r = 0; r < 4; ++r) {
-                    int n = octans_hid_read_input(&dev, resp, sizeof(resp), 200u);
-                    if (n <= 0) break;
-                    if (octans_proto_parse_mchose_glw(resp, (size_t)n, blk_off, out)) {
-                        ok = 1;
+            /* Step 2: Read func-config block (cmd 0x05, 56 bytes at 64 * slot; fall back to block 0) */
+            uint16_t offs[2];
+            int noff = 1;
+            offs[0] = octans_glw_block_offset(slot);
+            if (offs[0] != 0u) {
+                offs[1] = 0u;
+                noff = 2;
+            }
+            for (int oi = 0; oi < noff && !ok; ++oi) {
+                uint16_t blk_off = offs[oi];
+                for (int a = 0; a < 2 && !ok; ++a) {
+                    octans_proto_build_mchose_glw(0x05u, blk_off, 56u, with_rid0, req, olen);
+                    if (hid_write_intr_or_out(&dev, req, olen) != 0) {
                         break;
                     }
-                    if (debug_log) dbg_hex("glw", resp, n);
+                    for (int r = 0; r < 4; ++r) {
+                        int n = octans_hid_read_input(&dev, resp, sizeof(resp), 200u);
+                        if (n <= 0) break;
+                        if (octans_proto_parse_mchose_glw(resp, (size_t)n, blk_off, out)) {
+                            ok = 1;
+                            break;
+                        }
+                        if (debug_log) dbg_hex("glw", resp, n);
+                    }
                 }
             }
         } else if (e->variant == VAR_KB_WOB_RAINY75V2 && dev.output_len >= 6u && dev.can_read) {
