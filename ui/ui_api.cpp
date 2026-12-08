@@ -1438,10 +1438,20 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             if (ev == WM_CONTEXTMENU) {
-                POINT cur = {};
-                GetCursorPos(&cur);
+                RECT icon_rc = {};
+                int mx = 0;
+                int my = 0;
+                if (TrayGetIconRectForUid(clicked_uid, &icon_rc)) {
+                    mx = icon_rc.left;
+                    my = icon_rc.top;
+                } else {
+                    POINT cur = {};
+                    GetCursorPos(&cur);
+                    mx = cur.x;
+                    my = cur.y;
+                }
                 int dev_idx = TrayFindDeviceIndexForUid(clicked_uid);
-                ActionShowContextMenu(cur.x, cur.y, dev_idx, MENU_MODE_TRAY);
+                ActionShowContextMenu(mx, my, dev_idx, MENU_MODE_TRAY);
                 return 0;
             }
             return 0;

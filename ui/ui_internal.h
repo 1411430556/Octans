@@ -433,6 +433,9 @@ void ActionSetDemoHooks(const DemoMenuHooks *hooks);
 /* Helper: choose fallback primary device index when 0 pinned devices are active (-1 if none). */
 int SelectFallbackTrayDeviceIndex(const octans_device_view_t *devices, size_t count);
 
+/* Taskbar-aware monitor work area helper (docks flush against Windows taskbar hairline). */
+RECT ComputeMonitorSafeWorkRect(const MONITORINFO &mi);
+
 } /* namespace octans_ui */
 
 #endif /* OCTANS_UI_INTERNAL_H */

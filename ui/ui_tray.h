@@ -21,6 +21,9 @@ void TraySyncAll(
 /* Re-add all active tray icons after Explorer restart ("TaskbarCreated"). */
 void TrayHandleTaskbarCreated();
 
+/* Query exact screen rectangle for a tray icon uID (falls back across cursor/first active slot). */
+bool TrayGetIconRectForUid(UINT tray_uid, RECT *out_rc);
+
 /* Query screen anchor point for a specific tray icon uID (0 = first active icon, falls back to cursor). */
 POINT TrayGetAnchorPoint(UINT tray_uid = 0);
 

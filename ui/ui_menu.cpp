@@ -1844,13 +1844,29 @@ void ShowApplePopoverMenu(HWND owner, int screen_x, int screen_y, int device_ind
     int px_h = static_cast<int>(ceilf(m.logical_h * scale));
     int margin = static_cast<int>(ceilf(8.0f * scale));
 
+    RECT safe = ComputeMonitorSafeWorkRect(mi);
     int x = screen_x;
     int y = screen_y;
-    if (x + px_w > mi.rcWork.right - margin) x = mi.rcWork.right - margin - px_w;
-    if (x < mi.rcWork.left + margin) x = mi.rcWork.left + margin;
-    if (y + px_h > mi.rcWork.bottom - margin) y = screen_y - px_h - margin;
-    if (y + px_h > mi.rcWork.bottom - margin) y = mi.rcWork.bottom - margin - px_h;
-    if (y < mi.rcWork.top + margin) y = mi.rcWork.top + margin;
+    if (mode == MENU_MODE_TRAY) {
+        /* Align left edge at cursor and expand to the right, docking 0px flush against taskbar edge */
+        x = screen_x;
+        if (x + px_w > safe.right - margin) x = safe.right - margin - px_w;
+        if (x < safe.left + margin) x = safe.left + margin;
+
+        if (screen_y < safe.top + static_cast<int>(64.0f * scale)) {
+            y = safe.top;
+        } else {
+            y = safe.bottom - px_h;
+        }
+        if (y < safe.top) y = safe.top;
+        if (y + px_h > safe.bottom) y = safe.bottom - px_h;
+    } else {
+        if (x + px_w > safe.right - margin) x = safe.right - margin - px_w;
+        if (x < safe.left + margin) x = safe.left + margin;
+        if (y + px_h > safe.bottom - margin) y = screen_y - px_h - margin;
+        if (y + px_h > safe.bottom - margin) y = safe.bottom - margin - px_h;
+        if (y < safe.top + margin) y = safe.top + margin;
+    }
 
     HWND hwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,

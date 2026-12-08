@@ -1189,7 +1189,10 @@ static int FindSlotAtCursor() {
     return best;
 }
 
-POINT TrayGetAnchorPoint(UINT tray_uid) {
+bool TrayGetIconRectForUid(UINT tray_uid, RECT *out_rc) {
+    if (!out_rc) return false;
+    *out_rc = {};
+
     int slot_idx = -1;
     if (tray_uid >= kSlotUidBase && (tray_uid - kSlotUidBase) < MAX_DEVICES) {
         size_t idx = static_cast<size_t>(tray_uid - kSlotUidBase);
@@ -1218,10 +1221,20 @@ POINT TrayGetAnchorPoint(UINT tray_uid) {
             nii.uID = slot.uid;
         }
         RECT rc = {};
-        if (SUCCEEDED(Shell_NotifyIconGetRect(&nii, &rc))) {
-            POINT pt = { (rc.left + rc.right) / 2, rc.top };
-            return pt;
+        if (SUCCEEDED(Shell_NotifyIconGetRect(&nii, &rc)) &&
+            rc.right > rc.left && rc.bottom > rc.top) {
+            *out_rc = rc;
+            return true;
         }
+    }
+    return false;
+}
+
+POINT TrayGetAnchorPoint(UINT tray_uid) {
+    RECT rc = {};
+    if (TrayGetIconRectForUid(tray_uid, &rc)) {
+        POINT pt = { (rc.left + rc.right) / 2, rc.top };
+        return pt;
     }
     POINT cur = {};
     GetCursorPos(&cur);

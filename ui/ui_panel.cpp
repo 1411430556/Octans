@@ -469,7 +469,7 @@ static void ComputeLayoutMetrics() {
     }
 }
 
-static RECT ComputeMonitorSafeWorkRect(const MONITORINFO &mi) {
+RECT ComputeMonitorSafeWorkRect(const MONITORINFO &mi) {
     RECT safe = mi.rcWork;
     const LONG mid_x = (mi.rcMonitor.left + mi.rcMonitor.right) / 2;
     const LONG mid_y = (mi.rcMonitor.top + mi.rcMonitor.bottom) / 2;
