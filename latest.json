@@ -1,9 +1,9 @@
 {
-  "version": "2.1.0",
-  "notes": "Octans v2.1.0 更新：优化多设备浮窗面板与卡片比例（双设备及以上呈现约 √2:1 协调宽高并保留单设备经典宽度，优化卡片内部居中排布）；将独立设置页压缩为更紧凑精致的 3×2 多语言竖向布局（6 国语言全单行完整显示、零截断）；压缩右上角「...」全局菜单宽度并对齐 1:1 正方形设备图标框；为设备内联重命名加入平滑瞬时过渡动画并取消输入态粗体，同时精简「关于」页新版本提示区块。",
-  "sha256": "0ACB9CDD4EA9900099BDBAFD1B51B477F22C7FB9A42486C7E9BCAC8F6C4D421C",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.0/Octans-Setup-v2.1.0.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.0/Octans-Setup-v2.1.0.exe",
+  "version": "2.1.1",
+  "notes": "Octans v2.1.1 更新：优化任务栏右键设置菜单弹出定位，菜单底边紧贴任务栏顶边且左侧精准对齐被右键托盘图标；合并社区 PR #117，新增 Keychron K3 Pro / K Pro 系列（刷机 QMK 信标固件后）蓝牙电量无写入被动识别。",
+  "sha256": "4EAA0FC0A76AA26B2302ECD956AD2462CD7DF68F59A47CEE1F657F04A58B8080",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.1/Octans-Setup-v2.1.1.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.1/Octans-Setup-v2.1.1.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }
