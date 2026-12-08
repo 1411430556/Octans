@@ -1,9 +1,9 @@
 {
-  "version": "2.0.0",
-  "notes": "Octans v2.0.0 重磅更新：新增 Quasar 托盘样式与第 4 套数字布局，推出支持 6 国语言的独立原生设置页（支持首次自动识语、开机自启动与自动检查更新开关）、卡片化右键设备设置及贴边停靠/位置记忆；新增 Apple AirPods / Beats 蓝牙分部件电量读取（左耳/右耳/充电盒），新增支持 AULA G9 / Metapanda M6 8K / HERO 68 XS / NuPhy WH80 / AKG N9 / Astro A50 / 8BitDo Ultimate 2 / Arbiter Akitsu 等 20+ 品牌外设，并修复前行者 S9 有线、西伯利亚 X7 充电、HECATE G5 Max 冷启动与 CompX 充电读数等兼容性问题。",
-  "sha256": "2405B6776F7B089B7354509D502481EF1350C56CF4F313C560C39F0244F76A0E",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.0.0/Octans-Setup-v2.0.0.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.0.0/Octans-Setup-v2.0.0.exe",
+  "version": "2.1.0",
+  "notes": "Octans v2.1.0 更新：优化多设备浮窗面板与卡片比例（双设备及以上呈现约 √2:1 协调宽高并保留单设备经典宽度，优化卡片内部居中排布）；将独立设置页压缩为更紧凑精致的 3×2 多语言竖向布局（6 国语言全单行完整显示、零截断）；压缩右上角「...」全局菜单宽度并对齐 1:1 正方形设备图标框；为设备内联重命名加入平滑瞬时过渡动画并取消输入态粗体，同时精简「关于」页新版本提示区块。",
+  "sha256": "0ACB9CDD4EA9900099BDBAFD1B51B477F22C7FB9A42486C7E9BCAC8F6C4D421C",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.0/Octans-Setup-v2.1.0.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.0/Octans-Setup-v2.1.0.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }

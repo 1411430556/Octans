@@ -9,7 +9,7 @@ static constexpr size_t kMockPoolSize = 7;
 
 struct MockBackend {
     octans_device_view_t pool[kMockPoolSize] = {};
-    size_t active_count = 7; /* Cycles: 7 (全电量状态 + 全品类) -> 4 -> 2 -> 1 -> 0 -> 7 */
+    size_t active_count = 1; /* Opens on 1-device 1:1 panel; cycles 1 -> 2 -> 3 -> 4 -> 7 -> 0 (+ / - step) */
     int autostart = 1;
     bool is_dark = true;
     bool sim_phase = false;
@@ -279,12 +279,23 @@ static void DemoToggleTheme() {
 }
 
 static void DemoCycleCount() {
-    if (g_mock.active_count == 7) g_mock.active_count = 4;
-    else if (g_mock.active_count == 4) g_mock.active_count = 2;
-    else if (g_mock.active_count == 2) g_mock.active_count = 1;
-    else if (g_mock.active_count == 1) g_mock.active_count = 0;
-    else g_mock.active_count = 7;
+    if (g_mock.active_count == 1) g_mock.active_count = 2;
+    else if (g_mock.active_count == 2) g_mock.active_count = 3;
+    else if (g_mock.active_count == 3) g_mock.active_count = 4;
+    else if (g_mock.active_count == 4) g_mock.active_count = 7;
+    else if (g_mock.active_count == 7) g_mock.active_count = 0;
+    else g_mock.active_count = 1;
     PushMockSnapshot();
+}
+
+static void DemoStepCount(int delta) {
+    if (delta > 0 && g_mock.active_count < kMockPoolSize) {
+        ++g_mock.active_count;
+        PushMockSnapshot();
+    } else if (delta < 0 && g_mock.active_count > 0) {
+        --g_mock.active_count;
+        PushMockSnapshot();
+    }
 }
 
 static void DemoOnAction(int action_id, void *ctx) {
@@ -303,6 +314,8 @@ static bool DemoHandleKey(WPARAM vk, void *ctx) {
     if (vk == 'D') { DemoSimulateDrainCharge(); return true; }
     if (vk == 'T') { DemoToggleTheme();         return true; }
     if (vk == 'C') { DemoCycleCount();          return true; }
+    if (vk == VK_OEM_PLUS || vk == VK_ADD)      { DemoStepCount(+1); return true; }
+    if (vk == VK_OEM_MINUS || vk == VK_SUBTRACT){ DemoStepCount(-1); return true; }
     if (vk == 'R') { ActionTriggerRefresh();    return true; }
     if (vk == 'S') {
         int next_i = (static_cast<int>(GetState().tray_style) + 1) % 4;

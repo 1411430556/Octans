@@ -70,7 +70,7 @@ struct MenuState {
     HWND owner = nullptr;
     UINT dpi = 96;
     MenuMode mode = MENU_MODE_TRAY;
-    float logical_w = 280.0f;
+    float logical_w = 252.0f;
     float logical_h = 320.0f;
     int device_index = -1;
 
@@ -114,6 +114,8 @@ struct MenuState {
     float seg_target = 0.0f;
     float alert_pos = 0.0f;       /* 0.0 = Off, 1.0 = On */
     float alert_target = 0.0f;
+    float rename_t = 0.0f;        /* 0.0 = Idle display, 1.0 = Inline edit active */
+    float rename_target = 0.0f;
 
     /* Layout rects (DIPs) */
     D2D1_RECT_F rc_scan_devices = {};
@@ -162,6 +164,7 @@ struct MenuState {
 static constexpr int IDC_INLINE_RENAME_EDIT = 201;
 
 static void RepaintMenu(MenuState &m);
+static void StartMenuAnim(MenuState &m);
 static void CommitInlineRename(MenuState &m);
 static void CancelInlineRename(MenuState &m);
 
@@ -215,7 +218,7 @@ static void BeginInlineRename(MenuState &m) {
 
     m.edit_brush = CreateSolidBrush(st.is_dark ? RGB(46, 46, 51) : RGB(255, 255, 255));
     m.edit_font = CreateFontW(
-        -sc(12.5f), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+        -sc(12.5f), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
         CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_ROMAN,
         GetEditControlFontFamilyForText(cur_name)
@@ -311,6 +314,8 @@ static void BeginInlineRename(MenuState &m) {
 
     SetFocus(eh);
     SendMessageW(eh, EM_SETSEL, 0, -1);
+    m.rename_target = 1.0f;
+    StartMenuAnim(m);
     RepaintMenu(m);
 }
 
@@ -328,8 +333,10 @@ static void CommitInlineRename(MenuState &m) {
         SetFocus(m.hwnd);
     }
     ActionRenameDeviceInline(dev_idx, buf);
+    m.rename_target = 0.0f;
     m.committing_edit = false;
     if (!m.done) {
+        StartMenuAnim(m);
         RepaintMenu(m);
     }
 }
@@ -341,8 +348,10 @@ static void CancelInlineRename(MenuState &m) {
     if (m.hwnd && !m.done) {
         SetFocus(m.hwnd);
     }
+    m.rename_target = 0.0f;
     m.committing_edit = false;
     if (!m.done) {
+        StartMenuAnim(m);
         RepaintMenu(m);
     }
 }
@@ -379,7 +388,6 @@ static D2D1_COLOR_F LerpColor(const D2D1_COLOR_F &a, const D2D1_COLOR_F &b, floa
 static void LayoutMenu(MenuState &m) {
     const UiState &st = GetState();
     bool valid_dev = (m.device_index >= 0 && static_cast<size_t>(m.device_index) < st.device_count);
-    m.logical_w = 280.0f;
 
     if (m.mode == MENU_MODE_PANEL_DEVICE) {
         /* Right-click on a device card in flyout: wrapped per-device settings card only */
@@ -431,6 +439,8 @@ static void LayoutMenu(MenuState &m) {
         m.has_demo              = (st.demo_hooks.on_action != nullptr);
     }
 
+    m.logical_w = m.has_dev_card ? 252.0f : ((m.has_style_size || m.has_demo) ? 220.0f : 192.0f);
+
     float w = m.logical_w;
     float y = 8.0f;
     float row_h = 32.0f;
@@ -458,7 +468,7 @@ static void LayoutMenu(MenuState &m) {
     }
 
     if (m.has_rename) {
-        float btn_w = 58.0f;
+        float btn_w = 54.0f;
         float btn_h = 24.0f;
         m.rc_rename_btn  = MakeRect(txt_r - btn_w, y, txt_r, y + btn_h);
         m.rc_rename_name = MakeRect(txt_l, y, m.rc_rename_btn.left - 10.0f, y + btn_h);
@@ -480,11 +490,11 @@ static void LayoutMenu(MenuState &m) {
         float sw_l = sw_r - 34.0f;
         float cy = (m.rc_alert.top + m.rc_alert.bottom) * 0.5f;
         m.rc_alert_switch = MakeRect(sw_l - 1.5f, cy - 11.0f, sw_r + 1.5f, cy + 11.0f);
-        float step_r = sw_l - 7.0f;
-        float step_l = step_r - 68.0f;
+        float step_r = sw_l - 6.0f;
+        float step_l = step_r - 62.0f;
         m.rc_alert_step  = MakeRect(step_l, cy - 11.0f, step_r, cy + 11.0f);
-        m.rc_alert_minus = MakeRect(step_l, cy - 11.0f, step_l + 20.0f, cy + 11.0f);
-        m.rc_alert_plus  = MakeRect(step_r - 20.0f, cy - 11.0f, step_r, cy + 11.0f);
+        m.rc_alert_minus = MakeRect(step_l, cy - 11.0f, step_l + 18.0f, cy + 11.0f);
+        m.rc_alert_plus  = MakeRect(step_r - 18.0f, cy - 11.0f, step_r, cy + 11.0f);
         y += row_h + 2.0f;
         has_content_above = true;
     } else {
@@ -859,44 +869,73 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
             /* 2. Inline editable Device Name + Rename / Confirm button */
             if (m.has_rename && m.device_index >= 0 && static_cast<size_t>(m.device_index) < st.device_count) {
                 const octans_device_view_t &dev = st.devices[m.device_index];
+                float rt_e = ClampF(m.rename_t, 0.0f, 1.0f);
 
-                if (m.is_editing_name) {
-                    D2D1_ROUNDED_RECT box_rr = MakeRoundedRect(m.rc_rename_box, 6.5f, 6.5f);
-                    b->SetColor(dk ? HexColor(0x2E2E33, 1.0f) : HexColor(0xFFFFFF, 1.0f));
-                    rt->FillRoundedRectangle(box_rr, b.Get());
-                    b->SetColor(MakeColor(accent.r, accent.g, accent.b, dk ? 0.85f : 0.90f));
+                if (rt_e > 0.005f) {
+                    float bx_in = (1.0f - rt_e) * 3.0f;
+                    float by_in = (1.0f - rt_e) * 1.2f;
+                    D2D1_RECT_F box_r = MakeRect(
+                        m.rc_rename_box.left + bx_in,
+                        m.rc_rename_box.top + by_in,
+                        m.rc_rename_box.right - bx_in,
+                        m.rc_rename_box.bottom - by_in
+                    );
+                    if (m.is_editing_name || rt_e > 0.02f) {
+                        D2D1_COLOR_F box_bg = dk ? HexColor(0x2E2E33, rt_e) : HexColor(0xFFFFFF, rt_e);
+                        b->SetColor(box_bg);
+                        rt->FillRoundedRectangle(MakeRoundedRect(box_r, 6.5f, 6.5f), b.Get());
+                    }
+                    b->SetColor(MakeColor(accent.r, accent.g, accent.b, (dk ? 0.85f : 0.90f) * rt_e));
                     rt->DrawRoundedRectangle(
                         MakeRoundedRect(
-                            MakeRect(m.rc_rename_box.left + 0.6f, m.rc_rename_box.top + 0.6f,
-                                     m.rc_rename_box.right - 0.6f, m.rc_rename_box.bottom - 0.6f),
+                            MakeRect(box_r.left + 0.6f, box_r.top + 0.6f,
+                                     box_r.right - 0.6f, box_r.bottom - 0.6f),
                             6.0f, 6.0f
                         ),
                         b.Get(), 1.25f
                     );
-                } else {
+                }
+                if (!m.is_editing_name) {
                     const wchar_t *dname = dev.name[0] ? dev.name : Tr(STR_GENERIC_PERIPH);
-                    b->SetColor(pal.text_primary);
+                    D2D1_COLOR_F name_c = pal.text_primary;
+                    if (rt_e > 0.01f) {
+                        name_c.a *= ClampF(1.0f - rt_e * 0.35f, 0.0f, 1.0f);
+                    }
+                    b->SetColor(name_c);
                     rt->DrawText(dname, static_cast<UINT32>(wcslen(dname)), m.fmt_dev_name.Get(),
                                  m.rc_rename_name, b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 }
 
                 bool r_hov = (m.hover_zone == HIT_RENAME_DEVICE);
-                if (m.is_editing_name) {
-                    b->SetColor(r_hov
-                        ? MakeColor(accent.r, accent.g, accent.b, 0.90f)
-                        : accent);
-                    rt->FillRoundedRectangle(MakeRoundedRect(m.rc_rename_btn, 6.5f, 6.5f), b.Get());
-                    b->SetColor(HexColor(0xFFFFFF, 1.0f));
-                    const wchar_t *cf_lbl = Tr(STR_BTN_CONFIRM);
-                    rt->DrawText(cf_lbl, static_cast<UINT32>(wcslen(cf_lbl)), m.fmt_seg.Get(), m.rc_rename_btn, b.Get());
-                } else {
-                    b->SetColor(r_hov
-                        ? MakeColor(accent.r, accent.g, accent.b, dk ? 0.22f : 0.15f)
-                        : (dk ? MakeColor(1, 1, 1, 0.08f) : MakeColor(0, 0, 0, 0.055f)));
-                    rt->FillRoundedRectangle(MakeRoundedRect(m.rc_rename_btn, 6.5f, 6.5f), b.Get());
-                    b->SetColor(r_hov ? accent : pal.text_primary);
+                D2D1_COLOR_F idle_bg = r_hov
+                    ? MakeColor(accent.r, accent.g, accent.b, dk ? 0.22f : 0.15f)
+                    : (dk ? MakeColor(1, 1, 1, 0.08f) : MakeColor(0, 0, 0, 0.055f));
+                D2D1_COLOR_F edit_bg = r_hov
+                    ? MakeColor(accent.r, accent.g, accent.b, 0.90f)
+                    : accent;
+                b->SetColor(LerpColor(idle_bg, edit_bg, rt_e));
+                rt->FillRoundedRectangle(MakeRoundedRect(m.rc_rename_btn, 6.5f, 6.5f), b.Get());
+
+                float rn_a = ClampF(1.0f - rt_e * 1.8f, 0.0f, 1.0f);
+                if (rn_a > 0.01f) {
+                    D2D1_COLOR_F rn_col = r_hov ? accent : pal.text_primary;
+                    rn_col.a *= rn_a;
+                    float rn_dy = -rt_e * 2.5f;
+                    D2D1_RECT_F rn_rc = MakeRect(m.rc_rename_btn.left, m.rc_rename_btn.top + rn_dy,
+                                                 m.rc_rename_btn.right, m.rc_rename_btn.bottom + rn_dy);
+                    b->SetColor(rn_col);
                     const wchar_t *rn_lbl = Tr(STR_BTN_RENAME);
-                    rt->DrawText(rn_lbl, static_cast<UINT32>(wcslen(rn_lbl)), m.fmt_seg.Get(), m.rc_rename_btn, b.Get());
+                    rt->DrawText(rn_lbl, static_cast<UINT32>(wcslen(rn_lbl)), m.fmt_seg.Get(), rn_rc, b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
+
+                float cf_a = ClampF((rt_e - 0.35f) / 0.65f, 0.0f, 1.0f);
+                if (cf_a > 0.01f) {
+                    float cf_dy = (1.0f - rt_e) * 2.5f;
+                    D2D1_RECT_F cf_rc = MakeRect(m.rc_rename_btn.left, m.rc_rename_btn.top + cf_dy,
+                                                 m.rc_rename_btn.right, m.rc_rename_btn.bottom + cf_dy);
+                    b->SetColor(HexColor(0xFFFFFF, cf_a));
+                    const wchar_t *cf_lbl = Tr(STR_BTN_CONFIRM);
+                    rt->DrawText(cf_lbl, static_cast<UINT32>(wcslen(cf_lbl)), m.fmt_seg.Get(), cf_rc, b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 }
 
                 if (m.div_rename_y > 0.0f) {
@@ -953,7 +992,7 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
                 pct_col.a *= step_alpha;
                 b->SetColor(pct_col);
                 rt->DrawText(tbuf, static_cast<UINT32>(wcslen(tbuf)), m.fmt_seg.Get(),
-                             MakeRect(m.rc_alert_step.left + 16.0f, m.rc_alert_step.top, m.rc_alert_step.right - 16.0f, m.rc_alert_step.bottom),
+                             MakeRect(m.rc_alert_step.left + 15.0f, m.rc_alert_step.top, m.rc_alert_step.right - 15.0f, m.rc_alert_step.bottom),
                              b.Get());
 
                 draw_switch(m.rc_alert, m.alert_pos);
@@ -1050,14 +1089,14 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
                 b->SetColor(pal.text_secondary);
                 const wchar_t *size_hdr = Tr(m.style_size_per_device ? STR_TRAY_SIZE : STR_TRAY_SIZE_GLOBAL);
                 rt->DrawText(size_hdr, static_cast<UINT32>(wcslen(size_hdr)), m.fmt_small.Get(),
-                             MakeRect(lbl_l, m.slider_label_y, m.logical_w - 96.0f, m.slider_label_y + 18.0f), b.Get());
+                             MakeRect(lbl_l, m.slider_label_y, m.logical_w - 80.0f, m.slider_label_y + 18.0f), b.Get());
 
                 wchar_t sbuf[32] = {};
                 int pct_lbl = static_cast<int>(roundf(ClampF(cur_scale, 0.0f, kMaxTrayScale) * 100.0f));
                 _snwprintf(sbuf, 31, L"%ls \u00b7 %d%%", DescribeScaleLabel(cur_scale), pct_lbl);
                 b->SetColor(accent);
                 rt->DrawText(sbuf, static_cast<UINT32>(wcslen(sbuf)), m.fmt_right.Get(),
-                             MakeRect(m.logical_w - 108.0f, m.slider_label_y, lbl_r, m.slider_label_y + 18.0f), b.Get());
+                             MakeRect(m.logical_w - 96.0f, m.slider_label_y, lbl_r, m.slider_label_y + 18.0f), b.Get());
 
                 float tl = m.rc_slider_track.left;
                 float tr = m.rc_slider_track.right;
@@ -1261,6 +1300,14 @@ static void StepMenuAnim(MenuState &m) {
     };
     step_val(m.seg_pos, m.seg_target);
     step_val(m.alert_pos, m.alert_target);
+
+    float k_rn = 1.0f - expf(-dt * 28.0f);
+    if (fabsf(m.rename_t - m.rename_target) > 0.006f) {
+        m.rename_t = LerpF(m.rename_t, m.rename_target, k_rn);
+        active = true;
+    } else {
+        m.rename_t = m.rename_target;
+    }
 
     RepaintMenu(m);
     if (!active) {

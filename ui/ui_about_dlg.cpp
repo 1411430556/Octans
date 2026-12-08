@@ -150,17 +150,17 @@ static void EnsureAboutAnimTimer(AboutState &st) {
 static void UpdateAboutLayoutForPhase(AboutState &st, bool reposition_window) {
     bool wide = (st.phase == ABOUT_AVAILABLE);
     st.logical_w = wide ? 412.0f : 376.0f;
-    st.logical_h = wide ? 376.0f : 264.0f;
+    st.logical_h = wide ? 352.0f : 264.0f;
 
     st.card_rc = wide
-        ? MakeRect(20.0f, 102.0f, st.logical_w - 20.0f, 308.0f)
+        ? MakeRect(20.0f, 102.0f, st.logical_w - 20.0f, 284.0f)
         : MakeRect(20.0f, 102.0f, st.logical_w - 20.0f, 196.0f);
     st.notes_rc = wide
-        ? MakeRect(st.card_rc.left + 16.0f, st.card_rc.top + 76.0f,
+        ? MakeRect(st.card_rc.left + 16.0f, st.card_rc.top + 50.0f,
                    st.card_rc.right - 14.0f, st.card_rc.bottom - 10.0f)
         : MakeRect(0.0f, 0.0f, 0.0f, 0.0f);
 
-    float btn_y = wide ? 322.0f : 210.0f;
+    float btn_y = wide ? 298.0f : 210.0f;
     st.sec_btn_rc   = MakeRect(20.0f, btn_y, 132.0f, btn_y + 34.0f);
     st.pri_btn_rc   = MakeRect(142.0f, btn_y, st.logical_w - 20.0f, btn_y + 34.0f);
     st.close_btn_rc = MakeRect(st.logical_w - 38.0f, 10.0f, st.logical_w - 10.0f, 38.0f);
@@ -996,23 +996,7 @@ static void RenderAboutToDC(AboutState &st, HDC target_dc, const RECT *override_
                     st, rt, st.card_rc.top + 12.0f, st.card_rc.top + 35.0f,
                     st.status_line, st_col, 4, b.Get());
 
-                /* Soft tinted advisory pill */
-                D2D1_RECT_F warn_rc = MakeRect(
-                    st.card_rc.left + 16.0f, st.card_rc.top + 40.0f,
-                    st.card_rc.right - 16.0f, st.card_rc.top + 63.0f);
-                D2D1_ROUNDED_RECT warn_rr = MakeRoundedRect(warn_rc, 6.5f, 6.5f);
-                b->SetColor(st.is_dark ? HexColor(0xFF5C6C, 0.11f) : HexColor(0xF43F5E, 0.07f));
-                rt->FillRoundedRectangle(warn_rr, b.Get());
-                b->SetColor(st.is_dark ? HexColor(0xFF5C6C, 0.20f) : HexColor(0xF43F5E, 0.14f));
-                rt->DrawRoundedRectangle(warn_rr, b.Get(), 1.0f);
-
-                const wchar_t *update_warn = Tr(STR_ABOUT_AVAIL_WARN);
-                b->SetColor(st.is_dark ? HexColor(0xFF8390, 1.0f) : HexColor(0xD92D46, 1.0f));
-                rt->DrawText(update_warn, static_cast<UINT32>(wcslen(update_warn)), st.fmt_detail.Get(),
-                             MakeRect(warn_rc.left + 6.0f, warn_rc.top + 3.0f, warn_rc.right - 6.0f, warn_rc.bottom - 2.0f),
-                             b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-
-                float div_y = st.card_rc.top + 70.0f;
+                float div_y = st.card_rc.top + 42.0f;
                 b->SetColor(pal.card_border);
                 rt->DrawLine(MakePt(st.card_rc.left + 16.0f, div_y),
                              MakePt(st.card_rc.right - 16.0f, div_y), b.Get(), 1.0f);

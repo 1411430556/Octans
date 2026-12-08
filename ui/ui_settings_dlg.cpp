@@ -25,8 +25,8 @@ struct SettingsState {
     HWND hwnd = nullptr;
     HWND owner = nullptr;
     UINT dpi = 96;
-    float logical_w = 344.0f;
-    float logical_h = 304.0f;
+    float logical_w = 280.0f;
+    float logical_h = 334.0f;
 
     bool ready_for_dismiss = false;
     bool done = false;
@@ -77,13 +77,13 @@ static D2D1_COLOR_F LerpColorS(const D2D1_COLOR_F &a, const D2D1_COLOR_F &b, flo
 }
 
 static void LayoutSettings(SettingsState &s) {
-    const float w = 344.0f;
+    const float w = 280.0f;
     s.logical_w = w;
 
     s.rc_header   = MakeRect(0.0f, 0.0f, w, 46.0f);
     s.rc_close    = MakeRect(w - 38.0f, 10.0f, w - 10.0f, 38.0f);
 
-    const float pad_x = 16.0f;
+    const float pad_x = 14.0f;
     const float card_l = pad_x;
     const float card_r = w - pad_x;
 
@@ -92,27 +92,27 @@ static void LayoutSettings(SettingsState &s) {
     s.rc_gen_card    = MakeRect(card_l, y, card_r, y + row_h * 2.0f);
     s.rc_autostart   = MakeRect(card_l + 4.0f, y + 4.0f, card_r - 4.0f, y + row_h - 2.0f);
     s.rc_auto_update = MakeRect(card_l + 4.0f, y + row_h + 2.0f, card_r - 4.0f, y + row_h * 2.0f - 4.0f);
-    y += row_h * 2.0f + 34.0f;
+    y += row_h * 2.0f + 32.0f;
 
-    /* 2 rows x 3 columns language selector grid inside its own rounded card */
-    float cell_pad = 8.0f;
+    /* 3 rows x 2 columns language selector grid inside its own rounded card */
+    float cell_pad = 7.0f;
     float col_gap = 6.0f;
     float row_gap = 6.0f;
-    float cell_h = 32.0f;
+    float cell_h = 30.0f;
     float inner_w = (card_r - card_l) - cell_pad * 2.0f;
-    float cell_w = (inner_w - col_gap * 2.0f) / 3.0f;
-    float card_h = cell_pad * 2.0f + cell_h * 2.0f + row_gap;
+    float cell_w = (inner_w - col_gap) / 2.0f;
+    float card_h = cell_pad * 2.0f + cell_h * 3.0f + row_gap * 2.0f;
     s.rc_lang_card = MakeRect(card_l, y, card_r, y + card_h);
 
     for (int i = 0; i < UI_LANG_COUNT; ++i) {
-        int row = i / 3;
-        int col = i % 3;
+        int row = i / 2;
+        int col = i % 2;
         float x0 = card_l + cell_pad + static_cast<float>(col) * (cell_w + col_gap);
         float y0 = y + cell_pad + static_cast<float>(row) * (cell_h + row_gap);
         s.rc_lang[i] = MakeRect(x0, y0, x0 + cell_w, y0 + cell_h);
     }
 
-    s.logical_h = y + card_h + 18.0f;
+    s.logical_h = y + card_h + 16.0f;
 }
 
 static bool EnsureSettingsResources(SettingsState &s) {
@@ -243,11 +243,11 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
 
             /* Header title + horizontal sliders icon */
             b->SetColor(accent);
-            DrawSettingsSlidersGlyph(rt, b.Get(), s.round_stroke.Get(), 24.0f, 24.0f, 5.8f);
+            DrawSettingsSlidersGlyph(rt, b.Get(), s.round_stroke.Get(), 22.0f, 24.0f, 5.8f);
             b->SetColor(pal.text_primary);
             const wchar_t *hdr_txt = Tr(STR_SETTINGS);
             rt->DrawText(hdr_txt, static_cast<UINT32>(wcslen(hdr_txt)), s.fmt_title.Get(),
-                         MakeRect(36.0f, 10.0f, s.rc_close.left - 8.0f, 38.0f), b.Get());
+                         MakeRect(34.0f, 10.0f, s.rc_close.left - 8.0f, 38.0f), b.Get());
 
             /* Top-right close 'X' button */
             {
@@ -269,7 +269,7 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
             b->SetColor(pal.text_secondary);
             const wchar_t *sec1 = Tr(STR_SETTINGS_GENERAL);
             rt->DrawText(sec1, static_cast<UINT32>(wcslen(sec1)), s.fmt_sec.Get(),
-                         MakeRect(20.0f, 46.0f, s.logical_w - 20.0f, 64.0f), b.Get());
+                         MakeRect(18.0f, 46.0f, s.logical_w - 18.0f, 64.0f), b.Get());
 
             auto draw_card = [&](const D2D1_RECT_F &rc) {
                 if (!dk) {
@@ -294,10 +294,10 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                 }
                 b->SetColor(pal.text_primary);
                 rt->DrawText(title, static_cast<UINT32>(wcslen(title)), s.fmt_item.Get(),
-                             MakeRect(r.left + 10.0f, r.top + 6.0f, r.right - 52.0f, r.top + 25.0f), b.Get());
+                             MakeRect(r.left + 10.0f, r.top + 6.0f, r.right - 50.0f, r.top + 25.0f), b.Get());
                 b->SetColor(pal.text_muted);
                 rt->DrawText(desc, static_cast<UINT32>(wcslen(desc)), s.fmt_sub.Get(),
-                             MakeRect(r.left + 10.0f, r.top + 24.0f, r.right - 52.0f, r.bottom - 5.0f), b.Get());
+                             MakeRect(r.left + 10.0f, r.top + 24.0f, r.right - 50.0f, r.bottom - 5.0f), b.Get());
 
                 float ap = ClampF(pos, 0.0f, 1.0f);
                 float sw_w = 34.0f, sw_h = 19.0f;
@@ -324,9 +324,9 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
             /* Section 2: Interface Language Card */
             b->SetColor(pal.text_secondary);
             const wchar_t *sec2 = Tr(STR_SETTINGS_LANGUAGE);
-            float sec2_y = s.rc_gen_card.bottom + 14.0f;
+            float sec2_y = s.rc_gen_card.bottom + 12.0f;
             rt->DrawText(sec2, static_cast<UINT32>(wcslen(sec2)), s.fmt_sec.Get(),
-                         MakeRect(20.0f, sec2_y, s.logical_w - 20.0f, sec2_y + 18.0f), b.Get());
+                         MakeRect(18.0f, sec2_y, s.logical_w - 18.0f, sec2_y + 18.0f), b.Get());
 
             draw_card(s.rc_lang_card);
 

@@ -21,13 +21,13 @@ static constexpr float kPanelPadBottom = 12.0f;
 static constexpr float kHeaderH        = 30.0f;
 static constexpr float kHeaderGap      = 10.0f;
 static constexpr float kCardW          = 152.0f;
-static constexpr float kCardH          = 134.0f;
+static constexpr float kCardH          = 146.0f;
 static constexpr float kCardGap        = 12.0f;
 static constexpr float kFooterGap      = 10.0f;
 static constexpr float kFooterH        = 26.0f;
 static constexpr float kCardRadius     = 16.0f;
 static constexpr float kPanelRadius    = 8.0f;  /* Matches Win11 DWMWCP_ROUND seamlessly */
-static constexpr float kMaxGridViewH   = 356.0f; /* ~2.55 rows before scrolling */
+static constexpr float kMaxGridViewH   = 382.0f; /* ~2.55 rows before scrolling */
 
 struct CardAnim {
     char id[64];
@@ -1224,9 +1224,9 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                 }
             }
 
-            /* Battery Visual Widget — adapts smoothly to Octans / Nebula / Pulsar */
+            /* Battery Visual Widget — adapts smoothly to Octans / Nebula / Pulsar / Quasar */
             float cx = card_cx;
-            float ring_cy = cr.top + 39.0f;
+            float ring_cy = cr.top + 45.0f;
             float ring_r = 25.5f;
             float ring_stroke = 5.4f;
             float frac = (d.battery_percent >= 0) ? ClampF(g_panel.anims[i].display_pct / 100.0f, 0.0f, 1.0f) : 0.0f;
@@ -1399,13 +1399,13 @@ static void RenderPanel(HDC paint_dc = nullptr) {
             } else {
                 _snwprintf(pct_buf, 15, L"%d%%", static_cast<int>(roundf(g_panel.anims[i].display_pct)));
             }
-            D2D1_RECT_F pct_rc = MakeRect(cr.left + 8.0f, cr.top + 70.0f, cr.right - 8.0f, cr.top + 95.0f);
+            D2D1_RECT_F pct_rc = MakeRect(cr.left + 8.0f, cr.top + 76.0f, cr.right - 8.0f, cr.top + 101.0f);
             set_card_col(muted ? pal.text_muted : pal.text_primary);
             DrawTabularText(ctx, pct_buf, g_panel.fmt_percent.Get(), pct_rc, brush.Get());
 
             /* Single-line ellipsized device name */
             const wchar_t *name = d.name[0] ? d.name : Tr(STR_UNKNOWN_DEVICE);
-            D2D1_RECT_F name_rc = MakeRect(cr.left + 10.0f, cr.top + 95.5f, cr.right - 10.0f, cr.top + 112.5f);
+            D2D1_RECT_F name_rc = MakeRect(cr.left + 10.0f, cr.top + 101.5f, cr.right - 10.0f, cr.top + 118.5f);
             set_card_col(muted ? pal.text_secondary : pal.text_primary, muted ? 0.85f : 0.94f);
             ctx->DrawText(name, static_cast<UINT32>(wcslen(name)), g_panel.fmt_name.Get(), name_rc, brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 
@@ -1413,7 +1413,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
             wchar_t sub_lbl[48] = {};
             int sem_kind = 0;
             FormatSubLabel(d, sub_lbl, 48, &sem_kind);
-            D2D1_RECT_F sub_lbl_rc = MakeRect(cr.left + 8.0f, cr.top + 112.5f, cr.right - 8.0f, cr.top + 127.5f);
+            D2D1_RECT_F sub_lbl_rc = MakeRect(cr.left + 8.0f, cr.top + 118.5f, cr.right - 8.0f, cr.top + 133.5f);
             if (sem_kind == 1) {
                 set_card_col(pal.ring_low, 0.94f);
             } else if (sem_kind == 2) {
