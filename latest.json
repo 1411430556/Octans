@@ -1,9 +1,9 @@
 {
-  "version": "1.2.39",
-  "notes": "修复同型号多只 2.4G 外设（如两只北通手柄）被合并成单张卡片的问题，优化雷蛇巴塞利斯蛇 V3 Pro 35K 等 2.4G 鼠标使用中偶发误报休眠，减少开机自启重复写注册表。新增首席玩家 NEO108 V2、英菲克 M9（2.4G）与 RK R87 Pro V2（2.4G）电量支持。",
-  "sha256": "4600A0FE08106D43AB1A34E4CD3B0277DE981F99881F8D1B22E403808FCFBE7C",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v1.2.39/Octans-Setup-v1.2.39.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v1.2.39/Octans-Setup-v1.2.39.exe",
+  "version": "2.0.0",
+  "notes": "Octans v2.0.0 重磅更新：新增 Quasar 托盘样式与第 4 套数字布局，推出支持 6 国语言的独立原生设置页（支持首次自动识语、开机自启动与自动检查更新开关）、卡片化右键设备设置及贴边停靠/位置记忆；新增 Apple AirPods / Beats 蓝牙分部件电量读取（左耳/右耳/充电盒），新增支持 AULA G9 / Metapanda M6 8K / HERO 68 XS / NuPhy WH80 / AKG N9 / Astro A50 / 8BitDo Ultimate 2 / Arbiter Akitsu 等 20+ 品牌外设，并修复前行者 S9 有线、西伯利亚 X7 充电、HECATE G5 Max 冷启动与 CompX 充电读数等兼容性问题。",
+  "sha256": "2405B6776F7B089B7354509D502481EF1350C56CF4F313C560C39F0244F76A0E",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.0.0/Octans-Setup-v2.0.0.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.0.0/Octans-Setup-v2.0.0.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }

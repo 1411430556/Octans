@@ -19,7 +19,7 @@ extern "C" {
  * - UI -> Backend callbacks (octans_backend_ops_t) must return quickly without blocking
  *   the UI render/message thread on HID I/O; backend dispatches async work internally.
  */
-#define OCTANS_UI_API_VERSION 1
+#define OCTANS_UI_API_VERSION 2
 
 /** Peripheral category used by UI to render device vector glyphs. */
 typedef enum octans_device_kind {
@@ -67,8 +67,13 @@ typedef struct octans_device_view {
     uint16_t voltage_mv;               /**< Millivolts, or 0 if unavailable. */
     int8_t signal_percent;             /**< 0..100 RF signal quality, or -1 if unavailable. */
     uint8_t is_low_battery;            /**< 1 if battery_percent >= 0 && <= 10, else 0. */
-    uint8_t is_estimated;              /**< 1 if derived from voltage curve or coarse step. */
+    uint8_t is_estimated;              /**< 1 if estimated from voltage curve or coarse step. */
     uint64_t updated_ms;               /**< GetTickCount64() timestamp of last valid sample. */
+    int8_t battery_left;               /**< Left earbud percent, -1 when not reported. */
+    int8_t battery_right;              /**< Right earbud percent, -1 when not reported. */
+    int8_t battery_case;               /**< Charging case percent, -1 when not reported. */
+    uint8_t battery_parts;             /**< 1 when the component levels above are populated. */
+    uint8_t reserved_pad[3];           /**< Keeps the struct word-aligned for future additions. */
 } octans_device_view_t;
 
 /** Callbacks provided by the backend for UI-initiated actions. */

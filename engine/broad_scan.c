@@ -185,7 +185,7 @@ static size_t select_candidates(const octans_hid_info_t *info,
     } else if (up == 0xFF02u && out_l >= 64u && in_l >= 64u) {
         out[n++] = VAR_JIELI_TLV;
         out[n++] = VAR_KB_SEMICO_AA55;
-    } else if (up == 0xFF0Au && u == 0x0001u && out_l >= 64u && in_l >= 64u) {
+    } else if (up == 0xFF0Au && u == 0x0001u && out_l >= 64u && in_l >= 64u && info->vid != 0x36F9u) {
         out[n++] = VAR_INDEP_DARMOSHARK_NORDIC;
     } else if ((up == 0xFFFFu || up == 0xFFA0u) && feat_l >= 65u) {
         out[n++] = VAR_SINO_65B;

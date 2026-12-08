@@ -14,7 +14,7 @@ extern "C" {
 
 typedef struct octans_bt_battery {
     wchar_t name[64];
-    wchar_t instance_id[128];
+    wchar_t instance_id[256]; /**< Full PnP instance id; BTHENUM service nodes exceed 128 chars. */
     char mac[16];             /**< Normalized 12-hex lowercase BT/BLE address if parsed */
     int8_t battery_percent;   /**< 0..100, or -1 if absent/zero */
     int has_property;
@@ -37,6 +37,12 @@ int octans_bt_is_live_connected(int winrt_conn,
                                 int classic_conn,
                                 int pnp_conn,
                                 int battery_val);
+
+/**
+ * Three-source live connection check (WinRT + Classic bthprops + PnP) for a known
+ * 48-bit Bluetooth address. Conservative: returns 0 when all three sources are unknown.
+ */
+int octans_bt_query_addr_connected(uint64_t addr, int pnp_conn);
 
 /**
  * Infer peripheral category (gamepad / mouse / keyboard / earbuds / headset / speaker / stylus)

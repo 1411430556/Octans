@@ -50,6 +50,16 @@ enum TrayStyle : uint8_t {
     TRAY_STYLE_QUASAR = 3  /* Scheme 4: 12-segment precision dial (panel) + hollow outline with centered hero digits (tray) */
 };
 
+enum UiLanguage : uint8_t {
+    UI_LANG_ZH_CN = 0,
+    UI_LANG_ZH_TW = 1,
+    UI_LANG_EN    = 2,
+    UI_LANG_JA    = 3,
+    UI_LANG_KO    = 4,
+    UI_LANG_RU    = 5,
+    UI_LANG_COUNT = 6
+};
+
 enum MenuMode : uint8_t {
     MENU_MODE_TRAY          = 0, /* Right-click on taskbar tray icon: full menu */
     MENU_MODE_PANEL_DEVICE  = 1, /* Right-click on a device card in flyout: Pin/Unpin + Rename only */
@@ -300,6 +310,7 @@ struct UiState {
     bool refresh_pending = false;
     uint64_t last_inactive_hide_ms = 0;
     TrayStyle tray_style = TRAY_STYLE_OCTANS;
+    UiLanguage language = UI_LANG_ZH_CN;
     float tray_scale = 0.0f;
     bool has_custom_panel_pos = false;
     int custom_panel_x = 0;
@@ -410,8 +421,10 @@ void ActionRenameDeviceInline(int device_index, const wchar_t *raw_name);
 void ActionToggleTrayStyle(TrayStyle style);
 void ActionSetTrayScale(float scale);
 void ActionSavePanelPosition(int x, int y);
+void ActionResetPanelPosition();
 void ActionToggleAutostart();
 void ActionToggleAutoCheckUpdates();
+void ActionSetLanguage(UiLanguage lang);
 void ActionShowAboutDialog();
 void ActionRunDemoAction(int action_id);
 void ActionRequestQuit();

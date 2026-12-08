@@ -24,6 +24,10 @@ void TrayHandleTaskbarCreated();
 /* Query screen anchor point for a specific tray icon uID (0 = first active icon, falls back to cursor). */
 POINT TrayGetAnchorPoint(UINT tray_uid = 0);
 
+/* Resolve taskbar-visible anchor point (prefers unpinned Octans logo, else pinned icon on taskbar,
+ * else overflow/chevron area when all icons are inside the overflow popup). */
+bool TrayGetTaskbarAnchorPoint(POINT *out_pt);
+
 /* Resolve which device index in UiState::devices corresponds to a clicked tray icon uID (-1 if fallback/none). */
 int TrayFindDeviceIndexForUid(UINT tray_uid);
 

@@ -81,12 +81,14 @@ if ($DebugBuild) {
 $LibSources = @(
     "ui_theme.cpp",
     "ui_fonts.cpp",
+    "ui_i18n.cpp",
     "ui_brand.cpp",
     "ui_glyphs.cpp",
     "ui_tray.cpp",
     "ui_rename_dlg.cpp",
     "ui_updater.cpp",
     "ui_about_dlg.cpp",
+    "ui_settings_dlg.cpp",
     "ui_menu.cpp",
     "ui_panel.cpp",
     "ui_api.cpp"

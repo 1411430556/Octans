@@ -9,7 +9,7 @@ static constexpr size_t kMockPoolSize = 7;
 
 struct MockBackend {
     octans_device_view_t pool[kMockPoolSize] = {};
-    size_t active_count = 4; /* Cycles: 4 (主力全套) -> 7 (全品类7种) -> 2 -> 1 -> 0 -> 4 */
+    size_t active_count = 7; /* Cycles: 7 (全电量状态 + 全品类) -> 4 -> 2 -> 1 -> 0 -> 7 */
     int autostart = 1;
     bool is_dark = true;
     bool sim_phase = false;
@@ -18,16 +18,14 @@ struct MockBackend {
 
 static MockBackend g_mock;
 
-/* Realistic single-PC wireless desk setup aligned with Octans backend supported device matrix:
- * Default 4 cards (each a distinct peripheral category — zero duplicate mouse/keyboard):
- *   1. Mouse    : Logitech GPW4 鹰眼 (HID++ 2.0, 2.4G, 78%, normal)
- *   2. Keyboard : Keychron Q1 Pro    (Keychron 2.4G, 92%, charging)
- *   3. Headset  : HyperX Cloud III S (HyperX Gen3 2.4G, 16%, low battery alert)
- *   4. Gamepad  : Xbox Elite 2 手柄   (XInput/BT, ~64%, estimated)
- * Press 'C' to expand to 7 devices covering all Bluetooth / Standard HID fallback kinds:
- *   5. Earbuds  : AirPods Pro 2      (Bluetooth HFP/BLE, 85%, normal)
- *   6. Stylus   : Surface Slim Pen 2 (Standard HID 0x0D, 46%, sleeping)
- *   7. Speaker  : JBL Flip 6 音箱     (Bluetooth, offline) */
+/* Realistic wireless desk setup covering ALL 7 battery/power states across all device kinds:
+ *   1. Mouse    : Logitech GPW4 鹰眼 (2.4G, 78%, normal green)
+ *   2. Keyboard : Keychron Q1 Pro    (2.4G, 92%, charging sky-blue + lightning)
+ *   3. Headset  : HyperX Cloud III S (2.4G, 8%, low battery coral-red <=10%)
+ *   4. Gamepad  : Xbox Elite 2 手柄   (BT, ~28%, medium warm-amber 11%-40% estimated)
+ *   5. Earbuds  : AirPods Pro 2      (BT, 100%, full emerald-green)
+ *   6. Stylus   : Surface Slim Pen 2 (HID, 46%, sleeping muted gray)
+ *   7. Speaker  : JBL Flip 6 音箱     (BT, --, offline muted gray) */
 static void FillMockDevices(MockBackend &m) {
     uint64_t now = GetTickCount64();
 
@@ -71,7 +69,7 @@ static void FillMockDevices(MockBackend &m) {
         d.updated_ms = now;
     }
 
-    /* 3. 无线耳机: HyperX Cloud III S (后端内置 HyperX 2.4G, 低电量警示) */
+    /* 3. 无线耳机: HyperX Cloud III S (后端内置 HyperX 2.4G, 低电量告警 <=10%) */
     {
         octans_device_view_t &d = m.pool[2];
         d = {};
@@ -83,15 +81,15 @@ static void FillMockDevices(MockBackend &m) {
         d.kind = OCTANS_DEV_HEADSET;
         d.conn = OCTANS_CONN_DONGLE_24G;
         d.power_state = OCTANS_PWR_DISCHARGING;
-        d.battery_percent = 16;
-        d.voltage_mv = 3580;
+        d.battery_percent = 8;
+        d.voltage_mv = 3450;
         d.signal_percent = 91;
-        d.is_low_battery = 0;
+        d.is_low_battery = 1;
         d.is_estimated = 0;
         d.updated_ms = now;
     }
 
-    /* 4. 无线手柄: Xbox Elite 2 (后端内置 XInput/蓝牙, 估算电量) */
+    /* 4. 无线手柄: Xbox Elite 2 (后端内置 XInput/蓝牙, 中等电量 + 估算标识) */
     {
         octans_device_view_t &d = m.pool[3];
         d = {};
@@ -103,15 +101,15 @@ static void FillMockDevices(MockBackend &m) {
         d.kind = OCTANS_DEV_GAMEPAD;
         d.conn = OCTANS_CONN_BLUETOOTH;
         d.power_state = OCTANS_PWR_DISCHARGING;
-        d.battery_percent = 64;
-        d.voltage_mv = 3920;
+        d.battery_percent = 28;
+        d.voltage_mv = 3680;
         d.signal_percent = -1;
         d.is_low_battery = 0;
         d.is_estimated = 1;
         d.updated_ms = now;
     }
 
-    /* 5. 真无线耳机: AirPods Pro 2 (Windows 系统蓝牙 DEVPKEY 通道) */
+    /* 5. 真无线耳机: AirPods Pro 2 (Windows 系统蓝牙 DEVPKEY 通道, 已充满) */
     {
         octans_device_view_t &d = m.pool[4];
         d = {};
@@ -120,12 +118,16 @@ static void FillMockDevices(MockBackend &m) {
         wcsncpy(d.brand, L"Apple", 31);
         d.kind = OCTANS_DEV_EARBUDS;
         d.conn = OCTANS_CONN_BLUETOOTH;
-        d.power_state = OCTANS_PWR_DISCHARGING;
-        d.battery_percent = 85;
+        d.power_state = OCTANS_PWR_FULL;
+        d.battery_percent = 100;
         d.voltage_mv = 0;
         d.signal_percent = -1;
         d.is_low_battery = 0;
         d.is_estimated = 0;
+        d.battery_left = 90;
+        d.battery_right = 85;
+        d.battery_case = 70;
+        d.battery_parts = 1;
         d.updated_ms = now - 15000ULL;
     }
 
@@ -248,12 +250,12 @@ static void DemoSimulateDrainCharge() {
         g_mock.pool[1].power_state = OCTANS_PWR_CHARGING;
         g_mock.pool[1].voltage_mv = 4180;
 
-        g_mock.pool[2].battery_percent = 16;
-        g_mock.pool[2].voltage_mv = 3580;
-        g_mock.pool[2].is_low_battery = 0;
+        g_mock.pool[2].battery_percent = 8;
+        g_mock.pool[2].voltage_mv = 3450;
+        g_mock.pool[2].is_low_battery = 1;
 
-        g_mock.pool[3].battery_percent = 64;
-        g_mock.pool[3].voltage_mv = 3920;
+        g_mock.pool[3].battery_percent = 28;
+        g_mock.pool[3].voltage_mv = 3680;
         g_mock.pool[3].is_low_battery = 0;
     }
     for (size_t i = 0; i < 4; ++i) g_mock.pool[i].updated_ms = now;
@@ -277,11 +279,11 @@ static void DemoToggleTheme() {
 }
 
 static void DemoCycleCount() {
-    if (g_mock.active_count == 4) g_mock.active_count = 7;
-    else if (g_mock.active_count == 7) g_mock.active_count = 2;
+    if (g_mock.active_count == 7) g_mock.active_count = 4;
+    else if (g_mock.active_count == 4) g_mock.active_count = 2;
     else if (g_mock.active_count == 2) g_mock.active_count = 1;
     else if (g_mock.active_count == 1) g_mock.active_count = 0;
-    else g_mock.active_count = 4;
+    else g_mock.active_count = 7;
     PushMockSnapshot();
 }
 

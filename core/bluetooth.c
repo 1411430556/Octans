@@ -438,6 +438,15 @@ int octans_bt_is_live_connected(int winrt_conn,
     return 1;
 }
 
+int octans_bt_query_addr_connected(uint64_t addr, int pnp_conn) {
+    if (addr == 0u) return (pnp_conn == 1) ? 1 : 0;
+    int winrt_conn = bt_winrt_query_conn(addr, 0, NULL);
+    int classic_conn = bt_classic_query_conn(addr, NULL);
+    if (winrt_conn < 0) winrt_conn = bt_winrt_query_conn(addr, 1, NULL);
+    if (winrt_conn < 0 && classic_conn < 0 && pnp_conn < 0) return 0;
+    return octans_bt_is_live_connected(winrt_conn, classic_conn, pnp_conn, 100);
+}
+
 static int name_is_earbuds(const wchar_t *name) {
     static const wchar_t *const kBuds[] = {
         L"airpods", L"earbud", L"buds", L"tws", L"freebuds", L"enco", L"wf-1000", L"pods"
@@ -761,8 +770,8 @@ size_t octans_bt_enumerate(octans_bt_battery_t *out, size_t max_count) {
 
         octans_bt_battery_t item;
         memset(&item, 0, sizeof(item));
-        wcsncpy(item.instance_id, g->batt_inst_id, 127);
-        item.instance_id[127] = L'\0';
+        wcsncpy(item.instance_id, g->batt_inst_id, 255);
+        item.instance_id[255] = L'\0';
         strncpy(item.mac, g->mac, sizeof(item.mac) - 1);
         item.mac[sizeof(item.mac) - 1] = '\0';
         wcsncpy(item.name, display_name, 63);

@@ -237,6 +237,16 @@ void octans_proto_build_epos_h3pro(int is_wired, uint8_t out107[107]);
 int octans_proto_parse_epos_h3pro(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out);
 
 void octans_proto_build_hecate_headset(uint8_t report_id, uint8_t cmd, uint8_t out64[64]);
+void octans_proto_build_hecate_led_init(uint8_t out64[64]);
+int octans_proto_hecate_g5_max_is_led_iface(const octans_hid_info_t *info,
+                                            const octans_hid_info_t *sib);
+void octans_proto_hecate_g5_max_wake_reset(void);
+void octans_proto_hecate_g5_max_wake_sync(const octans_hid_info_t *all_ifaces,
+                                          size_t all_iface_count);
+int octans_proto_hecate_g5_max_wake_should_send(const octans_hid_info_t *info,
+                                                const octans_hid_info_t *all_ifaces,
+                                                size_t all_iface_count);
+void octans_proto_hecate_g5_max_wake_mark_sent(const octans_hid_info_t *info);
 int octans_proto_parse_hecate_headset(const uint8_t *buf, size_t len, uint8_t expected_rid, octans_proto_reading_t *out);
 int octans_proto_parse_hecate_g5_max(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_hecate_tws(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
@@ -275,6 +285,7 @@ int octans_proto_parse_moondrop_gm01(const uint8_t *buf, size_t len, uint8_t cmd
 int octans_proto_parse_gamesir_c2(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_gamesir_n2l(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_gamesir_sn(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_aula_g9(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_msi_versa(const uint8_t *buf, size_t len, uint16_t pid, octans_proto_reading_t *out);
 int octans_proto_parse_cm_mm712(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_delux_m800(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
@@ -293,6 +304,10 @@ int octans_proto_parse_ikf_linkcodec(const uint8_t *buf, size_t len, octans_prot
 int octans_proto_parse_valkyrie_par(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_eweadn_s9(uint8_t page, uint8_t out64[64]);
 int octans_proto_decode_eweadn_s9_power(uint8_t raw, octans_proto_reading_t *out);
+int octans_proto_apply_eweadn_s9_result(const char *model_name,
+                                        uint8_t power_raw,
+                                        int is_wired,
+                                        octans_proto_reading_t *out);
 void octans_proto_build_eweadn_freq(int scheme_c, uint8_t out65[65]);
 int octans_proto_parse_eweadn_freq(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_eweadn_x23se(const uint8_t *buf, size_t len, int scheme_c, octans_proto_reading_t *out);
@@ -309,6 +324,90 @@ int octans_proto_parse_indep(const uint8_t *buf,
                              size_t len,
                              octans_proto_variant_t var,
                              octans_proto_reading_t *out);
+
+/* ---- Exact-receiver vendor status readers (pure, hardware-independent) ---- */
+
+/* USB-cable GET_FUNC report: unnumbered 64-byte reply with an 8-bit sum over bytes 4..63. */
+void octans_proto_build_nuphy_wh80(uint8_t out65[65]);
+int octans_proto_parse_nuphy_wh80(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+
+/* 2.4G status reply carries coarse level, cell voltage and an on-dock flag. */
+void octans_proto_build_roccat_syn(uint8_t out65[65]);
+int octans_proto_parse_roccat_syn(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_roccat_syn_mv_to_percent(uint16_t mv);
+
+void octans_proto_build_icarus_v2(uint8_t out64[64]);
+int octans_proto_parse_icarus_v2(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_ajazz_nearlink(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+
+/* Airoha RACE battery attribute 0x0CD6, fetched from a length-bounded input report. */
+void octans_proto_build_akg_n9(uint8_t out62[62]);
+int octans_proto_parse_akg_n9(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+
+/* 65B feature status on the shared 373E vendor id; A0 = asleep, A1/A2 = answered. */
+void octans_proto_build_arbiter_akitsu(uint8_t out65[65]);
+int octans_proto_parse_arbiter_akitsu(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+
+/* 64B BLK status frame: state 02 = discharge, state 00 (level > 1) = external power. */
+void octans_proto_build_xiberia_blk(uint8_t out64[64]);
+int octans_proto_parse_xiberia_blk(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+
+/* Razer command status: only 02 (OK) carries a fresh battery level. */
+int octans_proto_razer_status_is_level(uint8_t status);
+
+/* ---- Read-only status queries on one exact collection per receiver / cable ---- */
+
+/* NGENUITY2 getter 0x51: 64-byte unnumbered interrupt frames, [4] level, [5] charge state. */
+void octans_proto_build_hyperx_haste_og(uint8_t out65[65]);
+int octans_proto_parse_hyperx_haste_og(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+
+/* 21-byte feature status 51 06 with a four-byte device signature. */
+void octans_proto_build_machenike_l7(uint8_t out21[21]);
+int octans_proto_parse_machenike_l7(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+
+/* Keyboard status on FFA0: 81 04 0A asks, 02 04 03 0A answers; 02 04 C0 is unavailable. */
+void octans_proto_build_8bitdo_retro87(uint8_t cmd, uint8_t out64[64]);
+int octans_proto_parse_8bitdo_retro87(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_8bitdo_link(const uint8_t *buf, size_t len, int *linked);
+
+/* AW920H dongle: output 06 C0 0A, input 07 C0 0A 09, byte 13 = XOR of bytes 3..12. */
+void octans_proto_build_alienware_aw920h(uint8_t out62[62]);
+int octans_proto_parse_alienware_aw920h(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+
+/* 32-byte feature status 05 15: [9] level, [10] charging, [11] full, [12] wireless link. */
+void octans_proto_build_sprime_pm1(uint8_t out32[32]);
+int octans_proto_parse_sprime_pm1(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+
+/* Base-station vendor channel: status 54, battery 7C, and the Gen 3 fallback UI read 72. */
+void octans_proto_build_astro_legacy(uint8_t cmd, const uint8_t *payload, size_t plen,
+                                     int no_report_id, uint8_t out64[64]);
+int octans_proto_parse_astro_legacy_status(const uint8_t *buf, size_t len,
+                                           int *docked, int *linked);
+int octans_proto_parse_astro_legacy_battery(const uint8_t *buf, size_t len, int docked,
+                                            octans_proto_reading_t *out);
+int octans_proto_parse_astro_legacy_ui(const uint8_t *buf, size_t len,
+                                       octans_proto_reading_t *out);
+
+/* ---- Third batch: exact-collection status readers ---- */
+
+/* Passive A0 <raw> 07 telemetry with a linear raw-to-percent fit. */
+int octans_proto_parse_msi_gm41(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+
+/* 55 65 <level> <state> headset frames on two different receiver families. */
+int octans_proto_parse_mchose_blk(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_aula_a7pro(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+
+/* 05 24 FA 48 status query; the reply carries a raw cell voltage and a charge flag. */
+void octans_proto_build_niceboy_mw400(uint8_t out33[33]);
+int octans_proto_parse_niceboy_mw400(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+
+/* B5 05 status page; chunk 94 and the 67 heartbeat both carry a level. */
+void octans_proto_build_fantech_raigor(uint8_t out8[8]);
+int octans_proto_parse_fantech_raigor(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+
+/* 81 04 21 01 00 00 06 vendor status; byte 18 of the 02 04 reply is the percent. */
+void octans_proto_build_8bitdo_ult2(uint8_t out64[64]);
+int octans_proto_parse_8bitdo_ult2(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 
 /* ---- Live HID transport runner ---- */
 
@@ -344,6 +443,9 @@ int octans_proto_query_iface_ex(const proto_entry_t *e,
                                 uint32_t listen_ms,
                                 int debug_log,
                                 octans_proto_reading_t *out);
+void octans_proto_init_reading_from_entry(const proto_entry_t *e,
+                                          const octans_hid_info_t *info,
+                                          octans_proto_reading_t *out);
 
 #ifdef __cplusplus
 }

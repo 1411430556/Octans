@@ -1,4 +1,5 @@
 #include "ui_internal.h"
+#include "ui_i18n.h"
 #include "ui_theme.h"
 #include "ui_fonts.h"
 #include "ui_tray.h"
@@ -69,6 +70,14 @@ static void LoadUiConfig() {
     g_state.custom_panel_y = _wtoi(pos_w);
 
     g_state.auto_check_updates = (GetPrivateProfileIntW(L"UI", L"AutoCheckUpdates", 0, ini) != 0);
+    wchar_t lang_w[16] = {};
+    GetPrivateProfileStringW(L"UI", L"Language", L"", lang_w, 16, ini);
+    UiLanguage parsed_lang = UI_LANG_ZH_CN;
+    if (lang_w[0] && ParseLanguageCode(lang_w, &parsed_lang)) {
+        g_state.language = parsed_lang;
+    } else {
+        g_state.language = DetectSystemLanguage();
+    }
     wchar_t chk_w[32] = {};
     GetPrivateProfileStringW(L"UI", L"LastUpdateCheckSec", L"0", chk_w, 32, ini);
     g_state.last_update_check_sec = static_cast<uint64_t>(_wcstoui64(chk_w, nullptr, 10));
@@ -276,6 +285,7 @@ static void SaveUiConfig() {
     WritePrivateProfileStringW(L"UI", L"PanelPosY", buf, ini);
 
     WritePrivateProfileStringW(L"UI", L"AutoCheckUpdates", g_state.auto_check_updates ? L"1" : L"0", ini);
+    WritePrivateProfileStringW(L"UI", L"Language", GetLanguageCode(g_state.language), ini);
     _snwprintf(buf, 31, L"%llu", static_cast<unsigned long long>(g_state.last_update_check_sec));
     WritePrivateProfileStringW(L"UI", L"LastUpdateCheckSec", buf, ini);
 
@@ -482,11 +492,11 @@ static void EvaluateLowBatteryAlerts() {
     wchar_t body[256] = {};
     if (trig_n == 1) {
         const octans_device_view_t &d = g_state.devices[trig[0]];
-        const wchar_t *nm = d.name[0] ? d.name : L"\u65e0\u7ebf\u5916\u8bbe";
-        _snwprintf(body, 255, L"%ls \u7535\u91cf\u4ec5\u5269 %d%%\uff0c\u8bf7\u53ca\u65f6\u5145\u7535\u3002",
+        const wchar_t *nm = d.name[0] ? d.name : Tr(STR_GENERIC_PERIPH);
+        _snwprintf(body, 255, Tr(STR_LOW_BAT_BODY_ONE_FMT),
                    nm, static_cast<int>(d.battery_percent));
         body[255] = L'\0';
-        TrayShowWarningBalloon(d.id, L"\u4f4e\u7535\u91cf\u8b66\u544a", body);
+        TrayShowWarningBalloon(d.id, Tr(STR_LOW_BAT_TITLE), body);
         return;
     }
 
@@ -494,25 +504,25 @@ static void EvaluateLowBatteryAlerts() {
     size_t shown = 0;
     for (size_t k = 0; k < trig_n; ++k) {
         const octans_device_view_t &d = g_state.devices[trig[k]];
-        const wchar_t *nm = d.name[0] ? d.name : L"\u5916\u8bbe";
+        const wchar_t *nm = d.name[0] ? d.name : Tr(STR_GENERIC_DEV_SHORT);
         wchar_t item[96] = {};
         _snwprintf(item, 95, L"%ls%ls (%d%%)", (shown > 0 ? L"\u3001" : L""), nm, static_cast<int>(d.battery_percent));
         item[95] = L'\0';
         size_t ilen = wcslen(item);
-        if (pos + ilen + 40 >= 255) break;
+        if (pos + ilen + 48 >= 255) break;
         wmemcpy(body + pos, item, ilen);
         pos += ilen;
         body[pos] = L'\0';
         shown++;
     }
     if (shown < trig_n) {
-        _snwprintf(body + pos, 255 - pos, L" \u7b49 %u \u53f0\u8bbe\u5907\u7535\u91cf\u4e0d\u8db3\uff0c\u8bf7\u53ca\u65f6\u5145\u7535\u3002",
+        _snwprintf(body + pos, 255 - pos, Tr(STR_LOW_BAT_DEVS_AND_MORE_FMT),
                    static_cast<unsigned>(trig_n));
     } else {
-        _snwprintf(body + pos, 255 - pos, L" \u7535\u91cf\u4e0d\u8db3\uff0c\u8bf7\u53ca\u65f6\u5145\u7535\u3002");
+        _snwprintf(body + pos, 255 - pos, Tr(STR_LOW_BAT_DEVS_LOW_END));
     }
     body[255] = L'\0';
-    TrayShowWarningBalloon(g_state.devices[trig[0]].id, L"\u591a\u53f0\u5916\u8bbe\u7535\u91cf\u504f\u4f4e", body);
+    TrayShowWarningBalloon(g_state.devices[trig[0]].id, Tr(STR_LOW_BAT_TITLE_MULTI), body);
 }
 
 size_t CountActivePinnedDevices(const UiState &st) {
@@ -821,7 +831,36 @@ void ActionSetDeviceStyle(const char *device_id, int style_or_reset) {
         g_state.style_overrides[slot].style = static_cast<uint8_t>(style_or_reset);
     }
 
-    if (g_state.demo_hooks.on_action == nullptr) {
+    bool promoted_to_global = false;
+    if (style_or_reset >= 0 && style_or_reset <= 3 && g_state.device_count > 0) {
+        TrayStyle target = static_cast<TrayStyle>(style_or_reset);
+        bool all_match = true;
+        for (size_t i = 0; i < g_state.device_count && i < MAX_DEVICES; ++i) {
+            if (GetEffectiveDeviceStyle(g_state, g_state.devices[i].id) != target) {
+                all_match = false;
+                break;
+            }
+        }
+        if (all_match) {
+            promoted_to_global = true;
+            g_state.tray_style = target;
+            g_state.style_override_count = 0;
+            for (size_t i = 0; i < MAX_DEVICES; ++i) {
+                g_state.style_overrides[i].id[0] = '\0';
+                g_state.style_overrides[i].style = 0;
+            }
+            if (g_state.demo_hooks.on_action == nullptr) {
+                wchar_t dir[MAX_PATH] = {};
+                wchar_t ini[MAX_PATH] = {};
+                GetUiIniPath(dir, ini);
+                if (dir[0]) CreateDirectoryW(dir, nullptr);
+                WritePrivateProfileStringW(L"DeviceStyles", nullptr, nullptr, ini);
+            }
+            SaveUiConfig();
+        }
+    }
+
+    if (!promoted_to_global && g_state.demo_hooks.on_action == nullptr) {
         wchar_t dir[MAX_PATH] = {};
         wchar_t ini[MAX_PATH] = {};
         GetUiIniPath(dir, ini);
@@ -1131,6 +1170,14 @@ void ActionSavePanelPosition(int x, int y) {
     SaveUiConfig();
 }
 
+void ActionResetPanelPosition() {
+    if (!g_state.has_custom_panel_pos) return;
+    g_state.has_custom_panel_pos = false;
+    g_state.custom_panel_x = 0;
+    g_state.custom_panel_y = 0;
+    SaveUiConfig();
+}
+
 static DWORD WINAPI BgUpdateWorkerProc(LPVOID param) {
     (void)param;
     UpdateInfo info = {};
@@ -1178,6 +1225,18 @@ void ActionToggleAutoCheckUpdates() {
     PanelOnUpdateStateChanged();
     if (g_state.auto_check_updates && !g_state.update_available) {
         MaybeStartBackgroundUpdateCheck(true);
+    }
+}
+
+void ActionSetLanguage(UiLanguage lang) {
+    if (static_cast<uint8_t>(lang) >= UI_LANG_COUNT) lang = UI_LANG_ZH_CN;
+    if (g_state.language == lang) return;
+    g_state.language = lang;
+    SaveUiConfig();
+    PanelOnPinnedChanged();
+    TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
+    if (g_state.active_menu_hwnd && IsWindow(g_state.active_menu_hwnd)) {
+        InvalidateRect(g_state.active_menu_hwnd, nullptr, FALSE);
     }
 }
 
@@ -1251,25 +1310,8 @@ void ActionShowContextMenu(int screen_x, int screen_y, int clicked_device_index,
 
 static void ResolveDefaultAnchor(int *ax, int *ay) {
     if (*ax >= 0 && *ay >= 0) return;
-    POINT pt = TrayGetAnchorPoint(0);
-    /* If icon is hidden in overflow, TrayGetAnchorPoint falls back to cursor; prefer taskbar tray corner on programmatic show. */
-    HWND taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
-    RECT tb_rc = {};
-    if (taskbar && GetWindowRect(taskbar, &tb_rc)) {
-        MONITORINFO mi = {};
-        mi.cbSize = sizeof(mi);
-        HMONITOR mon = MonitorFromWindow(taskbar, MONITOR_DEFAULTTOPRIMARY);
-        GetMonitorInfoW(mon, &mi);
-        bool on_taskbar = (pt.y >= tb_rc.top - 8 && pt.y <= tb_rc.bottom + 8 &&
-                           pt.x >= tb_rc.left && pt.x <= tb_rc.right);
-        if (!on_taskbar) {
-            *ax = mi.rcWork.right - 140;
-            *ay = (tb_rc.top < (mi.rcMonitor.top + mi.rcMonitor.bottom) / 2)
-                ? mi.rcWork.top + 8
-                : mi.rcWork.bottom - 4;
-            return;
-        }
-    }
+    POINT pt = {};
+    TrayGetTaskbarAnchorPoint(&pt);
     *ax = pt.x;
     *ay = pt.y;
 }
@@ -1499,6 +1541,7 @@ extern "C" int octans_ui_init_with_background_refresh(const octans_backend_ops_t
     st.backend_ctx = backend_ctx;
     st.is_dark = DetectSystemDarkMode();
     st.tray_style = TRAY_STYLE_OCTANS;
+    st.language = DetectSystemLanguage();
     st.tray_scale = kDefaultTrayScale;
     st.has_custom_panel_pos = false;
     st.custom_panel_x = 0;

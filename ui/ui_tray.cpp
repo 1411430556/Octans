@@ -1,4 +1,5 @@
 #include "ui_tray.h"
+#include "ui_i18n.h"
 #include "ui_theme.h"
 #include "ui_glyphs.h"
 #include "ui_brand.h"
@@ -343,15 +344,28 @@ static HICON RenderTrayIcon(
                 }
                 UINT32 nlen = static_cast<UINT32>(wcslen(num_buf));
 
-                float cap_frac = 0.56f;
-                if (nlen == 1) {
-                    cap_frac = (s_extra > 0.0f) ? LerpF(0.70f, 0.75f, s_extra) : LerpF(0.60f, 0.70f, s01);
-                } else if (nlen == 2) {
-                    cap_frac = (s_extra > 0.0f) ? LerpF(0.66f, 0.72f, s_extra) : LerpF(0.56f, 0.66f, s01);
-                } else {
-                    cap_frac = (s_extra > 0.0f) ? LerpF(0.58f, 0.63f, s_extra) : LerpF(0.50f, 0.58f, s01);
-                }
+                /* Compute a uniform 3-digit baseline font size so 1-, 2-, and 3-digit
+                 * numbers share identical height rather than inflating shorter strings. */
+                float cap_frac = (s_extra > 0.0f)
+                    ? LerpF(0.58f, 0.63f, s_extra)
+                    : LerpF(0.50f, 0.58f, s01);
                 float font_sz = (sz * cap_frac) / 0.690f;
+                float max_w = sz * 0.99f;
+
+                {
+                    ComPtr<IDWriteTextFormat> ref_fmt;
+                    ComPtr<IDWriteTextLayout> ref_layout;
+                    if (CreatePulsarDigitFormat(g_tray.dwrite_factory.Get(), DWRITE_FONT_WEIGHT_BOLD, font_sz, ref_fmt) &&
+                        SUCCEEDED(g_tray.dwrite_factory->CreateTextLayout(L"100", 3, ref_fmt.Get(), sz * 2.5f, sz * 2.0f, ref_layout.Put()))) {
+                        DWRITE_TEXT_METRICS rtm = {};
+                        if (SUCCEEDED(ref_layout->GetMetrics(&rtm)) && rtm.width > max_w && rtm.width > 0.1f) {
+                            font_sz *= (max_w / rtm.width);
+                        }
+                    }
+                }
+                if (nlen == 1) {
+                    font_sz *= 1.08f;
+                }
 
                 ComPtr<IDWriteTypography> typo;
                 if (nlen < 3 && SUCCEEDED(g_tray.dwrite_factory->CreateTypography(typo.Put()))) {
@@ -377,7 +391,6 @@ static HICON RenderTrayIcon(
                     layout->GetMetrics(&tm);
                     layout->GetLineMetrics(&lm, 1, &lc);
 
-                    float max_w = sz * 0.99f;
                     if (tm.width > max_w && tm.width > 0.1f) {
                         font_sz *= (max_w / tm.width);
                         ComPtr<IDWriteTextFormat> fit_fmt;
@@ -399,23 +412,15 @@ static HICON RenderTrayIcon(
 
                 float baseline = (lc > 0 && lm.baseline > 1.0f) ? lm.baseline : (font_sz * 0.85f);
                 float draw_x = cx - tm.width * 0.5f - tm.left;
-                float draw_y = 0.0f;
-                if (dev->kind == OCTANS_DEV_KEYBOARD ||
-                    dev->kind == OCTANS_DEV_GAMEPAD ||
-                    dev->kind == OCTANS_DEV_EARBUDS ||
-                    dev->kind == OCTANS_DEV_STYLUS) {
-                    float bot_pad = sz * ((s_extra > 0.0f)
-                        ? LerpF(0.06f, 0.05f, s_extra)
-                        : LerpF(0.09f, 0.06f, s01));
-                    draw_y = (sz - bot_pad) - baseline;
-                } else {
-                    float cap_h_actual = font_sz * 0.690f;
-                    float digit_cy = cy;
-                    if (dev->kind == OCTANS_DEV_MOUSE || dev->kind == OCTANS_DEV_HEADSET) {
-                        digit_cy = cy + sz * 0.04f;
-                    }
-                    draw_y = digit_cy + cap_h_actual * 0.5f - baseline;
+                float bot_pad = sz * ((s_extra > 0.0f)
+                    ? LerpF(0.06f, 0.05f, s_extra)
+                    : LerpF(0.09f, 0.06f, s01));
+                if (dev->kind == OCTANS_DEV_SPEAKER) {
+                    bot_pad = sz * ((s_extra > 0.0f)
+                        ? LerpF(0.008f, 0.005f, s_extra)
+                        : LerpF(0.018f, 0.008f, s01));
                 }
+                float draw_y = (sz - bot_pad) - baseline;
 
                 bool show_bolt = (dev->power_state == OCTANS_PWR_CHARGING);
                 float bolt_x = sz - sz * 0.16f;
@@ -599,6 +604,25 @@ static HICON RenderTrayIcon(
                 float want_h = (band_h > sz * 0.43f) ? (sz * 0.43f) : band_h;
                 if (want_h < 6.0f) want_h = 6.0f;
                 float font_sz = want_h / 0.690f;
+                float max_w = sz * 0.96f;
+
+                {
+                    ComPtr<IDWriteTextFormat> ref_fmt;
+                    ComPtr<IDWriteTextLayout> ref_layout;
+                    if (CreatePulsarDigitFormat(g_tray.dwrite_factory.Get(), DWRITE_FONT_WEIGHT_BOLD, font_sz, ref_fmt) &&
+                        SUCCEEDED(g_tray.dwrite_factory->CreateTextLayout(L"100", 3, ref_fmt.Get(), sz * 2.5f, sz * 2.0f, ref_layout.Put()))) {
+                        DWRITE_TEXT_METRICS rtm = {};
+                        if (SUCCEEDED(ref_layout->GetMetrics(&rtm)) && rtm.width > max_w && rtm.width > 0.1f) {
+                            font_sz *= (max_w / rtm.width);
+                        }
+                    }
+                }
+                if (nlen == 1) {
+                    font_sz *= 1.06f;
+                    if (font_sz * 0.690f > band_h) {
+                        font_sz = band_h / 0.690f;
+                    }
+                }
 
                 ComPtr<IDWriteTypography> typo;
                 if (nlen < 3 && SUCCEEDED(g_tray.dwrite_factory->CreateTypography(typo.Put()))) {
@@ -624,7 +648,6 @@ static HICON RenderTrayIcon(
                     layout->GetMetrics(&tm);
                     layout->GetLineMetrics(&lm, 1, &lc);
 
-                    float max_w = sz * 0.96f;
                     if (tm.width > max_w && tm.width > 0.1f) {
                         font_sz *= (max_w / tm.width);
                         ComPtr<IDWriteTextFormat> fit_fmt;
@@ -796,15 +819,15 @@ static void FormatSingleDeviceLine(const octans_device_view_t &d, wchar_t *line,
     const wchar_t *nm = d.name[0] ? d.name : L"Device";
     const wchar_t *est = d.is_estimated ? L"~" : L"";
     if (d.power_state == OCTANS_PWR_OFFLINE) {
-        _snwprintf(line, cap - 1, L"%ls%ls: \u79bb\u7ebf", nl, nm);
+        _snwprintf(line, cap - 1, L"%ls%ls: %ls", nl, nm, Tr(STR_PWR_OFFLINE));
     } else if (d.power_state == OCTANS_PWR_SLEEPING) {
         if (d.battery_percent >= 0) {
-            _snwprintf(line, cap - 1, L"%ls%ls: %ls%d%% (\u4f11\u7720)", nl, nm, est, static_cast<int>(d.battery_percent));
+            _snwprintf(line, cap - 1, L"%ls%ls: %ls%d%% (%ls)", nl, nm, est, static_cast<int>(d.battery_percent), Tr(STR_PWR_SLEEPING));
         } else {
-            _snwprintf(line, cap - 1, L"%ls%ls: \u4f11\u7720", nl, nm);
+            _snwprintf(line, cap - 1, L"%ls%ls: %ls", nl, nm, Tr(STR_PWR_SLEEPING));
         }
     } else if (d.power_state == OCTANS_PWR_CHARGING) {
-        _snwprintf(line, cap - 1, L"%ls%ls: %ls%d%% (\u5145\u7535\u4e2d)", nl, nm, est, static_cast<int>(d.battery_percent));
+        _snwprintf(line, cap - 1, L"%ls%ls: %ls%d%% (%ls)", nl, nm, est, static_cast<int>(d.battery_percent), Tr(STR_PWR_CHARGING));
     } else if (d.battery_percent >= 0) {
         _snwprintf(line, cap - 1, L"%ls%ls: %ls%d%%", nl, nm, est, static_cast<int>(d.battery_percent));
     } else {
@@ -827,17 +850,30 @@ static void BuildPinnedDeviceTooltip(wchar_t *out, size_t out_cap, const octans_
     }
 }
 
+static void DeleteTraySlotIdentities(HWND host_hwnd, size_t slot_index) {
+    if (!host_hwnd || slot_index >= MAX_DEVICES) return;
+    const UINT uid = kSlotUidBase + static_cast<UINT>(slot_index);
+    const GUID guid = MakeSlotGuid(static_cast<uint8_t>(slot_index));
+
+    NOTIFYICONDATAW nid_guid = {};
+    nid_guid.cbSize = sizeof(nid_guid);
+    nid_guid.hWnd = host_hwnd;
+    nid_guid.uID = uid;
+    nid_guid.uFlags = NIF_GUID;
+    nid_guid.guidItem = guid;
+    Shell_NotifyIconW(NIM_DELETE, &nid_guid);
+
+    NOTIFYICONDATAW nid_uid = {};
+    nid_uid.cbSize = sizeof(nid_uid);
+    nid_uid.hWnd = host_hwnd;
+    nid_uid.uID = uid;
+    Shell_NotifyIconW(NIM_DELETE, &nid_uid);
+}
+
 static void RemoveTraySlot(TraySlot &slot) {
-    if (slot.active && g_tray.host_hwnd) {
-        NOTIFYICONDATAW nid = {};
-        nid.cbSize = sizeof(nid);
-        nid.hWnd = g_tray.host_hwnd;
-        nid.uID = slot.uid;
-        if (slot.use_guid) {
-            nid.uFlags = NIF_GUID;
-            nid.guidItem = slot.guid;
-        }
-        Shell_NotifyIconW(NIM_DELETE, &nid);
+    if (g_tray.host_hwnd && &slot >= g_tray.slots && &slot < (g_tray.slots + MAX_DEVICES)) {
+        size_t slot_index = static_cast<size_t>(&slot - g_tray.slots);
+        DeleteTraySlotIdentities(g_tray.host_hwnd, slot_index);
     }
     if (slot.hicon) {
         DestroyIcon(slot.hicon);
@@ -907,14 +943,47 @@ static void UpsertTraySlot(
     wcsncpy(nid.szTip, tooltip ? tooltip : L"Octans", 127);
     nid.szTip[127] = L'\0';
 
-    if (!slot.active) {
+    bool need_add = !slot.active;
+    if (!need_add) {
+        if (slot.use_guid) {
+            nid.uFlags |= NIF_GUID;
+            nid.guidItem = slot.guid;
+        }
+        if (!Shell_NotifyIconW(NIM_MODIFY, &nid)) {
+            need_add = true;
+            slot.active = false;
+            if (!(nid.uFlags & NIF_ICON)) {
+                nid.uFlags |= NIF_ICON;
+                nid.hIcon = new_icon ? new_icon : (slot.hicon ? slot.hicon : LoadIconW(nullptr, IDI_APPLICATION));
+            }
+        }
+    }
+    if (need_add) {
         nid.uFlags |= NIF_MESSAGE | NIF_GUID;
         nid.uCallbackMessage = WM_APP_TRAY_CALLBACK;
         nid.guidItem = guid;
         BOOL ok = Shell_NotifyIconW(NIM_ADD, &nid);
         bool used_guid = true;
         if (!ok) {
-            /* Fallback without NIF_GUID if GUID was previously bound to another exe path */
+            /* Evict any orphaned GUID icon left by a force-killed predecessor on the same exe path,
+             * then retry NIF_GUID so a live fallback uID icon never sits beside a frozen ghost. */
+            NOTIFYICONDATAW del_guid = {};
+            del_guid.cbSize = sizeof(del_guid);
+            del_guid.hWnd = g_tray.host_hwnd;
+            del_guid.uID = uid;
+            del_guid.uFlags = NIF_GUID;
+            del_guid.guidItem = guid;
+            Shell_NotifyIconW(NIM_DELETE, &del_guid);
+            ok = Shell_NotifyIconW(NIM_ADD, &nid);
+        }
+        if (!ok) {
+            /* Fallback without NIF_GUID if GUID was previously bound to another exe path;
+             * purge any stale plain-uID icon first. */
+            NOTIFYICONDATAW del_uid = {};
+            del_uid.cbSize = sizeof(del_uid);
+            del_uid.hWnd = g_tray.host_hwnd;
+            del_uid.uID = uid;
+            Shell_NotifyIconW(NIM_DELETE, &del_uid);
             nid.uFlags &= ~static_cast<UINT>(NIF_GUID);
             ok = Shell_NotifyIconW(NIM_ADD, &nid);
             used_guid = false;
@@ -934,13 +1003,10 @@ static void UpsertTraySlot(
             slot.use_guid = used_guid;
             slot.uid = uid;
             slot.guid = guid;
+        } else {
+            if (new_icon) DestroyIcon(new_icon);
+            return;
         }
-    } else {
-        if (slot.use_guid) {
-            nid.uFlags |= NIF_GUID;
-            nid.guidItem = slot.guid;
-        }
-        Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
 
     if (device_id) {
@@ -971,6 +1037,7 @@ bool TrayInit(HWND host_hwnd) {
     g_tray.host_hwnd = host_hwnd;
     for (size_t i = 0; i < MAX_DEVICES; ++i) {
         g_tray.slots[i] = {};
+        DeleteTraySlotIdentities(host_hwnd, i);
     }
 
     UINT dpi = GetTaskbarDpi();
@@ -1051,12 +1118,12 @@ void TraySyncAll(
                 tip[pos] = L'\0';
                 shown++;
             }
-            if (shown < count && pos + 10u < 127u) {
-                _snwprintf(tip + pos, 127u - pos, L"\n...\u7b49 %u \u53f0", static_cast<unsigned>(count));
+            if (shown < count && pos + 18u < 127u) {
+                _snwprintf(tip + pos, 127u - pos, Tr(STR_TRAY_MORE_FMT), static_cast<unsigned>(count));
                 tip[127] = L'\0';
             }
         } else {
-            wcsncpy(tip, L"Octans \u00b7 \u672a\u68c0\u6d4b\u5230\u65e0\u7ebf\u5916\u8bbe", 127);
+            wcsncpy(tip, Tr(STR_TRAY_NO_DEV_TIP), 127);
             tip[127] = L'\0';
         }
         UpsertTraySlot(0, nullptr, nullptr, tip, style, tray_scale, icon_px, tb_dark);
@@ -1085,7 +1152,9 @@ void TraySyncAll(
 
 void TrayHandleTaskbarCreated() {
     for (size_t i = 0; i < MAX_DEVICES; ++i) {
+        DeleteTraySlotIdentities(g_tray.host_hwnd, i);
         g_tray.slots[i].active = false;
+        g_tray.slots[i].use_guid = false;
         g_tray.slots[i].sig_px = 0;
     }
     UiState &st = GetState();
@@ -1157,6 +1226,91 @@ POINT TrayGetAnchorPoint(UINT tray_uid) {
     POINT cur = {};
     GetCursorPos(&cur);
     return cur;
+}
+
+bool TrayGetTaskbarAnchorPoint(POINT *out_pt) {
+    if (!out_pt) return false;
+
+    HWND taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
+    RECT tb_rc = {};
+    MONITORINFO mi = {};
+    mi.cbSize = sizeof(mi);
+
+    if (!taskbar || !GetWindowRect(taskbar, &tb_rc)) {
+        HMONITOR mon = MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+        GetMonitorInfoW(mon, &mi);
+        out_pt->x = mi.rcWork.right - 140;
+        out_pt->y = mi.rcWork.bottom;
+        return false;
+    }
+
+    HMONITOR mon = MonitorFromWindow(taskbar, MONITOR_DEFAULTTOPRIMARY);
+    GetMonitorInfoW(mon, &mi);
+    bool is_top_tb = (tb_rc.top < (mi.rcMonitor.top + mi.rcMonitor.bottom) / 2);
+
+    auto is_rect_on_taskbar = [&](const RECT &rc) -> bool {
+        if (rc.right <= rc.left || rc.bottom <= rc.top) return false;
+        LONG cx = (rc.left + rc.right) / 2;
+        LONG cy = (rc.top + rc.bottom) / 2;
+        return (cx >= tb_rc.left && cx <= tb_rc.right &&
+                cy >= tb_rc.top - 4 && cy <= tb_rc.bottom + 4);
+    };
+
+    if (g_tray.host_hwnd) {
+        bool has_pinned = false;
+        RECT pinned_rc = {};
+        for (size_t i = 0; i < MAX_DEVICES; ++i) {
+            const TraySlot &slot = g_tray.slots[i];
+            if (!slot.active) continue;
+            NOTIFYICONIDENTIFIER nii = {};
+            nii.cbSize = sizeof(nii);
+            nii.hWnd = g_tray.host_hwnd;
+            if (slot.use_guid) {
+                nii.guidItem = slot.guid;
+            } else {
+                nii.uID = slot.uid;
+            }
+            RECT rc = {};
+            if (SUCCEEDED(Shell_NotifyIconGetRect(&nii, &rc)) && is_rect_on_taskbar(rc)) {
+                if (slot.device_id[0] == '\0') {
+                    out_pt->x = (rc.left + rc.right) / 2;
+                    out_pt->y = is_top_tb ? rc.bottom : rc.top;
+                    return true;
+                }
+                if (!has_pinned) {
+                    pinned_rc = rc;
+                    has_pinned = true;
+                }
+            }
+        }
+        if (has_pinned) {
+            out_pt->x = (pinned_rc.left + pinned_rc.right) / 2;
+            out_pt->y = is_top_tb ? pinned_rc.bottom : pinned_rc.top;
+            return true;
+        }
+    }
+
+    HWND tray_notify = FindWindowExW(taskbar, nullptr, L"TrayNotifyWnd", nullptr);
+    if (tray_notify) {
+        HWND chevron = FindWindowExW(tray_notify, nullptr, L"Button", nullptr);
+        RECT brc = {};
+        if (chevron && IsWindowVisible(chevron) && GetWindowRect(chevron, &brc) && is_rect_on_taskbar(brc)) {
+            out_pt->x = (brc.left + brc.right) / 2;
+            out_pt->y = is_top_tb ? tb_rc.bottom : tb_rc.top;
+            return true;
+        }
+        RECT tn_rc = {};
+        if (GetWindowRect(tray_notify, &tn_rc) && is_rect_on_taskbar(tn_rc)) {
+            LONG tn_w = tn_rc.right - tn_rc.left;
+            out_pt->x = tn_rc.left + ((tn_w >= 96) ? 48 : (tn_w / 2));
+            out_pt->y = is_top_tb ? tb_rc.bottom : tb_rc.top;
+            return true;
+        }
+    }
+
+    out_pt->x = mi.rcWork.right - 140;
+    out_pt->y = is_top_tb ? tb_rc.bottom : tb_rc.top;
+    return true;
 }
 
 int TrayFindDeviceIndexForUid(UINT tray_uid) {

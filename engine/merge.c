@@ -113,7 +113,8 @@ static size_t extract_core_model_tokens(const wchar_t *name,
     while (name[i] && tok_n < 12) {
         while (name[i] && !((name[i] >= L'a' && name[i] <= L'z') ||
                             (name[i] >= L'A' && name[i] <= L'Z') ||
-                            (name[i] >= L'0' && name[i] <= L'9'))) {
+                            (name[i] >= L'0' && name[i] <= L'9') ||
+                            name[i] == L'+')) {
             ++i;
         }
         if (!name[i]) break;
@@ -128,7 +129,8 @@ static size_t extract_core_model_tokens(const wchar_t *name,
         }
         while (name[i] && ((name[i] >= L'a' && name[i] <= L'z') ||
                            (name[i] >= L'A' && name[i] <= L'Z') ||
-                           (name[i] >= L'0' && name[i] <= L'9'))) {
+                           (name[i] >= L'0' && name[i] <= L'9') ||
+                           name[i] == L'+')) {
             wchar_t c = name[i++];
             if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
             if (len + 1 < sizeof(raw[0])) {
@@ -310,7 +312,7 @@ static void compute_merge_key(const octans_proto_reading_t *r, char *out, size_t
         for (size_t i = 0; r->name[i] && pos + 1 < sizeof(nbuf); ++i) {
             wchar_t c = r->name[i];
             if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
-            if ((c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9')) {
+            if ((c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9') || c == L'+') {
                 nbuf[pos++] = (char)c;
             }
         }
@@ -554,6 +556,9 @@ static void apply_readings(octans_merge_state_t *m,
             m->slots[idx].in_use = 1;
             m->slots[idx].view.battery_percent = -1;
             m->slots[idx].view.signal_percent = -1;
+            m->slots[idx].view.battery_left = -1;
+            m->slots[idx].view.battery_right = -1;
+            m->slots[idx].view.battery_case = -1;
             strncpy(m->slots[idx].view.id, slot_id, sizeof(m->slots[idx].view.id) - 1);
             const wchar_t *saved = find_saved_alias(m, slot_id);
             if (saved) {
@@ -609,6 +614,10 @@ static void apply_readings(octans_merge_state_t *m,
                 s->view.signal_percent = battery->signal_percent;
                 s->view.is_estimated = battery->is_estimated;
                 s->view.is_low_battery = (battery->battery_percent >= 0 && battery->battery_percent <= 10) ? 1u : 0u;
+                s->view.battery_left = battery->battery_left;
+                s->view.battery_right = battery->battery_right;
+                s->view.battery_case = battery->battery_case;
+                s->view.battery_parts = battery->battery_parts;
             }
             s->view.updated_ms = now_ms;
 
@@ -648,6 +657,10 @@ static void apply_readings(octans_merge_state_t *m,
                 s->view.is_low_battery = 0;
                 s->view.is_estimated = 0;
                 s->view.voltage_mv = 0;
+                s->view.battery_left = -1;
+                s->view.battery_right = -1;
+                s->view.battery_case = -1;
+                s->view.battery_parts = 0;
             }
         } else if (r->asleep || r->offline) {
             if (!updated_this_tick[idx]) {
@@ -677,6 +690,10 @@ static void apply_readings(octans_merge_state_t *m,
                     s->view.battery_percent = -1;
                     s->view.voltage_mv = 0;
                     s->view.is_low_battery = 0;
+                    s->view.battery_left = -1;
+                    s->view.battery_right = -1;
+                    s->view.battery_case = -1;
+                    s->view.battery_parts = 0;
                 }
             }
         }

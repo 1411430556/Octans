@@ -1,5 +1,6 @@
 param(
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$AllowMissingFont
 )
 
 $ErrorActionPreference = "Stop"
@@ -22,9 +23,16 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "build.ps1 failed." }
     }
 
-    foreach ($req in @("build\Octans.exe", "build\octans-cli.exe", "build\fonts\AnthropicSerifWebText.ttf", "assets\octans.ico")) {
+    foreach ($req in @("build\Octans.exe", "build\octans-cli.exe", "assets\octans.ico")) {
         if (-not (Test-Path $req)) {
             throw "Missing required staging asset: $req"
+        }
+    }
+    if (-not (Test-Path "build\fonts\AnthropicSerifWebText.ttf")) {
+        if ($AllowMissingFont) {
+            Write-Warning "Font asset missing: build\fonts\AnthropicSerifWebText.ttf (continuing with system UI font fallback because -AllowMissingFont was specified)"
+        } else {
+            throw "Missing required staging asset: build\fonts\AnthropicSerifWebText.ttf (pass -AllowMissingFont for system font fallback)"
         }
     }
 

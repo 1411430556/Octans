@@ -1,4 +1,5 @@
 #include "ui_rename_dlg.h"
+#include "ui_i18n.h"
 #include "ui_theme.h"
 #include "ui_fonts.h"
 
@@ -116,16 +117,18 @@ static void RenderRenameSheetToDC(RenameSheetState &st, HDC target_dc) {
             );
 
             brush->SetColor(pal.text_primary);
+            const wchar_t *r_title = Tr(STR_RENAME_TITLE);
             rt->DrawText(
-                L"\u91cd\u547d\u540d\u8bbe\u5907", 5,
+                r_title, static_cast<UINT32>(wcslen(r_title)),
                 st.fmt_title.Get(),
                 MakeRect(20.0f, 16.0f, st.logical_w - 20.0f, 38.0f),
                 brush.Get()
             );
 
             brush->SetColor(pal.text_secondary);
+            const wchar_t *r_sub = Tr(STR_RENAME_SUB);
             rt->DrawText(
-                L"\u81ea\u5b9a\u4e49\u540d\u79f0\uff08\u6e05\u7a7a\u4fdd\u5b58\u53ef\u6062\u590d\u9ed8\u8ba4\u540d\u79f0\uff09", 18,
+                r_sub, static_cast<UINT32>(wcslen(r_sub)),
                 st.fmt_sub.Get(),
                 MakeRect(20.0f, 38.0f, st.logical_w - 20.0f, 56.0f),
                 brush.Get()
@@ -205,7 +208,7 @@ static void DrawOwnerDrawPillButton(const RenameSheetState &st, const DRAWITEMST
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, txt_col);
     HGDIOBJ old_f = st.font_btn ? SelectObject(hdc, st.font_btn) : nullptr;
-    const wchar_t *label = is_save ? L"\u4fdd\u5b58" : L"\u53d6\u6d88";
+    const wchar_t *label = is_save ? Tr(STR_BTN_SAVE) : Tr(STR_BTN_CANCEL);
     DrawTextW(hdc, label, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     if (old_f) SelectObject(hdc, old_f);
 }
@@ -406,7 +409,7 @@ bool ShowRenameAliasDialog(
     HWND hwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
         kClassName,
-        L"\u91cd\u547d\u540d\u8bbe\u5907",
+        Tr(STR_RENAME_TITLE),
         WS_POPUP | WS_CLIPCHILDREN,
         x, y, px_w, px_h,
         owner,
@@ -463,7 +466,7 @@ bool ShowRenameAliasDialog(
 
     /* Real native Win32 owner-draw BUTTON controls -> unbreakable clicks + zero IME/focus cancellation! */
     st.btn_cancel = CreateWindowExW(
-        0, L"BUTTON", L"\u53d6\u6d88",
+        0, L"BUTTON", Tr(STR_BTN_CANCEL),
         WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
         sc(st.cancel_btn_rc.left), sc(st.cancel_btn_rc.top),
         sc(st.cancel_btn_rc.right - st.cancel_btn_rc.left),
@@ -473,7 +476,7 @@ bool ShowRenameAliasDialog(
         hinst, nullptr
     );
     st.btn_save = CreateWindowExW(
-        0, L"BUTTON", L"\u4fdd\u5b58",
+        0, L"BUTTON", Tr(STR_BTN_SAVE),
         WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
         sc(st.save_btn_rc.left), sc(st.save_btn_rc.top),
         sc(st.save_btn_rc.right - st.save_btn_rc.left),

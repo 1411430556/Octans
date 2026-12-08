@@ -6,11 +6,13 @@
 #include "octans_core.h"
 #include "octans_ui_api.h"
 #include "../core/bluetooth.h"
+#include "../core/ble_adverts.h"
 #include "../core/xinput.h"
 #include "../engine/family_request.h"
 #include "../engine/frame.h"
 #include "../engine/sony_h9.h"
 #include "../engine/hidpp.h"
+#include "../engine/airpods.h"
 #include "../engine/merge.h"
 #include "../engine/user_rules.h"
 #include "../engine/broad_scan.h"
@@ -734,6 +736,9 @@ static void test_keyboards_and_independent(void) {
     ASSERT_EQ_INT(0x61, r.battery_percent);
     ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
 
+    const uint8_t sem_bad_pct[8] = {0xAA, 0x55, 0xCC, 0x33, 0x0E, 101u, 0x01, 0x00};
+    ASSERT_EQ_INT(0, octans_proto_parse_semico_aa55(sem_bad_pct, 8, &r));
+
     const uint8_t sem_dis[9] = {0x00, 0xAA, 0x55, 0xCC, 0x33, 0x0E, 0x50, 0x02, 0x00}; /* 80% discharging w/ rid */
     octans_reading_init(&r);
     ASSERT_EQ_INT(1, octans_proto_parse_semico_aa55(sem_dis, 9, &r));
@@ -888,7 +893,7 @@ static void test_merge_json_and_abi(void) {
     char jbuf[1024];
     int jlen = octans_engine_format_json(eng, jbuf, sizeof(jbuf));
     ASSERT_TRUE(jlen > 0);
-    ASSERT_TRUE(strstr(jbuf, "\"api_version\":1") != NULL);
+    ASSERT_TRUE(strstr(jbuf, "\"api_version\":2") != NULL);
     octans_backend_ops_t ops;
     memset(&ops, 0, sizeof(ops));
     octans_engine_bind_ui(eng, &ops);
@@ -896,7 +901,7 @@ static void test_merge_json_and_abi(void) {
     ASSERT_TRUE(ops.request_quit != NULL);
     octans_engine_destroy(eng);
 
-    ASSERT_EQ_INT(1, OCTANS_UI_API_VERSION);
+    ASSERT_EQ_INT(2, OCTANS_UI_API_VERSION);
     ASSERT_TRUE(sizeof(octans_device_view_t) > 100);
 }
 
@@ -5678,6 +5683,38 @@ static void test_akko_v9_ultra(void) {
     ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_HECATE_MOUSE_04);
     ASSERT_EQ_INT(VAR_KB_RONGYUAN_F7, first_matching_variant(0x38EEu, 0x0010u, 0xFFFFu, 0x0002u, 2));
 
+    /* #118 Akko unverified FF1C:0092 PIDs must not match blindly; exact 000C / 000F stay supported */
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x38EEu;
+    info.pid = 0x000Cu;
+    info.usage_page = 0xFF1Cu;
+    info.usage = 0x0092u;
+    info.input_len = 64u;
+    info.output_len = 64u;
+    info.interface_num = 1;
+    wcscpy(info.product, L"Akko V9 Dash Pro");
+    ASSERT_EQ_INT((int)VAR_INDEP_HECATE_MOUSE_04, first_matching_variant_info(&info));
+    info.is_bluetooth = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.is_bluetooth = 0;
+    info.is_system_exclusive = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.is_system_exclusive = 0;
+    info.input_len = 32u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.input_len = 64u;
+    info.output_len = 65u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.output_len = 64u;
+    info.interface_num = 2;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.interface_num = 1;
+    info.pid = 0x0010u;
+    wcscpy(info.product, L"Dash V9 Pro");
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.pid = 0x9999u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+
     octans_proto_reading_t r;
     octans_reading_init(&r);
     uint8_t response[64] = {0x04, 0x20, 0x00, 0x1A, 0x06, 0, 0, 0x00, 72, 0x01};
@@ -6436,9 +6473,128 @@ static void test_eweadn_s9(void) {
     ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_EWEADN_S9);
     info.feature_len = 64;
     info.pid = 0x1029;
+    ASSERT_EQ_INT(VAR_INDEP_EWEADN_S9, first_matching_variant_info(&info));
+    info.pid = 0x1099;
     ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_EWEADN_S9);
     info.pid = 0x1026;
     ASSERT_EQ_INT(1, octans_proto_skip_generic_iface(&info));
+
+    /* #102 Wired EWEADN S9 series PIDs match with their model names and merge with 2.4G */
+    info.pid = 0x1029u;
+    wcscpy(info.product, L"EWEADN S9 Pro");
+    ASSERT_EQ_INT((int)VAR_INDEP_EWEADN_S9, first_matching_variant_info(&info));
+    info.pid = 0x1027u;
+    wcscpy(info.product, L"EWEADN S9 Ultra");
+    ASSERT_EQ_INT((int)VAR_INDEP_EWEADN_S9, first_matching_variant_info(&info));
+    info.pid = 0x105Eu;
+    wcscpy(info.product, L"EWEADN S9 Max");
+    ASSERT_EQ_INT((int)VAR_INDEP_EWEADN_S9, first_matching_variant_info(&info));
+    info.pid = 0x108Du;
+    wcscpy(info.product, L"EWEADN S9 Ultra+");
+    ASSERT_EQ_INT((int)VAR_INDEP_EWEADN_S9, first_matching_variant_info(&info));
+
+    octans_proto_reading_t s9_pair[2];
+    octans_reading_init(&s9_pair[0]);
+    octans_reading_init(&s9_pair[1]);
+    s9_pair[0].vid = 0x372Eu; s9_pair[0].pid = 0x103Du;
+    s9_pair[0].kind = OCTANS_DEV_MOUSE; s9_pair[0].conn = OCTANS_CONN_DONGLE_24G;
+    s9_pair[0].offline = 1; s9_pair[0].power_state = OCTANS_PWR_OFFLINE;
+    s9_pair[0].merge_by_stable_id = 1;
+    wcscpy(s9_pair[0].brand, L"EWEADN");
+    wcscpy(s9_pair[0].name, L"EWEADN S9");
+    strcpy(s9_pair[0].stable_id, "372e:vid_372e&pid_103d@0001");
+
+    s9_pair[1].vid = 0x372Eu; s9_pair[1].pid = 0x1029u;
+    s9_pair[1].kind = OCTANS_DEV_MOUSE; s9_pair[1].conn = OCTANS_CONN_WIRED;
+    s9_pair[1].valid = 1; s9_pair[1].battery_percent = 88;
+    s9_pair[1].power_state = OCTANS_PWR_CHARGING;
+    s9_pair[1].merge_by_stable_id = 1;
+    wcscpy(s9_pair[1].brand, L"EWEADN");
+    wcscpy(s9_pair[1].name, L"EWEADN S9 Pro");
+    strcpy(s9_pair[1].stable_id, "372e:vid_372e&pid_1029@0002");
+
+    octans_merge_state_t s9_m;
+    octans_device_view_t s9_v[2];
+    octans_merge_init(&s9_m);
+    octans_merge_apply(&s9_m, s9_pair, 2u, 1000ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&s9_m, s9_v, 2u));
+    ASSERT_EQ_INT(OCTANS_CONN_WIRED, s9_v[0].conn);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, s9_v[0].power_state);
+    ASSERT_EQ_INT(88, s9_v[0].battery_percent);
+    ASSERT_EQ_INT(0, wcscmp(s9_v[0].name, L"EWEADN S9 Pro"));
+
+    s9_pair[0].offline = 0; s9_pair[0].valid = 1; s9_pair[0].battery_percent = 87;
+    s9_pair[0].power_state = OCTANS_PWR_DISCHARGING;
+    wcscpy(s9_pair[0].name, L"EWEADN S9 Pro");
+    octans_merge_apply(&s9_m, s9_pair, 2u, 16000ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&s9_m, s9_v, 2u));
+    ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, s9_v[0].conn);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, s9_v[0].power_state);
+    ASSERT_EQ_INT(88, s9_v[0].battery_percent);
+
+    /* Wired 0x80 model-page failure / NULL reply.name must preserve original name without crashing */
+    octans_proto_reading_t s9_null_res;
+    octans_reading_init(&s9_null_res);
+    wcscpy(s9_null_res.name, L"EWEADN S9 Ultra+");
+    ASSERT_EQ_INT(1, octans_proto_apply_eweadn_s9_result(NULL, (uint8_t)(0x80u | 68u), 1, &s9_null_res));
+    ASSERT_EQ_INT(1, s9_null_res.valid);
+    ASSERT_EQ_INT(68, s9_null_res.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, s9_null_res.power_state);
+    ASSERT_EQ_INT(OCTANS_CONN_WIRED, s9_null_res.conn);
+    ASSERT_EQ_INT(0, wcscmp(s9_null_res.name, L"EWEADN S9 Ultra+"));
+    ASSERT_EQ_INT(1, octans_proto_apply_eweadn_s9_result("EWEADN S9 Max", 55u, 0, &s9_null_res));
+    ASSERT_EQ_INT(55, s9_null_res.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, s9_null_res.power_state);
+    ASSERT_EQ_INT(0, wcscmp(s9_null_res.name, L"EWEADN S9 Max"));
+
+    /* S9 Ultra vs S9 Ultra+ must NOT collapse across buses; same model merges in either order */
+    octans_proto_reading_t s9_u[2];
+    octans_reading_init(&s9_u[0]);
+    octans_reading_init(&s9_u[1]);
+    s9_u[0].vid = 0x372Eu; s9_u[0].pid = 0x1026u; s9_u[0].kind = OCTANS_DEV_MOUSE;
+    s9_u[0].conn = OCTANS_CONN_DONGLE_24G; s9_u[0].valid = 1; s9_u[0].battery_percent = 70;
+    s9_u[0].power_state = OCTANS_PWR_DISCHARGING; s9_u[0].merge_by_stable_id = 1;
+    wcscpy(s9_u[0].brand, L"EWEADN"); wcscpy(s9_u[0].name, L"EWEADN S9 Ultra");
+    strcpy(s9_u[0].stable_id, "372e:s9_24g_a");
+
+    s9_u[1] = s9_u[0];
+    s9_u[1].pid = 0x108Du; s9_u[1].conn = OCTANS_CONN_WIRED;
+    s9_u[1].battery_percent = 75; s9_u[1].power_state = OCTANS_PWR_CHARGING;
+    wcscpy(s9_u[1].name, L"EWEADN S9 Ultra+");
+    strcpy(s9_u[1].stable_id, "372e:s9_wired_b");
+
+    octans_merge_state_t s9_split;
+    octans_device_view_t s9_sv[4];
+    octans_merge_init(&s9_split);
+    octans_merge_apply(&s9_split, s9_u, 2u, 1000ULL);
+    ASSERT_EQ_INT(2, (int)octans_merge_export(&s9_split, s9_sv, 4u));
+
+    /* Same model Ultra+ in both enumeration orders merges cleanly + falls back to wired when 2.4G goes offline */
+    wcscpy(s9_u[0].name, L"EWEADN S9 Ultra+");
+    octans_proto_reading_t s9_rev[2] = { s9_u[1], s9_u[0] };
+    for (int order = 0; order < 2; ++order) {
+        octans_merge_state_t m_ord;
+        octans_device_view_t v_ord[4];
+        octans_merge_init(&m_ord);
+        octans_merge_apply(&m_ord, order == 0 ? s9_u : s9_rev, 2u, 1000ULL);
+        ASSERT_EQ_INT(1, (int)octans_merge_export(&m_ord, v_ord, 4u));
+        ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, v_ord[0].conn);
+        ASSERT_EQ_INT(OCTANS_PWR_CHARGING, v_ord[0].power_state);
+        ASSERT_EQ_INT(75, v_ord[0].battery_percent);
+        ASSERT_EQ_INT(0, wcscmp(v_ord[0].name, L"EWEADN S9 Ultra+"));
+    }
+    octans_merge_state_t m_fb;
+    octans_device_view_t v_fb[4];
+    octans_merge_init(&m_fb);
+    octans_merge_apply(&m_fb, s9_u, 2u, 1000ULL);
+    s9_u[0].valid = 0; s9_u[0].offline = 1; s9_u[0].power_state = OCTANS_PWR_OFFLINE;
+    wcscpy(s9_u[0].name, L"EWEADN S9");
+    octans_merge_apply(&m_fb, s9_u, 2u, 16000ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&m_fb, v_fb, 4u));
+    ASSERT_EQ_INT(OCTANS_CONN_WIRED, v_fb[0].conn);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, v_fb[0].power_state);
+    ASSERT_EQ_INT(75, v_fb[0].battery_percent);
+    info.pid = 0x1026u;
     wcscpy(info.product, L"EWEADN S7Max");
     ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_EWEADN_S9);
     ASSERT_EQ_INT(0, octans_proto_skip_generic_iface(&info));
@@ -6899,6 +7055,1748 @@ static void test_duplicate_same_model_dongles_merge(void) {
     ASSERT_EQ_INT(65, views[0].battery_percent);
 }
 
+/* AULA G9 2.4G headset (C-Media receiver 38A6:0030), Xuanpai/Mpanda M6 (5253:1140),
+ * GameSir Tarantula Pro (3537:103E, CN name 九尾狐) and the AULA HERO 68 XS receiver. */
+static void test_aula_g9_metapanda_m6_tarantula(void) {
+    octans_proto_reading_t r;
+
+    /* 1. AULA G9: only the MI_03 FFAB:0000 vendor collection pushes the 1 Hz status frame. */
+    octans_hid_info_t g9_info = {
+        .vid = 0x38A6u, .pid = 0x0030u, .usage_page = 0xFFABu, .usage = 0x0000u,
+        .input_len = 64u, .output_len = 64u, .feature_len = 0u, .interface_num = 3
+    };
+    wcscpy(g9_info.product, L"AULA G9");
+    ASSERT_EQ_INT((int)VAR_INDEP_AULA_G9, first_matching_variant_info(&g9_info));
+    /* The 32B FF02:0010 sibling collection (Report ID 0xFD) carries no status push. */
+    g9_info.usage_page = 0xFF02u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&g9_info));
+    g9_info.usage_page = 0xFFABu;
+    g9_info.interface_num = 2;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&g9_info));
+    g9_info.interface_num = 3;
+    g9_info.pid = 0x0021u; /* wired mode: not verified yet, must stay unmatched */
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&g9_info));
+    g9_info.pid = 0x0030u;
+
+    /* Captured live push while AULA Hub reported level 40 / discharging. */
+    uint8_t g9[64] = {0xAB, 0x47, 0x4D, 0x86, 0x04, 0x01, 0x28, 0x01, 0x02};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_aula_g9(g9, sizeof(g9), &r));
+    ASSERT_EQ_INT(40, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(1, r.valid);
+
+    g9[8] = 0x01u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_aula_g9(g9, 9u, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    g9[8] = 0x03u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_aula_g9(g9, 9u, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    g9[8] = 0x02u;
+
+    /* Report ID stripped by the read path (0x00 prefix kept by some descriptors). */
+    uint8_t g9_zero[10] = {0x00, 0xAB, 0x47, 0x4D, 0x86, 0x04, 0x01, 0x28, 0x01, 0x02};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_aula_g9(g9_zero, sizeof(g9_zero), &r));
+    ASSERT_EQ_INT(40, r.battery_percent);
+
+    /* Rejections: wrong "GM" signature, invalid status byte, out-of-range level, short frame, non-FFAB usage/length. */
+    g9[2] = 0x41u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_aula_g9(g9, 9u, &r));
+    g9[2] = 0x4Du;
+    static const uint8_t bad_g9_st[] = {0x00u, 0x04u, 0xFFu};
+    for (size_t i = 0; i < sizeof(bad_g9_st); ++i) {
+        g9[8] = bad_g9_st[i];
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(0, octans_proto_parse_aula_g9(g9, 9u, &r));
+    }
+    g9[8] = 0x02u;
+    g9[6] = 101u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_aula_g9(g9, 9u, &r));
+    g9[6] = 0x28u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_aula_g9(g9, 8u, &r));
+    g9_info.usage = 0x0001u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&g9_info));
+    g9_info.usage = 0x0000u;
+    g9_info.input_len = 32u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&g9_info));
+
+    /* 2. Xuanpai/Mpanda M6 8K on the Realtek receiver: exact row matches, wildcard fallback blocked,
+     * and the first VAR_INDEP_MCHOSE_M7 row in g_protocols keeps brand "MCHOSE" for auto rules. */
+    octans_hid_info_t m6 = {
+        .vid = 0x5253u, .pid = 0x1140u, .usage_page = 0xFF01u, .usage = 0x0001u,
+        .input_len = 65u, .output_len = 65u, .feature_len = 65u, .interface_num = 2
+    };
+    wcscpy(m6.product, L"MpandaMouse M6 8K");
+    const proto_entry_t *m6_hit = NULL;
+    for (int pass = 0; pass < 2 && !m6_hit; ++pass) {
+        for (size_t k = 0; k < g_protocols_count; ++k) {
+            int is_wild = (octans_dec16(g_protocols[k].pid, 2u) == 0xFFFFu);
+            if (is_wild != pass) continue;
+            if (octans_proto_matches_iface(&g_protocols[k], &m6)) {
+                m6_hit = &g_protocols[k];
+                break;
+            }
+        }
+    }
+    ASSERT_TRUE(m6_hit != NULL);
+    ASSERT_EQ_INT(0x1140u, (int)octans_dec16(m6_hit->pid, 2u));
+    ASSERT_EQ_INT((int)VAR_INDEP_MCHOSE_M7, (int)m6_hit->variant);
+    ASSERT_EQ_INT(1, octans_proto_skip_generic(0x5253u, 0x1140u));
+    ASSERT_EQ_INT(1, octans_proto_skip_generic_iface(&m6));
+    const proto_entry_t *m7_first = NULL;
+    for (size_t k = 0; k < g_protocols_count; ++k) {
+        if (g_protocols[k].variant == VAR_INDEP_MCHOSE_M7) {
+            m7_first = &g_protocols[k];
+            break;
+        }
+    }
+    ASSERT_TRUE(m7_first != NULL);
+    ASSERT_EQ_INT(0, strcmp(m7_first->brand, "MCHOSE"));
+
+    /* 3. GameSir Tarantula Pro / Super Nova keeps the SN 32B exchange + table fallback for dongle label. */
+    octans_hid_info_t gs = {
+        .vid = 0x3537u, .pid = 0x103Eu, .usage_page = 0xFFA0u, .usage = 0x0001u,
+        .input_len = 64u, .output_len = 32u, .feature_len = 0u, .interface_num = 1
+    };
+    wcscpy(gs.product, L"GameSir-Dongle");
+    const proto_entry_t *gs_row = NULL;
+    for (size_t k = 0; k < g_protocols_count; ++k) {
+        if (octans_dec16(g_protocols[k].vid, 1u) == 0x3537u &&
+            octans_dec16(g_protocols[k].pid, 2u) == 0x103Eu &&
+            octans_proto_matches_iface(&g_protocols[k], &gs)) {
+            gs_row = &g_protocols[k];
+            break;
+        }
+    }
+    ASSERT_TRUE(gs_row != NULL);
+    ASSERT_EQ_INT((int)VAR_INDEP_GAMESIR_SN, (int)gs_row->variant);
+    octans_proto_init_reading_from_entry(gs_row, &gs, &r);
+    ASSERT_EQ_INT(0, wcscmp(r.name, L"GameSir Tarantula Pro / Super Nova"));
+    wcscpy(gs.product, L"Super Nova");
+    octans_proto_init_reading_from_entry(gs_row, &gs, &r);
+    ASSERT_EQ_INT(0, wcscmp(r.name, L"Super Nova"));
+
+    /* 4. AULA HERO 68 XS / Air 8K keeps 20B Wireless8K on 372E:106C + table fallback for dongle label. */
+    octans_hid_info_t kb = {
+        .vid = 0x372Eu, .pid = 0x106Cu, .usage_page = 0xFF60u, .usage = 0x0061u,
+        .input_len = 20u, .output_len = 20u, .feature_len = 0u, .interface_num = 2
+    };
+    wcscpy(kb.product, L"8K Wireless Receiver");
+    const proto_entry_t *kb_row = NULL;
+    for (size_t k = 0; k < g_protocols_count; ++k) {
+        if (octans_dec16(g_protocols[k].vid, 1u) == 0x372Eu &&
+            octans_dec16(g_protocols[k].pid, 2u) == 0x106Cu &&
+            octans_proto_matches_iface(&g_protocols[k], &kb)) {
+            kb_row = &g_protocols[k];
+            break;
+        }
+    }
+    ASSERT_TRUE(kb_row != NULL);
+    ASSERT_EQ_INT((int)VAR_KB_BYTECH_W8K, (int)kb_row->variant);
+    octans_proto_init_reading_from_entry(kb_row, &kb, &r);
+    ASSERT_EQ_INT(0, wcscmp(r.name, L"AULA HERO 68 XS / Air 8K"));
+    wcscpy(kb.product, L"HERO 68 XS");
+    octans_proto_init_reading_from_entry(kb_row, &kb, &r);
+    ASSERT_EQ_INT(0, wcscmp(r.name, L"HERO 68 XS"));
+    octans_proto_init_reading_from_entry(m6_hit, &m6, &r);
+    ASSERT_EQ_INT(0, wcscmp(r.name, L"Metapanda M6 8K"));
+
+    /* Verify combined shared rows and forced names on dedicated adapted rows. */
+    struct {
+        const char *brand;
+        const char *name;
+        uint16_t vid;
+        uint16_t pid;
+        int expect_force_name;
+    } expect_rows[] = {
+        {"AULA", "AULA HERO 68 XS / Air 8K", 0x372Eu, 0x106Cu, 0},
+        {"Metapanda", "Metapanda M6 8K", 0x5253u, 0x1140u, 1},
+        {"GameSir", "GameSir Tarantula Pro / Super Nova", 0x3537u, 0x103Eu, 0},
+        {"AULA", "AULA G9 Wireless Headset", 0x38A6u, 0x0030u, 1},
+    };
+    for (size_t i = 0; i < sizeof(expect_rows) / sizeof(expect_rows[0]); ++i) {
+        int seen = 0;
+        for (size_t k = 0; k < g_protocols_count; ++k) {
+            const proto_entry_t *e = &g_protocols[k];
+            if (octans_dec16(e->vid, 1u) != expect_rows[i].vid ||
+                octans_dec16(e->pid, 2u) != expect_rows[i].pid) continue;
+            if (strcmp(e->name, expect_rows[i].name) != 0) continue;
+            seen = 1;
+            ASSERT_TRUE(strcmp(e->brand, expect_rows[i].brand) == 0);
+            if (expect_rows[i].expect_force_name) {
+                ASSERT_TRUE((e->flags & PROTO_F_FORCE_NAME) != 0u);
+            }
+            break;
+        }
+        ASSERT_EQ_INT(1, seen);
+    }
+}
+
+static void test_v200_issues_batch(void) {
+    /* #52 Crociris X7 (36F9:AA20): table match, Sample 1 transient Link=0 & Sample 2 online frames, auto rule parse */
+    octans_hid_info_t x7 = {0};
+    x7.vid = 0x36F9u;
+    x7.pid = 0xAA20u;
+    x7.usage_page = 0xFF0Au;
+    x7.usage = 0x0001u;
+    x7.interface_num = 2;
+    x7.input_len = 64u;
+    x7.output_len = 64u;
+    ASSERT_EQ_INT((int)VAR_INDEP_CROCIRIS_X7, first_matching_variant_info(&x7));
+
+    octans_proto_reading_t r;
+    const uint8_t x7_s1[9] = {0x55u, 0x12u, 0x05u, 0x00u, 0x00u, 0u, 0x00u, 0x01u, 0x00u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_crociris_x7(x7_s1, sizeof(x7_s1), &r));
+    ASSERT_EQ_INT(1, r.offline);
+    ASSERT_EQ_INT(0, r.valid);
+    ASSERT_EQ_INT(OCTANS_PWR_OFFLINE, r.power_state);
+
+    const uint8_t x7_s2[13] = {0x55u, 0x12u, 0x05u, 0x00u, 0x00u, 95u, 0x00u, 0x01u, 0x01u, 0x00u, 0x00u, 0x00u, 0x30u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_crociris_x7(x7_s2, sizeof(x7_s2), &r));
+    ASSERT_EQ_INT(1, r.valid);
+    ASSERT_EQ_INT(0, r.offline);
+    ASSERT_EQ_INT(95, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    octans_user_rule_t x7_rule[2];
+    const wchar_t *x7_ini =
+        L"[Auto_36F9_AA20]\r\n"
+        L"auto=1\r\n"
+        L"vid=36F9\r\n"
+        L"pid=AA20\r\n"
+        L"proto=darmoshark_nordic\r\n";
+    ASSERT_EQ_INT(1, (int)octans_user_rules_parse_text(x7_ini, x7_rule, 2u));
+    ASSERT_EQ_INT(1, x7_rule[0].is_auto);
+    ASSERT_EQ_INT((int)VAR_INDEP_DARMOSHARK_NORDIC, (int)x7_rule[0].template_variant);
+    proto_entry_t darmo_rule_entry = {0};
+    darmo_rule_entry.vid = OCTANS_ENC16(0x36F9u, 1u);
+    darmo_rule_entry.pid = OCTANS_ENC16(0xAA20u, 2u);
+    darmo_rule_entry.usage_page = OCTANS_ENC16(0xFF0Au, 3u);
+    darmo_rule_entry.usage = OCTANS_ENC16(0x0001u, 4u);
+    darmo_rule_entry.family = FAM_INDEP;
+    darmo_rule_entry.variant = VAR_INDEP_DARMOSHARK_NORDIC;
+    darmo_rule_entry.tx = TX_OUTPUT_INTR;
+    ASSERT_EQ_INT(0, octans_proto_query_iface(&darmo_rule_entry, &x7, 0u, 0, &r));
+
+    /* #106 HECATE G5 Max (35BB:A00B): ED 01 LED init wake builder, collection filter, cold-start one-shot, D0 reply */
+    uint8_t led_req[64];
+    memset(led_req, 0xAA, sizeof(led_req));
+    octans_proto_build_hecate_led_init(led_req);
+    ASSERT_EQ_INT(0xED, led_req[0]);
+    ASSERT_EQ_INT(0x01, led_req[1]);
+    for (size_t i = 2u; i < sizeof(led_req); ++i) {
+        ASSERT_EQ_INT(0, led_req[i]);
+    }
+
+    const uint8_t g5_dis[7] = {0xD0u, 0x35u, 0xBBu, 0x02u, 0x00u, 0x01u, 93u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_hecate_g5_max(g5_dis, sizeof(g5_dis), &r));
+    ASSERT_EQ_INT(93, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    const uint8_t g5_chg[7] = {0xD0u, 0x35u, 0xBBu, 0x02u, 0x00u, 0x01u, (uint8_t)(0x80u | 93u)};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_hecate_g5_max(g5_chg, sizeof(g5_chg), &r));
+    ASSERT_EQ_INT(93, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    const uint8_t g5_off[7] = {0xD0u, 0x35u, 0xBBu, 0x02u, 0x00u, 0x00u, 0u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_hecate_g5_max(g5_off, sizeof(g5_off), &r));
+    ASSERT_EQ_INT(1, r.offline);
+
+    /* G5 Max LED collection filtering & cold-start one-shot wake state machine */
+    octans_proto_hecate_g5_max_wake_reset();
+    octans_hid_info_t g5_status = {
+        .vid = 0x35BBu, .pid = 0xA00Bu, .usage_page = 0xFF02u, .usage = 0x0002u,
+        .interface_num = 3, .input_len = 64u, .output_len = 64u
+    };
+    strcpy(g5_status.group_key, "grp_g5");
+    wcscpy(g5_status.path, L"\\\\?\\hid#vid_35bb&pid_a00b&mi_03&col03#8&11112222&0&0002#{4d1e55b2-f16f-11cf-88cb-001111000030}");
+
+    octans_hid_info_t g5_led = g5_status;
+    wcscpy(g5_led.path, L"\\\\?\\hid#vid_35bb&pid_a00b&mi_03&col04#8&11112222&0&0003#{4d1e55b2-f16f-11cf-88cb-001111000030}");
+    ASSERT_EQ_INT(1, octans_proto_hecate_g5_max_is_led_iface(&g5_status, &g5_led));
+
+    octans_hid_info_t g5_bad = g5_led;
+    wcscpy(g5_bad.path, L"\\\\?\\hid#vid_35bb&pid_a00b&mi_03&col02#8&11112222&0&0001#{4d1e55b2-f16f-11cf-88cb-001111000030}");
+    ASSERT_EQ_INT(0, octans_proto_hecate_g5_max_is_led_iface(&g5_status, &g5_bad));
+    g5_bad = g5_led; g5_bad.output_len = 129u;
+    ASSERT_EQ_INT(0, octans_proto_hecate_g5_max_is_led_iface(&g5_status, &g5_bad));
+    g5_bad = g5_led; g5_bad.is_system_exclusive = 1;
+    ASSERT_EQ_INT(0, octans_proto_hecate_g5_max_is_led_iface(&g5_status, &g5_bad));
+
+    octans_hid_info_t g5_other = g5_led;
+    wcscpy(g5_other.path, L"\\\\?\\hid#vid_35bb&pid_a00b&mi_03&col04#8&33334444&0&0003#{4d1e55b2-f16f-11cf-88cb-001111000030}");
+    ASSERT_EQ_INT(0, octans_proto_hecate_g5_max_is_led_iface(&g5_status, &g5_other));
+
+    octans_hid_info_t g5_snap_1[2] = { g5_status, g5_led };
+    octans_hid_info_t g5_snap_2[3] = { g5_status, g5_led, g5_other };
+    octans_hid_info_t g5_snap_other_only[1] = { g5_other };
+    ASSERT_EQ_INT(1, octans_proto_hecate_g5_max_wake_should_send(&g5_status, g5_snap_1, 2u));
+    octans_proto_hecate_g5_max_wake_mark_sent(&g5_status);
+    ASSERT_EQ_INT(0, octans_proto_hecate_g5_max_wake_should_send(&g5_status, g5_snap_1, 2u));
+    ASSERT_EQ_INT(1, octans_proto_hecate_g5_max_wake_should_send(&g5_other, g5_snap_2, 3u));
+    octans_proto_hecate_g5_max_wake_mark_sent(&g5_other);
+    octans_proto_hecate_g5_max_wake_sync(g5_snap_other_only, 1u);
+    ASSERT_EQ_INT(0, octans_proto_hecate_g5_max_wake_should_send(&g5_other, g5_snap_2, 3u));
+    ASSERT_EQ_INT(1, octans_proto_hecate_g5_max_wake_should_send(&g5_status, g5_snap_2, 3u));
+    octans_proto_hecate_g5_max_wake_reset();
+}
+
+/* Mirror the engine's two-pass scan: exact-PID rows are always tried before wildcards. */
+static int first_matching_variant_two_pass(const octans_hid_info_t *info) {
+    for (int pass = 0; pass < 2; ++pass) {
+        for (size_t i = 0; i < g_protocols_count; ++i) {
+            int is_wild = (octans_dec16(g_protocols[i].pid, 2u) == 0xFFFFu);
+            if (is_wild != pass) continue;
+            if (octans_proto_matches_iface(&g_protocols[i], info)) return (int)g_protocols[i].variant;
+        }
+    }
+    return -1;
+}
+
+static void test_exact_receiver_status_readers(void) {
+    octans_proto_reading_t r;
+    octans_hid_info_t info;
+    uint8_t req[128], rep[128];
+
+    /* ---- 1. Exact rows win over the wildcard on the same VID; strict collection guards ---- */
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x373Eu; info.pid = 0x0067u; info.usage_page = 0xFFFFu; info.usage = 0u;
+    info.interface_num = 2; info.feature_len = 65u;
+    ASSERT_EQ_INT((int)VAR_INDEP_ARBITER_AKITSU, first_matching_variant_two_pass(&info));
+    info.feature_len = 64u;
+    ASSERT_TRUE(first_matching_variant_two_pass(&info) != (int)VAR_INDEP_ARBITER_AKITSU);
+
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x19F5u; info.pid = 0xA011u; info.usage_page = 0x0001u; info.usage = 0u;
+    info.interface_num = 1; info.input_len = 65u; info.output_len = 65u;
+    ASSERT_EQ_INT((int)VAR_INDEP_NUPHY_WH80, first_matching_variant_info(&info));
+    info.interface_num = 0;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x36F9u; info.pid = 0xC001u; info.usage_page = 0xFF90u; info.usage = 1u;
+    info.interface_num = 0; info.input_len = 64u; info.output_len = 64u;
+    wcscpy(info.product, L"XIBERIA K03S Wireless 7.1");
+    ASSERT_EQ_INT((int)VAR_INDEP_XIBERIA_K03S_BLK, first_matching_variant_info(&info));
+    wcscpy(info.product, L"XIBERIA S21 Wireless 7.1");
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x0ECBu; info.pid = 0x20D9u; info.usage_page = 0xFF13u; info.usage = 1u;
+    info.interface_num = 3; info.input_len = 62u; info.output_len = 62u;
+    ASSERT_EQ_INT((int)VAR_INDEP_AKG_N9, first_matching_variant_info(&info));
+    info.interface_num = 2;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+
+    /* ---- 2. USB-cable GET_FUNC reply: 64B, sum(bytes 4..63), bit 7 charging ---- */
+    octans_proto_build_nuphy_wh80(req);
+    ASSERT_EQ_INT(0x00, req[0]);
+    ASSERT_EQ_INT(0x55, req[1]);
+    ASSERT_EQ_INT(0x05, req[2]);
+    ASSERT_EQ_INT(0x21, req[4]);
+    ASSERT_EQ_INT(0x01, req[5]);
+    ASSERT_EQ_INT(0x20, req[6]);
+    ASSERT_EQ_INT(0x00, req[64]);
+    const int nuphy_levels[] = { 0, 10, 50, 100, 0xE4 };
+    for (size_t k = 0; k < sizeof(nuphy_levels) / sizeof(nuphy_levels[0]); ++k) {
+        memset(rep, 0, sizeof(rep));
+        rep[0] = 0xAAu; rep[1] = 0x05u; rep[4] = 0x01u; rep[5] = 0x20u;
+        rep[8] = (uint8_t)nuphy_levels[k];
+        rep[3] = (uint8_t)(1u + 0x20u + (unsigned)rep[8]);
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(1, octans_proto_parse_nuphy_wh80(rep, 64, &r));
+        ASSERT_EQ_INT(nuphy_levels[k] & 0x7F, r.battery_percent);
+        ASSERT_EQ_INT((nuphy_levels[k] & 0x80) ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING, r.power_state);
+        /* 65B form with the report ID kept by the Win32 HID stack */
+        uint8_t rep65[65];
+        memcpy(rep65 + 1, rep, 64);
+        rep65[0] = 0x00u;
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(1, octans_proto_parse_nuphy_wh80(rep65, sizeof(rep65), &r));
+        ASSERT_EQ_INT(nuphy_levels[k] & 0x7F, r.battery_percent);
+    }
+    memset(rep, 0, sizeof(rep));
+    rep[0] = 0xAAu; rep[1] = 0x05u; rep[4] = 0x01u; rep[5] = 0x20u;
+    rep[8] = 50u; rep[3] = (uint8_t)(1u + 0x20u + 50u);
+    for (int idx = 0; idx < 8; ++idx) {
+        uint8_t bad[64];
+        memcpy(bad, rep, sizeof(bad));
+        bad[idx] ^= 1u;
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(0, octans_proto_parse_nuphy_wh80(bad, sizeof(bad), &r));
+    }
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_nuphy_wh80(rep, 8, &r)); /* short */
+    rep[8] = 101u; rep[3] = (uint8_t)(1u + 0x20u + 101u);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_nuphy_wh80(rep, 64, &r)); /* out of range */
+
+    /* ---- 3. 2.4G status reply: voltage curve, on-dock flag, foreign event rejection ---- */
+    octans_proto_build_roccat_syn(req);
+    ASSERT_EQ_INT(0x00, req[0]);
+    ASSERT_EQ_INT(0x8A, req[1]);
+    ASSERT_EQ_INT(0x07, req[2]);
+    ASSERT_EQ_INT(0x06, req[3]);
+    ASSERT_EQ_INT(0x01, req[4]);
+    ASSERT_EQ_INT(100, octans_roccat_syn_mv_to_percent(4200u));
+    ASSERT_EQ_INT(100, octans_roccat_syn_mv_to_percent(4080u));
+    ASSERT_EQ_INT(78, octans_roccat_syn_mv_to_percent(3920u));
+    ASSERT_EQ_INT(34, octans_roccat_syn_mv_to_percent(3740u));
+    ASSERT_EQ_INT(11, octans_roccat_syn_mv_to_percent(3660u));
+    ASSERT_EQ_INT(0, octans_roccat_syn_mv_to_percent(3400u));
+    ASSERT_TRUE(octans_roccat_syn_mv_to_percent(3910u) > octans_roccat_syn_mv_to_percent(3890u));
+    const uint8_t on_battery[64] = { 0x8A, 0x83, 0x06, 0x02, 0x05, 0x00, 0x50, 0x0F,
+                                     0x50, 0x0F, 0x00 };
+    const uint8_t on_dock[64] = { 0x8A, 0x83, 0x06, 0x02, 0x05, 0x00, 0x64, 0x0F,
+                                  0x64, 0x0F, 0x01 };
+    const uint8_t mic_event[64] = { 0xE0, 0x06, 0x03, 0x00, 0x01, 0x72, 0x02, 0x9D, 0xE0, 0x2E };
+    const uint8_t wheel_event[64] = { 0xE2, 0x06, 0x03, 0x00, 0x01, 0x00, 0x81, 0xBF, 0x20, 0x3C };
+    const uint8_t foreign[64] = { 0xA1, 0x84, 0x06, 0x02 };
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_roccat_syn(on_battery, sizeof(on_battery), &r));
+    ASSERT_EQ_INT(78, r.battery_percent);
+    ASSERT_EQ_INT(3920, r.voltage_mv);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_roccat_syn(on_dock, sizeof(on_dock), &r));
+    ASSERT_EQ_INT(0, r.valid);
+    ASSERT_EQ_INT(-1, r.battery_percent); /* charging must not publish a lifted voltage level */
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_roccat_syn(mic_event, sizeof(mic_event), &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_roccat_syn(wheel_event, sizeof(wheel_event), &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_roccat_syn(foreign, sizeof(foreign), &r));
+    uint8_t roc65[65];
+    roc65[0] = 0x00u;
+    memcpy(roc65 + 1, on_battery, 64);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_roccat_syn(roc65, sizeof(roc65), &r));
+    ASSERT_EQ_INT(78, r.battery_percent);
+
+    /* ---- 4. NearLink status ping and AJAZZ 06 FA status push ---- */
+    octans_proto_build_icarus_v2(req);
+    ASSERT_EQ_INT(0x06, req[0]);
+    ASSERT_EQ_INT(0x05, req[1]);
+    ASSERT_EQ_INT(0x00, req[63]);
+    memset(rep, 0, sizeof(rep));
+    rep[0] = 0x06u; rep[1] = 0x05u; rep[2] = 0x26u; rep[13] = 90u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_icarus_v2(rep, 64, &r));
+    ASSERT_EQ_INT(90, r.battery_percent);
+    rep[13] = 101u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_icarus_v2(rep, 64, &r));
+    rep[13] = 90u; rep[2] = 0x25u;
+    ASSERT_EQ_INT(0, octans_proto_parse_icarus_v2(rep, 64, &r));
+    rep[2] = 0x26u;
+    ASSERT_EQ_INT(0, octans_proto_parse_icarus_v2(rep, 13, &r));
+    uint8_t ajazz[64] = { 0x06, 0xFA, 0x03, 0x00, 0x00, 0x03, 75, 0 };
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ajazz_nearlink(ajazz, sizeof(ajazz), &r));
+    ASSERT_EQ_INT(75, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ajazz[7] = 1u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_ajazz_nearlink(ajazz, sizeof(ajazz), &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    for (int fault = 0; fault < 4; ++fault) {
+        uint8_t bad[64];
+        memcpy(bad, ajazz, sizeof(bad));
+        if (fault == 0) bad[2] ^= 1u;
+        if (fault == 1) bad[5] ^= 1u;
+        if (fault == 2) bad[6] = 101u;
+        if (fault == 3) bad[7] = 2u;
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(0, octans_proto_parse_ajazz_nearlink(bad, sizeof(bad), &r));
+    }
+
+    /* ---- 5. Airoha RACE battery attribute, length-bounded valid window ---- */
+    octans_proto_build_akg_n9(req);
+    const uint8_t race_head[10] = { 0x06, 0x07, 0x80, 0x05, 0x5A, 0x03, 0x00, 0xD6, 0x0C, 0x00 };
+    for (int i = 0; i < 10; ++i) ASSERT_EQ_INT(race_head[i], req[i]);
+    ASSERT_EQ_INT(0x00, req[61]);
+    memset(rep, 0, sizeof(rep));
+    rep[0] = 0x07u; rep[1] = 0x09u; rep[2] = 0x80u;
+    const uint8_t result[9] = { 0x05, 0x5D, 0x05, 0x00, 0xD6, 0x0C, 0x00, 0x00, 0x32 };
+    memcpy(rep + 3, result, sizeof(result));
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_akg_n9(rep, 62, &r));
+    ASSERT_EQ_INT(50, r.battery_percent);
+    /* ACK + answer inside the valid window */
+    memset(rep, 0, sizeof(rep));
+    const uint8_t full_race[19] = { 0x07, 0x10, 0x80, 0x05, 0x5B, 0x03, 0x00, 0xD6, 0x0C, 0x00,
+                                    0x05, 0x5D, 0x05, 0x00, 0xD6, 0x0C, 0x00, 0x00, 0x45 };
+    memcpy(rep, full_race, sizeof(full_race));
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_akg_n9(rep, 62, &r));
+    ASSERT_EQ_INT(69, r.battery_percent);
+    /* Same buffer with a short valid length: the old answer in the tail is stale, not fresh. */
+    rep[1] = 0x07u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_akg_n9(rep, 62, &r));
+    rep[1] = 0x10u; rep[10 + 8] = 101u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_akg_n9(rep, 62, &r));
+
+    /* ---- 6. 65B feature status on the shared 373E VID ---- */
+    octans_proto_build_arbiter_akitsu(req);
+    ASSERT_EQ_INT(0x00, req[0]);
+    ASSERT_EQ_INT(0x02, req[3]);
+    ASSERT_EQ_INT(0x02, req[4]);
+    ASSERT_EQ_INT(0x83, req[6]);
+    ASSERT_EQ_INT(0x00, req[64]);
+    memset(rep, 0, sizeof(rep));
+    const uint8_t arb_head[9] = { 0x00, 0xA1, 0x00, 0x02, 0x02, 0x00, 0x83, 0x00, 0x54 };
+    memcpy(rep, arb_head, sizeof(arb_head));
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_arbiter_akitsu(rep, 65, &r));
+    ASSERT_EQ_INT(84, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    rep[7] = 0x01u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_arbiter_akitsu(rep, 65, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    rep[7] = 0u; rep[1] = 0xA2u;
+    ASSERT_EQ_INT(1, octans_proto_parse_arbiter_akitsu(rep, 65, &r));
+    rep[1] = 0xA0u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_arbiter_akitsu(rep, 65, &r));
+    ASSERT_EQ_INT(1, r.asleep);
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
+    ASSERT_EQ_INT(0, r.valid);
+    rep[1] = 0xA3u;
+    ASSERT_EQ_INT(0, octans_proto_parse_arbiter_akitsu(rep, 65, &r));
+    rep[1] = 0xA1u; rep[8] = 101u;
+    ASSERT_EQ_INT(0, octans_proto_parse_arbiter_akitsu(rep, 65, &r));
+    /* Headerless form (report ID stripped) */
+    memset(rep, 0, sizeof(rep));
+    const uint8_t arb_plain[8] = { 0xA1, 0x00, 0x02, 0x02, 0x00, 0x83, 0x00, 0x54 };
+    memcpy(rep, arb_plain, sizeof(arb_plain));
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_arbiter_akitsu(rep, 65, &r));
+    ASSERT_EQ_INT(84, r.battery_percent);
+
+    /* ---- 7. 64B BLK status frame: strict states, no fresh level while on power ---- */
+    octans_proto_build_xiberia_blk(req);
+    ASSERT_EQ_INT(0x55, req[0]);
+    ASSERT_EQ_INT(0x65, req[1]);
+    ASSERT_EQ_INT(0x01, req[2]);
+    ASSERT_EQ_INT(0x00, req[63]);
+    memset(rep, 0, sizeof(rep));
+    rep[0] = 0x55u; rep[1] = 0x65u;
+    rep[2] = 45u; rep[3] = 0x02u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_xiberia_blk(rep, 64, &r));
+    ASSERT_EQ_INT(45, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    rep[2] = 52u; rep[3] = 0x00u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_xiberia_blk(rep, 64, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    ASSERT_EQ_INT(0, r.valid);
+    ASSERT_EQ_INT(-1, r.battery_percent);
+    const uint8_t bad_states[] = { 0x03u, 0x04u, 0x1Au, 0x09u };
+    for (size_t k = 0; k < sizeof(bad_states); ++k) {
+        rep[2] = 45u; rep[3] = bad_states[k];
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(0, octans_proto_parse_xiberia_blk(rep, 64, &r));
+    }
+    rep[3] = 0x02u; rep[2] = 101u;
+    ASSERT_EQ_INT(0, octans_proto_parse_xiberia_blk(rep, 64, &r));
+    rep[2] = 45u;
+    ASSERT_EQ_INT(0, octans_proto_parse_xiberia_blk(rep, 4, &r)); /* short */
+    rep[2] = 0u; rep[3] = 0u;
+    ASSERT_EQ_INT(0, octans_proto_parse_xiberia_blk(rep, 64, &r)); /* T7 echo */
+    rep[2] = 1u; rep[3] = 0u;
+    ASSERT_EQ_INT(0, octans_proto_parse_xiberia_blk(rep, 64, &r)); /* own query echo */
+    rep[3] = 0x02u; rep[2] = 0u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_xiberia_blk(rep, 64, &r));
+    ASSERT_EQ_INT(0, r.battery_percent);
+    rep[2] = 100u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_xiberia_blk(rep, 64, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+
+    /* ---- 8. parse_indep dispatch for the new variants ---- */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(on_battery, sizeof(on_battery), VAR_INDEP_ROCCAT_SYN, &r));
+    memset(rep, 0, sizeof(rep));
+    rep[0] = 0x55u; rep[1] = 0x65u; rep[2] = 45u; rep[3] = 0x02u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(rep, 64, VAR_INDEP_XIBERIA_K03S_BLK, &r));
+    ASSERT_EQ_INT(45, r.battery_percent);
+
+    /* ---- 9. CompX rising charging readings propagate faithfully without being latched ---- */
+    static const uint8_t chg_levels[] = { 36u, 60u, 85u, 99u, 100u };
+    for (size_t k = 0; k < sizeof(chg_levels); ++k) {
+        uint8_t cx[17] = {0x08, 0x04, 0, 0, 0, 0, chg_levels[k], 0x01, 0x0F, 0xD2, 0, 0, 0, 0, 0, 0, 0};
+        cx[16] = octans_crc_compx(cx);
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(1, octans_proto_parse_compx(cx, sizeof(cx), &r));
+        ASSERT_EQ_INT((int)chg_levels[k], r.battery_percent);
+        ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    }
+
+    /* ---- 10. Razer reply status: only OK carries a fresh level ---- */
+    ASSERT_EQ_INT(1, octans_proto_razer_status_is_level(0x02u));
+    const uint8_t busy_status[] = { 0x01u, 0x03u, 0x04u, 0x05u, 0x00u, 0xFFu };
+    for (size_t k = 0; k < sizeof(busy_status); ++k) {
+        ASSERT_EQ_INT(0, octans_proto_razer_status_is_level(busy_status[k]));
+    }
+    uint8_t rz_busy[90] = { 0x01, 0x1F, 0x00, 0x00, 0x00, 0x02, 0x07, 0x80, 0x00, 0xC8 };
+    uint8_t st = 0, val = 0;
+    ASSERT_EQ_INT(1, octans_proto_parse_razer90(rz_busy, sizeof(rz_busy), 0x80u, &st, &val));
+    ASSERT_EQ_INT(0x01, st);
+    ASSERT_EQ_INT(0, octans_proto_razer_status_is_level(st)); /* never a fake awake reading */
+}
+
+static void test_exact_receiver_status_readers_batch2(void) {
+    octans_proto_reading_t r;
+    octans_hid_info_t info;
+    uint8_t req[128], rep[128];
+
+    /* ---- 1. Exact rows win over same-VID wildcards; strict collection guards ---- */
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x03F0u; info.pid = 0x028Eu; info.usage_page = 0xFF00u; info.usage = 1u;
+    info.interface_num = 2; info.input_len = 65u; info.output_len = 65u;
+    ASSERT_EQ_INT((int)VAR_INDEP_HYPERX_HASTE_OG, first_matching_variant_two_pass(&info));
+    info.interface_num = 1;
+    ASSERT_TRUE(first_matching_variant_two_pass(&info) != (int)VAR_INDEP_HYPERX_HASTE_OG);
+
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x248Au; info.pid = 0xFF4Cu; info.usage_page = 0x008Cu; info.usage = 1u;
+    info.interface_num = 1; info.input_len = 33u; info.output_len = 33u; info.feature_len = 1001u;
+    wcscpy(info.product, L"L7 Mix");
+    ASSERT_EQ_INT((int)VAR_INDEP_MACHENIKE_L7, first_matching_variant_two_pass(&info));
+    wcscpy(info.product, L"L7 Arctic");
+    ASSERT_TRUE(first_matching_variant_two_pass(&info) != (int)VAR_INDEP_MACHENIKE_L7);
+
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x2DC8u; info.pid = 0x202Eu; info.usage_page = 0xFFA0u; info.usage = 1u;
+    info.input_len = 64u; info.output_len = 64u;
+    wcscpy(info.product, L"8BitDo Retro 87 Adapter X");
+    ASSERT_EQ_INT((int)VAR_INDEP_8BITDO_RETRO87, first_matching_variant_two_pass(&info));
+    wcscpy(info.product, L"8BitDo Retro 18 Numpad");
+    ASSERT_TRUE(first_matching_variant_two_pass(&info) != (int)VAR_INDEP_8BITDO_RETRO87);
+
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x413Cu; info.pid = 0xA515u; info.usage_page = 0xFF13u; info.usage = 1u;
+    info.interface_num = 5; info.input_len = 62u; info.output_len = 62u;
+    ASSERT_EQ_INT((int)VAR_INDEP_ALIENWARE_AW920H, first_matching_variant_two_pass(&info));
+    info.interface_num = 3;
+    ASSERT_TRUE(first_matching_variant_two_pass(&info) != (int)VAR_INDEP_ALIENWARE_AW920H);
+
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x1915u; info.pid = 0xAC1Cu; info.usage_page = 0xFFA0u; info.usage = 1u;
+    info.feature_len = 32u;
+    ASSERT_EQ_INT((int)VAR_INDEP_SPRIME_PM1, first_matching_variant_two_pass(&info));
+    info.feature_len = 16u;
+    ASSERT_TRUE(first_matching_variant_two_pass(&info) != (int)VAR_INDEP_SPRIME_PM1);
+
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x9886u; info.pid = 0x002Cu; info.usage_page = 0xFF32u; info.usage = 0x0074u;
+    info.input_len = 64u; info.output_len = 64u;
+    ASSERT_EQ_INT((int)VAR_INDEP_ASTRO_LEGACY, first_matching_variant_two_pass(&info));
+    info.usage_page = 0xFF33u;
+    ASSERT_TRUE(first_matching_variant_two_pass(&info) != (int)VAR_INDEP_ASTRO_LEGACY);
+
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x046Au; info.pid = 0x0330u; info.usage_page = 0xFF02u; info.usage = 2u;
+    ASSERT_EQ_INT((int)VAR_COMPX_B_FEATURE, first_matching_variant_two_pass(&info));
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x046Du; info.pid = 0x0B0Bu; info.usage_page = 0xFF32u; info.usage = 0x0074u;
+    ASSERT_EQ_INT((int)VAR_INDEP_LOGI_ASTRO, first_matching_variant_two_pass(&info));
+
+    /* ---- 2. NGENUITY2 getter 0x51: 64B unnumbered frames ---- */
+    octans_proto_build_hyperx_haste_og(req);
+    ASSERT_EQ_INT(0x00, req[0]);
+    ASSERT_EQ_INT(0x51, req[1]);
+    ASSERT_EQ_INT(0x00, req[64]);
+    memset(rep, 0, sizeof(rep));
+    rep[0] = 0x51u; rep[4] = 73u; rep[5] = 0u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_hyperx_haste_og(rep, 64, &r));
+    ASSERT_EQ_INT(73, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    rep[4] = 64u; rep[5] = 1u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_hyperx_haste_og(rep, 64, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    rep[4] = 100u; rep[5] = 2u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_hyperx_haste_og(rep, 64, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    uint8_t hx65[65];
+    hx65[0] = 0x00u;
+    memcpy(hx65 + 1, rep, 64);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_hyperx_haste_og(hx65, sizeof(hx65), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    const uint8_t hx_bad_levels[] = { 0u, 0xFFu, 101u, 200u };
+    for (size_t k = 0; k < sizeof(hx_bad_levels) / sizeof(hx_bad_levels[0]); ++k) {
+        hx65[5] = hx_bad_levels[k];
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(0, octans_proto_parse_hyperx_haste_og(hx65, sizeof(hx65), &r));
+    }
+    hx65[5] = 73u; hx65[6] = 3u; /* charge state 3 is unknown */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_hyperx_haste_og(hx65, sizeof(hx65), &r));
+    hx65[6] = 0u; hx65[1] = 0x53u; /* unrelated volume event */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_hyperx_haste_og(hx65, sizeof(hx65), &r));
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_hyperx_haste_og(rep, 10, &r));
+
+    /* ---- 3. 21B feature status with a four-byte device signature ---- */
+    octans_proto_build_machenike_l7(req);
+    ASSERT_EQ_INT(0x51, req[0]);
+    ASSERT_EQ_INT(0x06, req[1]);
+    ASSERT_EQ_INT(0x00, req[20]);
+    const uint8_t l7_rx[21] = { 0x51, 0x06, 0x01, 0x00, 0x8A, 0x24, 0x4E, 0xFF,
+                                0x05, 0x01, 0x09, 0x40, 0x00, 0, 0, 0, 0, 0, 0, 0, 0 };
+    const uint8_t l7_cable[21] = { 0x51, 0x06, 0x01, 0x00, 0x8A, 0x24, 0x4E, 0xFF,
+                                   0x05, 0x01, 0x00, 0x4A, 0x01, 0, 0, 0, 0, 0, 0, 0, 0 };
+    const uint8_t l7_cached[21] = { 0x51, 0x06, 0x01, 0x00, 0x8A, 0x24, 0x4E, 0xFF,
+                                    0x05, 0x01, 0x01, 0x40, 0x01, 0, 0, 0, 0, 0, 0, 0, 0 };
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_DONGLE_24G;
+    ASSERT_EQ_INT(1, octans_proto_parse_machenike_l7(l7_rx, sizeof(l7_rx), &r));
+    ASSERT_EQ_INT(64, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_WIRED;
+    ASSERT_EQ_INT(1, octans_proto_parse_machenike_l7(l7_cable, sizeof(l7_cable), &r));
+    ASSERT_EQ_INT(74, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_DONGLE_24G;
+    ASSERT_EQ_INT(1, octans_proto_parse_machenike_l7(l7_cached, sizeof(l7_cached), &r));
+    ASSERT_EQ_INT(1, r.asleep);
+    ASSERT_EQ_INT(-1, r.battery_percent);
+    uint8_t l7_bad[21];
+    const uint8_t l7_checked[] = { 0u, 1u, 4u, 5u, 6u, 7u, 10u };
+    for (size_t k = 0; k < sizeof(l7_checked) / sizeof(l7_checked[0]); ++k) {
+        memcpy(l7_bad, l7_rx, sizeof(l7_bad));
+        l7_bad[l7_checked[k]] ^= 1u;
+        octans_reading_init(&r);
+        r.conn = OCTANS_CONN_DONGLE_24G;
+        ASSERT_EQ_INT(0, octans_proto_parse_machenike_l7(l7_bad, sizeof(l7_bad), &r));
+    }
+    memcpy(l7_bad, l7_rx, sizeof(l7_bad));
+    l7_bad[11] = 101u;
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_DONGLE_24G;
+    ASSERT_EQ_INT(0, octans_proto_parse_machenike_l7(l7_bad, sizeof(l7_bad), &r));
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_machenike_l7(l7_rx, 20, &r));
+
+    /* ---- 4. Keyboard status and link query: 02 04 C0 means unavailable ---- */
+    octans_proto_build_8bitdo_retro87(0x0Au, req);
+    ASSERT_EQ_INT(0x81, req[0]);
+    ASSERT_EQ_INT(0x04, req[1]);
+    ASSERT_EQ_INT(0x0A, req[2]);
+    ASSERT_EQ_INT(0x00, req[63]);
+    octans_proto_build_8bitdo_retro87(0x0Bu, req);
+    ASSERT_EQ_INT(0x0B, req[2]);
+    memset(rep, 0, sizeof(rep));
+    rep[0] = 0x02u; rep[1] = 0x04u; rep[2] = 0x03u; rep[3] = 0x0Au;
+    rep[4] = 0x06u; rep[10] = 96u; rep[11] = 0x6Bu; rep[15] = 0x02u;
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_DONGLE_24G;
+    ASSERT_EQ_INT(1, octans_proto_parse_8bitdo_retro87(rep, 16, &r));
+    ASSERT_EQ_INT(96, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_WIRED;
+    rep[10] = 100u;
+    ASSERT_EQ_INT(1, octans_proto_parse_8bitdo_retro87(rep, 16, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    rep[10] = 50u;
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_WIRED;
+    ASSERT_EQ_INT(1, octans_proto_parse_8bitdo_retro87(rep, 16, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    rep[2] = 0xC0u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_8bitdo_retro87(rep, 16, &r));
+    ASSERT_EQ_INT(1, r.asleep);
+    rep[2] = 0x03u; rep[10] = 101u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_8bitdo_retro87(rep, 16, &r));
+    rep[10] = 96u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_8bitdo_retro87(rep, 10, &r));
+    rep[3] = 0x09u; /* pushed state report, not a battery answer */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_8bitdo_retro87(rep, 16, &r));
+    int linked = -1;
+    uint8_t link[16] = { 0x02u, 0x04u, 0x03u, 0x0Bu, 0x01u, 0, 0, 0, 0, 0, 0x01u };
+    ASSERT_EQ_INT(1, octans_proto_parse_8bitdo_link(link, sizeof(link), &linked));
+    ASSERT_EQ_INT(1, linked);
+    link[10] = 0u;
+    ASSERT_EQ_INT(1, octans_proto_parse_8bitdo_link(link, sizeof(link), &linked));
+    ASSERT_EQ_INT(0, linked);
+    link[2] = 0xC0u;
+    ASSERT_EQ_INT(1, octans_proto_parse_8bitdo_link(link, sizeof(link), &linked));
+    ASSERT_EQ_INT(0, linked);
+    link[2] = 0x03u; link[3] = 0x09u;
+    ASSERT_EQ_INT(0, octans_proto_parse_8bitdo_link(link, sizeof(link), &linked));
+
+    /* ---- 5. AW920H: XOR of bytes 3..12, critical-level override ---- */
+    octans_proto_build_alienware_aw920h(req);
+    ASSERT_EQ_INT(0x06, req[0]);
+    ASSERT_EQ_INT(0xC0, req[1]);
+    ASSERT_EQ_INT(0x0A, req[2]);
+    ASSERT_EQ_INT(0x00, req[61]);
+    const uint8_t aw[14] = { 0x07, 0xC0, 0x0A, 0x09, 0x00, 0x01, 0x5F,
+                             0x00, 0x00, 0x1C, 0x10, 0x5F, 0x02, 0x06 };
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_alienware_aw920h(aw, sizeof(aw), &r));
+    ASSERT_EQ_INT(95, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    uint8_t aw2[14];
+    memcpy(aw2, aw, sizeof(aw2));
+    aw2[7] = 0x01u; aw2[13] ^= 0x01u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_alienware_aw920h(aw2, sizeof(aw2), &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    memcpy(aw2, aw, sizeof(aw2));
+    aw2[8] = 0x01u; aw2[13] ^= 0x01u; aw2[11] = 0x08u;
+    for (int i = 3; i <= 12; ++i) aw2[13] ^= aw2[i]; /* recompute via XOR reset below */
+    aw2[13] = 0u;
+    for (int i = 3; i <= 12; ++i) aw2[13] ^= aw2[i];
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_alienware_aw920h(aw2, sizeof(aw2), &r));
+    ASSERT_EQ_INT(8, r.battery_percent);
+    memcpy(aw2, aw, sizeof(aw2));
+    aw2[13] ^= 0x10u; /* wrong checksum */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_alienware_aw920h(aw2, sizeof(aw2), &r));
+    memcpy(aw2, aw, sizeof(aw2));
+    aw2[6] = 0u; /* "no answer yet" */
+    aw2[13] = 0u;
+    for (int i = 3; i <= 12; ++i) aw2[13] ^= aw2[i];
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_alienware_aw920h(aw2, sizeof(aw2), &r));
+    memcpy(aw2, aw, sizeof(aw2));
+    aw2[0] = 0x00u; aw2[1] = 0x80u; /* idle dongle answer */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_alienware_aw920h(aw2, sizeof(aw2), &r));
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_alienware_aw920h(aw, 13, &r));
+
+    /* ---- 6. Feature 05 15 status: link, charging, full, asleep ---- */
+    octans_proto_build_sprime_pm1(req);
+    ASSERT_EQ_INT(0x05, req[0]);
+    ASSERT_EQ_INT(0x15, req[1]);
+    ASSERT_EQ_INT(0x01, req[4]);
+    ASSERT_EQ_INT(0x00, req[31]);
+    memset(rep, 0, sizeof(rep));
+    rep[0] = 0x05u; rep[1] = 0x15u; rep[9] = 76u; rep[10] = 1u; rep[12] = 0u;
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_WIRED;
+    ASSERT_EQ_INT(1, octans_proto_parse_sprime_pm1(rep, 32, &r));
+    ASSERT_EQ_INT(76, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_DONGLE_24G;
+    ASSERT_EQ_INT(1, octans_proto_parse_sprime_pm1(rep, 32, &r));
+    ASSERT_EQ_INT(1, r.asleep);
+    rep[12] = 1u; rep[10] = 0u; rep[9] = 40u;
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_DONGLE_24G;
+    ASSERT_EQ_INT(1, octans_proto_parse_sprime_pm1(rep, 32, &r));
+    ASSERT_EQ_INT(40, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    rep[11] = 1u;
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_DONGLE_24G;
+    ASSERT_EQ_INT(1, octans_proto_parse_sprime_pm1(rep, 32, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    rep[9] = 101u; rep[11] = 0u;
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_DONGLE_24G;
+    ASSERT_EQ_INT(0, octans_proto_parse_sprime_pm1(rep, 32, &r));
+    rep[9] = 40u; rep[1] = 0x14u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_sprime_pm1(rep, 32, &r));
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_sprime_pm1(rep, 12, &r));
+
+    /* ---- 7. Base-station frames: status, battery, refused command, UI fallback ---- */
+    octans_proto_build_astro_legacy(0x7Cu, NULL, 0u, 0, req);
+    ASSERT_EQ_INT(0x02, req[0]);
+    ASSERT_EQ_INT(0x7C, req[1]);
+    static const uint8_t astro_arg[1] = { 0x01u };
+    octans_proto_build_astro_legacy(0x72u, astro_arg, 1u, 1, req);
+    ASSERT_EQ_INT(0x00, req[0]);
+    ASSERT_EQ_INT(0x02, req[1]);
+    ASSERT_EQ_INT(0x72, req[2]);
+    ASSERT_EQ_INT(0x01, req[3]);
+    ASSERT_EQ_INT(0x01, req[4]);
+    int docked = -1, astro_linked = -1;
+    const uint8_t astro_status[4] = { 0x02u, 0x02u, 0x01u, 0x03u };
+    ASSERT_EQ_INT(1, octans_proto_parse_astro_legacy_status(astro_status, sizeof(astro_status),
+                                                            &docked, &astro_linked));
+    ASSERT_EQ_INT(1, docked);
+    ASSERT_EQ_INT(1, astro_linked);
+    const uint8_t astro_refused[4] = { 0x02u, 0x01u, 0x01u, 0x00u };
+    ASSERT_EQ_INT(0, octans_proto_parse_astro_legacy_status(astro_refused, sizeof(astro_refused),
+                                                            &docked, &astro_linked));
+    const uint8_t astro_bat[4] = { 0x02u, 0x02u, 0x01u, 0x5Fu };
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_astro_legacy_battery(astro_bat, sizeof(astro_bat), 0, &r));
+    ASSERT_EQ_INT(95, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_astro_legacy_battery(astro_bat, sizeof(astro_bat), 1, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    const uint8_t astro_chg[4] = { 0x02u, 0x02u, 0x01u, 0xDFu };
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_astro_legacy_battery(astro_chg, sizeof(astro_chg), 0, &r));
+    ASSERT_EQ_INT(95, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    memset(rep, 0, sizeof(rep));
+    rep[0] = 0x02u; rep[1] = 0x02u; rep[2] = 0x10u;
+    rep[15] = 0x02u; rep[16] = 0x04u; rep[17] = 0x34u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_astro_legacy_ui(rep, 19, &r));
+    ASSERT_EQ_INT(52, r.battery_percent);
+    rep[15] = 0x03u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_astro_legacy_ui(rep, 19, &r));
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_astro_legacy_battery(astro_refused, sizeof(astro_refused), 0, &r));
+
+    /* ---- 8. parse_indep dispatch and reused-family frames ---- */
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_indep(hx65, sizeof(hx65), VAR_INDEP_HYPERX_HASTE_OG, &r));
+    hx65[1] = 0x51u; hx65[5] = 73u; hx65[6] = 0u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(hx65, sizeof(hx65), VAR_INDEP_HYPERX_HASTE_OG, &r));
+    ASSERT_EQ_INT(73, r.battery_percent);
+    octans_reading_init(&r);
+    r.conn = OCTANS_CONN_DONGLE_24G;
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(l7_rx, sizeof(l7_rx), VAR_INDEP_MACHENIKE_L7, &r));
+    ASSERT_EQ_INT(64, r.battery_percent);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(aw, sizeof(aw), VAR_INDEP_ALIENWARE_AW920H, &r));
+    ASSERT_EQ_INT(95, r.battery_percent);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(astro_bat, sizeof(astro_bat), VAR_INDEP_ASTRO_LEGACY, &r));
+    ASSERT_EQ_INT(95, r.battery_percent);
+    /* CompX 17B GetPower reply on the exact XTRFY receiver. */
+    uint8_t compx[17] = { 0x08u, 0x04u, 0, 0, 0, 0x02u, 80u, 0u };
+    compx[16] = octans_crc_compx(compx);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_compx(compx, sizeof(compx), &r));
+    ASSERT_EQ_INT(80, r.battery_percent);
+}
+
+static void test_exact_receiver_status_readers_batch3(void) {
+    octans_proto_reading_t r;
+    octans_hid_info_t info;
+    uint8_t b8[8], b33[33], b64[64], frame[64];
+
+    /* ---- 1. Exact collections and strict guards ---- */
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x0DB0u; info.pid = 0x0D4Cu; info.usage_page = 0xFF10u; info.usage = 0x0006u;
+    info.interface_num = 1; info.input_len = 7u; info.output_len = 0u;
+    ASSERT_EQ_INT((int)VAR_INDEP_MSI_GM41, first_matching_variant_two_pass(&info));
+    info.output_len = 7u;
+    ASSERT_TRUE(first_matching_variant_two_pass(&info) != (int)VAR_INDEP_MSI_GM41);
+
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x291Du; info.pid = 0x385Du; info.usage_page = 0xFF90u; info.usage = 1u;
+    info.input_len = 64u; info.output_len = 64u;
+    ASSERT_EQ_INT((int)VAR_INDEP_MCHOSE_BLK, first_matching_variant_two_pass(&info));
+    info.output_len = 32u;
+    ASSERT_TRUE(first_matching_variant_two_pass(&info) != (int)VAR_INDEP_MCHOSE_BLK);
+
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x38A6u; info.pid = 0x0001u; info.usage_page = 0xFF90u; info.usage = 1u;
+    info.interface_num = 0; info.input_len = 64u; info.output_len = 64u;
+    wcscpy(info.product, L"AULA-A7Pro");
+    ASSERT_EQ_INT((int)VAR_INDEP_AULA_A7PRO, first_matching_variant_two_pass(&info));
+    wcscpy(info.product, L"AULA F87");
+    ASSERT_TRUE(first_matching_variant_two_pass(&info) != (int)VAR_INDEP_AULA_A7PRO);
+
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x248Au; info.pid = 0xFA02u; info.usage_page = 0x0001u; info.usage = 0u;
+    info.interface_num = 0; info.input_len = 33u; info.output_len = 33u;
+    ASSERT_EQ_INT((int)VAR_INDEP_NICEBOY_MW400, first_matching_variant_two_pass(&info));
+    info.interface_num = 2;
+    ASSERT_TRUE(first_matching_variant_two_pass(&info) != (int)VAR_INDEP_NICEBOY_MW400);
+
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x1EA7u; info.pid = 0x0066u; info.usage_page = 0xFFB5u; info.usage = 1u;
+    info.input_len = 8u; info.output_len = 8u;
+    ASSERT_EQ_INT((int)VAR_INDEP_FANTECH_RAIGOR, first_matching_variant_two_pass(&info));
+    info.input_len = 64u;
+    ASSERT_TRUE(first_matching_variant_two_pass(&info) != (int)VAR_INDEP_FANTECH_RAIGOR);
+
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x2DC8u; info.pid = 0x310Bu; info.usage_page = 0xFF7Au; info.usage = 1u;
+    info.input_len = 64u; info.output_len = 64u;
+    ASSERT_EQ_INT((int)VAR_INDEP_8BITDO_ULT2, first_matching_variant_two_pass(&info));
+    info.is_bluetooth = 1;
+    ASSERT_TRUE(first_matching_variant_two_pass(&info) != (int)VAR_INDEP_8BITDO_ULT2);
+
+    /* Reused read-only decoders keep their exact-PID rows ahead of wildcards. */
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x372Eu; info.pid = 0x1033u; info.usage_page = 0xFF00u; info.usage = 1u;
+    info.interface_num = 2; info.feature_len = 64u;
+    ASSERT_EQ_INT((int)VAR_INDEP_EWEADN_S9, first_matching_variant_two_pass(&info));
+    info.pid = 0x1029u;
+    ASSERT_EQ_INT((int)VAR_INDEP_EWEADN_S9, first_matching_variant_two_pass(&info));
+    info.feature_len = 32u;
+    ASSERT_TRUE(first_matching_variant_two_pass(&info) != (int)VAR_INDEP_EWEADN_S9);
+
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x3554u; info.pid = 0xF512u; info.usage_page = 0xFF02u; info.usage = 2u;
+    info.output_len = 17u; info.input_len = 17u;
+    ASSERT_EQ_INT((int)VAR_COMPX_A_OUTPUT, first_matching_variant_two_pass(&info));
+    info.pid = 0xF58Au;
+    ASSERT_EQ_INT((int)VAR_COMPX_A_OUTPUT, first_matching_variant_two_pass(&info));
+
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x320Fu; info.pid = 0x226Fu; info.usage_page = 0xFF1Cu; info.usage = 0x0092u;
+    info.input_len = 64u; info.output_len = 64u;
+    ASSERT_EQ_INT((int)VAR_INDEP_DELUX_M618, first_matching_variant_two_pass(&info));
+
+    /* ---- 2. Builders ---- */
+    octans_proto_build_niceboy_mw400(b33);
+    ASSERT_EQ_INT(0x05, b33[0]);
+    ASSERT_EQ_INT(0x24, b33[1]);
+    ASSERT_EQ_INT(0xFA, b33[2]);
+    ASSERT_EQ_INT(0x48, b33[3]);
+    for (size_t i = 4; i < sizeof(b33); ++i) ASSERT_EQ_INT(0, b33[i]);
+
+    octans_proto_build_fantech_raigor(b8);
+    ASSERT_EQ_INT(0xB5, b8[0]);
+    ASSERT_EQ_INT(0x05, b8[1]);
+    for (size_t i = 2; i < sizeof(b8); ++i) ASSERT_EQ_INT(0, b8[i]);
+
+    octans_proto_build_8bitdo_ult2(b64);
+    ASSERT_EQ_INT(0x81, b64[0]);
+    ASSERT_EQ_INT(0x04, b64[1]);
+    ASSERT_EQ_INT(0x21, b64[2]);
+    ASSERT_EQ_INT(0x01, b64[3]);
+    ASSERT_EQ_INT(0x00, b64[4]);
+    ASSERT_EQ_INT(0x00, b64[5]);
+    ASSERT_EQ_INT(0x06, b64[6]);
+    for (size_t i = 7; i < sizeof(b64); ++i) ASSERT_EQ_INT(0, b64[i]);
+
+    /* ---- 3. GM41 passive telemetry ---- */
+    uint8_t gm41[7] = { 0xA0u, 100u, 0x07u, 0x00u, 0x94u, 0x00u, 0x94u };
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_msi_gm41(gm41, sizeof(gm41), &r));
+    ASSERT_EQ_INT(69, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(1, r.is_estimated);
+    gm41[1] = 200u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_msi_gm41(gm41, sizeof(gm41), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    gm41[1] = 0u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_msi_gm41(gm41, sizeof(gm41), &r));
+    ASSERT_EQ_INT(18, r.battery_percent);
+    uint8_t gm41_bad[7];
+    static const size_t gm41_guard_idx[2] = { 0u, 2u };
+    for (size_t i = 0; i < 2; ++i) {
+        memcpy(gm41_bad, gm41, sizeof(gm41_bad));
+        gm41_bad[gm41_guard_idx[i]] ^= 1u;
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(0, octans_proto_parse_msi_gm41(gm41_bad, sizeof(gm41_bad), &r));
+    }
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_msi_gm41(gm41, 6u, &r));
+
+    /* ---- 4. BLK headset 55 65 <level> <state> ---- */
+    uint8_t blk[64] = { 0x55u, 0x65u, 45u, 0x02u };
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_blk(blk, sizeof(blk), &r));
+    ASSERT_EQ_INT(45, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    blk[3] = 0x03u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_blk(blk, sizeof(blk), &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    blk[3] = 0x04u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_blk(blk, sizeof(blk), &r));
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    blk[3] = 0x1Au;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_blk(blk, sizeof(blk), &r));
+    ASSERT_EQ_INT(1, r.asleep);
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
+    blk[3] = 0x02u; blk[2] = 101u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_blk(blk, sizeof(blk), &r));
+    blk[2] = 45u; blk[3] = 0x07u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_blk(blk, sizeof(blk), &r));
+    blk[3] = 0x02u; blk[0] = 0x54u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_blk(blk, sizeof(blk), &r));
+    blk[0] = 0x55u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_mchose_blk(blk, 63u, &r));
+
+    /* ---- 5. A7Pro 55 65 <level> <power> ---- */
+    uint8_t a7[64] = { 0x55u, 0x65u, 70u, 0x02u };
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_aula_a7pro(a7, sizeof(a7), &r));
+    ASSERT_EQ_INT(70, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    a7[3] = 0x00u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_aula_a7pro(a7, sizeof(a7), &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    a7[2] = 100u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_aula_a7pro(a7, sizeof(a7), &r));
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    a7[2] = 101u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_aula_a7pro(a7, sizeof(a7), &r));
+    a7[2] = 70u; a7[3] = 0x01u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_aula_a7pro(a7, sizeof(a7), &r));
+    a7[3] = 0x00u; a7[1] = 0x64u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_aula_a7pro(a7, sizeof(a7), &r));
+    a7[1] = 0x65u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_aula_a7pro(a7, 63u, &r));
+
+    /* ---- 6. Niceboy 05 xx FA 48 <lo> <hi> <charging> ---- */
+    uint8_t nb[33] = { 0x05u, 0x24u, 0xFAu, 0x48u, 0xCAu, 0x03u, 0x00u };
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_niceboy_mw400(nb, sizeof(nb), &r));
+    ASSERT_EQ_INT(80, r.battery_percent);
+    ASSERT_EQ_INT(4001, r.voltage_mv);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(1, r.is_estimated);
+    nb[6] = 1u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_niceboy_mw400(nb, sizeof(nb), &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    nb[6] = 0u; nb[4] = 0u; nb[5] = 0u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_niceboy_mw400(nb, sizeof(nb), &r));
+    ASSERT_EQ_INT(1, r.asleep);
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
+    nb[4] = 0xFFu; nb[5] = 0x03u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_niceboy_mw400(nb, sizeof(nb), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    nb[4] = 0x10u; nb[5] = 0x00u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_niceboy_mw400(nb, sizeof(nb), &r));
+    ASSERT_EQ_INT(10, r.battery_percent);
+    nb[4] = 0xCAu; nb[5] = 0x03u; nb[3] = 0x47u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_niceboy_mw400(nb, sizeof(nb), &r));
+    nb[3] = 0x48u; nb[2] = 0xFBu;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_niceboy_mw400(nb, sizeof(nb), &r));
+    nb[2] = 0xFAu; nb[0] = 0x04u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_niceboy_mw400(nb, sizeof(nb), &r));
+    nb[0] = 0x05u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_niceboy_mw400(nb, 6u, &r));
+
+    /* ---- 7. Fantech B5 status page ---- */
+    uint8_t fr[8] = { 0xB5u, 0x05u, 0x94u, 0x04u, 0x00u, 0x00u, 63u, 0x00u };
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_fantech_raigor(fr, sizeof(fr), &r));
+    ASSERT_EQ_INT(63, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    uint8_t fr_hb[8] = { 0xB5u, 0x67u, 0, 0, 0, 0, 0, 22u };
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_fantech_raigor(fr_hb, sizeof(fr_hb), &r));
+    ASSERT_EQ_INT(22, r.battery_percent);
+    fr[6] = 101u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_fantech_raigor(fr, sizeof(fr), &r));
+    fr[6] = 63u; fr[3] = 0x03u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_fantech_raigor(fr, sizeof(fr), &r));
+    fr[3] = 0x04u; fr[0] = 0xB4u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_fantech_raigor(fr, sizeof(fr), &r));
+    fr[0] = 0xB5u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_fantech_raigor(fr, 7u, &r));
+
+    /* ---- 8. 8BitDo Ultimate 2 ---- */
+    uint8_t u2[64] = { 0x02u, 0x04u, 0x04u, 0x00u, 0x21u, 0x01u, 0x06u };
+    u2[18] = 77u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_8bitdo_ult2(u2, sizeof(u2), &r));
+    ASSERT_EQ_INT(77, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(1, r.link_online);
+    u2[18] = (uint8_t)(0x80u | 50u);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_8bitdo_ult2(u2, sizeof(u2), &r));
+    ASSERT_EQ_INT(50, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    u2[18] = (uint8_t)(0x80u | 100u);
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_8bitdo_ult2(u2, sizeof(u2), &r));
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    u2[2] = 0xC0u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_8bitdo_ult2(u2, sizeof(u2), &r));
+    ASSERT_EQ_INT(1, r.asleep);
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
+    u2[2] = 0x04u; u2[18] = 0u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_8bitdo_ult2(u2, sizeof(u2), &r));
+    u2[18] = 101u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_8bitdo_ult2(u2, sizeof(u2), &r));
+    u2[18] = 77u; u2[4] = 0x20u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_8bitdo_ult2(u2, sizeof(u2), &r));
+    u2[4] = 0x21u; u2[1] = 0x05u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_8bitdo_ult2(u2, sizeof(u2), &r));
+    u2[1] = 0x04u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_8bitdo_ult2(u2, 18u, &r));
+
+    /* ---- 9. Dispatch through the production parser ---- */
+    memset(frame, 0, sizeof(frame));
+    frame[0] = 0xA0u; frame[1] = 100u; frame[2] = 0x07u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(frame, sizeof(frame), VAR_INDEP_MSI_GM41, &r));
+    ASSERT_EQ_INT(69, r.battery_percent);
+    memset(frame, 0, sizeof(frame));
+    frame[0] = 0x55u; frame[1] = 0x65u; frame[2] = 55u; frame[3] = 0x03u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(frame, sizeof(frame), VAR_INDEP_MCHOSE_BLK, &r));
+    ASSERT_EQ_INT(55, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    octans_reading_init(&r);
+    /* state 03 is invalid on the A7Pro decoder */
+    ASSERT_EQ_INT(0, octans_proto_parse_indep(frame, sizeof(frame), VAR_INDEP_AULA_A7PRO, &r));
+    frame[3] = 0x00u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(frame, sizeof(frame), VAR_INDEP_AULA_A7PRO, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    memset(frame, 0, sizeof(frame));
+    frame[0] = 0x05u; frame[2] = 0xFAu; frame[3] = 0x48u;
+    frame[4] = 0xCAu; frame[5] = 0x03u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(frame, sizeof(frame), VAR_INDEP_NICEBOY_MW400, &r));
+    ASSERT_EQ_INT(80, r.battery_percent);
+    memset(frame, 0, sizeof(frame));
+    frame[0] = 0xB5u; frame[1] = 0x05u; frame[2] = 0x94u; frame[3] = 0x04u; frame[6] = 88u;
+    octans_reading_init(&r);
+    /* 64B input is not the 8B status page */
+    ASSERT_EQ_INT(0, octans_proto_parse_indep(frame, sizeof(frame), VAR_INDEP_FANTECH_RAIGOR, &r));
+    uint8_t fr2[8];
+    memcpy(fr2, frame, sizeof(fr2));
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(fr2, sizeof(fr2), VAR_INDEP_FANTECH_RAIGOR, &r));
+    ASSERT_EQ_INT(88, r.battery_percent);
+    memset(frame, 0, sizeof(frame));
+    frame[0] = 0x02u; frame[1] = 0x04u; frame[4] = 0x21u; frame[5] = 0x01u; frame[18] = 91u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_indep(frame, sizeof(frame), VAR_INDEP_8BITDO_ULT2, &r));
+    ASSERT_EQ_INT(91, r.battery_percent);
+
+    /* ---- 10. Two units of the same model must not collapse into one card ---- */
+    octans_merge_state_t m;
+    octans_device_view_t views[4];
+    octans_proto_reading_t pair[2];
+    octans_merge_init(&m);
+    octans_reading_init(&pair[0]);
+    pair[0].valid = 1;
+    strcpy(pair[0].stable_id, "std:372e:receiver-a");
+    wcscpy(pair[0].brand, L"EWEADN");
+    wcscpy(pair[0].name, L"EWEADN S9 Pro");
+    pair[0].vid = 0x372Eu; pair[0].pid = 0x1026u;
+    pair[0].kind = OCTANS_DEV_MOUSE; pair[0].conn = OCTANS_CONN_DONGLE_24G;
+    pair[0].power_state = OCTANS_PWR_DISCHARGING; pair[0].battery_percent = 41;
+    octans_reading_init(&pair[1]);
+    pair[1] = pair[0];
+    strcpy(pair[1].stable_id, "std:372e:receiver-b");
+    pair[1].battery_percent = 77;
+    octans_merge_apply(&m, pair, 2, 1000ULL);
+    size_t nv = octans_merge_export(&m, views, 4);
+    ASSERT_EQ_INT(2, (int)nv);
+    ASSERT_EQ_INT(41, views[0].battery_percent);
+    ASSERT_EQ_INT(77, views[1].battery_percent);
+
+    /* Dual-mode on a single unit still merges into one card and prefers 2.4G. */
+    octans_merge_state_t m2;
+    octans_merge_init(&m2);
+    pair[1].conn = OCTANS_CONN_WIRED;
+    pair[1].power_state = OCTANS_PWR_CHARGING;
+    pair[1].battery_percent = 42;
+    octans_merge_apply(&m2, pair, 2, 1000ULL);
+    nv = octans_merge_export(&m2, views, 4);
+    ASSERT_EQ_INT(1, (int)nv);
+    ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, views[0].conn);
+}
+
+/* ---------------------------------------------------------------------------
+ * Apple AirPods / Beats: BLE proximity advertisement decoding and card merge
+ * ------------------------------------------------------------------------- */
+
+static void test_apple_ble_proximity_decode(void) {
+    /* AirPods 4 (0x2019): left bud broadcasts, left 100%, right 80%, case 50%, nothing charging. */
+    static const uint8_t dual[27] = {
+        0x07, 0x19, 0x01, 0x19, 0x20, 0x20, 0x8A, 0x05,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    };
+    octans_ble_apple_adv_t adv;
+    memset(&adv, 0, sizeof(adv));
+    ASSERT_EQ_INT(1, octans_ble_parse_apple(dual, sizeof(dual), &adv));
+    ASSERT_EQ_INT(0x2019, adv.model);
+    ASSERT_EQ_INT(0, adv.single);
+    ASSERT_EQ_INT(1, adv.left_broadcasts);
+    ASSERT_EQ_INT(100, adv.left);
+    ASSERT_EQ_INT(80, adv.right);
+    ASSERT_EQ_INT(50, adv.box);
+    ASSERT_EQ_INT(0, adv.left_charging);
+    ASSERT_EQ_INT(0, adv.right_charging);
+    ASSERT_EQ_INT(0, adv.box_charging);
+
+    /* Same nibbles, but the right bud is the one broadcasting: the two sides swap. */
+    static const uint8_t mirrored[27] = {
+        0x07, 0x19, 0x01, 0x19, 0x20, 0x00, 0x8A, 0x05,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    };
+    memset(&adv, 0, sizeof(adv));
+    ASSERT_EQ_INT(1, octans_ble_parse_apple(mirrored, sizeof(mirrored), &adv));
+    ASSERT_EQ_INT(0, adv.left_broadcasts);
+    ASSERT_EQ_INT(80, adv.left);
+    ASSERT_EQ_INT(100, adv.right);
+
+    /* Charging bits: the broadcasting bud charges, the case reports 50%. */
+    static const uint8_t charging[27] = {
+        0x07, 0x19, 0x01, 0x19, 0x20, 0x20, 0x8A, 0x15,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    };
+    memset(&adv, 0, sizeof(adv));
+    ASSERT_EQ_INT(1, octans_ble_parse_apple(charging, sizeof(charging), &adv));
+    ASSERT_EQ_INT(100, adv.left);
+    ASSERT_EQ_INT(1, adv.left_charging);
+    ASSERT_EQ_INT(0, adv.right_charging);
+    ASSERT_EQ_INT(50, adv.box);
+    ASSERT_EQ_INT(0, adv.box_charging);
+
+    /* Byte 7 layout guard: high nibble holds the charging flags, low nibble the case level.
+     * 0x03 = case 30 %, nothing charging, the shape a real pair reports while idling. */
+    static const uint8_t case_low[27] = {
+        0x07, 0x19, 0x01, 0x19, 0x20, 0x20, 0x23, 0x03,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    };
+    memset(&adv, 0, sizeof(adv));
+    ASSERT_EQ_INT(1, octans_ble_parse_apple(case_low, sizeof(case_low), &adv));
+    ASSERT_EQ_INT(30, adv.left);
+    ASSERT_EQ_INT(20, adv.right);
+    ASSERT_EQ_INT(30, adv.box);
+    ASSERT_EQ_INT(0, adv.left_charging);
+    ASSERT_EQ_INT(0, adv.box_charging);
+
+    /* 0x70 = both buds and the case charging, case nibble 0: the pair is charging outside the
+     * case and is not answering for the case, so the level stays unknown instead of a false "0 %". */
+    static const uint8_t case_silent[27] = {
+        0x07, 0x19, 0x01, 0x19, 0x20, 0x20, 0x8A, 0x70,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    };
+    memset(&adv, 0, sizeof(adv));
+    ASSERT_EQ_INT(1, octans_ble_parse_apple(case_silent, sizeof(case_silent), &adv));
+    ASSERT_EQ_INT(-1, adv.box);
+    ASSERT_EQ_INT(1, adv.left_charging);
+    ASSERT_EQ_INT(1, adv.right_charging);
+
+    /* Case charging flag is bit 2 of the flags nibble; 0x43 = case 30 %, case charging. */
+    static const uint8_t case_charge[27] = {
+        0x07, 0x19, 0x01, 0x19, 0x20, 0x20, 0x8A, 0x43,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    };
+    memset(&adv, 0, sizeof(adv));
+    ASSERT_EQ_INT(1, octans_ble_parse_apple(case_charge, sizeof(case_charge), &adv));
+    ASSERT_EQ_INT(30, adv.box);
+    ASSERT_EQ_INT(1, adv.box_charging);
+    ASSERT_EQ_INT(0, adv.left_charging);
+
+    /* AirPods Max (0x200A) is single-battery: one level, no phantom 0% second bud. */
+    static const uint8_t headband[27] = {
+        0x07, 0x19, 0x01, 0x0A, 0x20, 0x00, 0x06, 0x18,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    };
+    memset(&adv, 0, sizeof(adv));
+    ASSERT_EQ_INT(1, octans_ble_parse_apple(headband, sizeof(headband), &adv));
+    ASSERT_EQ_INT(0x200A, adv.model);
+    ASSERT_EQ_INT(1, adv.single);
+    ASSERT_EQ_INT(60, adv.left);
+    ASSERT_EQ_INT(-1, adv.right);
+    ASSERT_EQ_INT(-1, adv.box);
+    ASSERT_EQ_INT(1, adv.left_charging);
+
+    /* All-nibble 0xF means unknown: nothing usable, so the report is rejected. */
+    static const uint8_t unknown[27] = {
+        0x07, 0x19, 0x01, 0x19, 0x20, 0x20, 0xFF, 0x0F,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    };
+    memset(&adv, 0, sizeof(adv));
+    ASSERT_EQ_INT(0, octans_ble_parse_apple(unknown, sizeof(unknown), &adv));
+
+    /* Non-audio Apple product id and truncated payloads must be rejected. */
+    static const uint8_t wrong_model[27] = {
+        0x07, 0x19, 0x01, 0x34, 0x12, 0x20, 0x8A, 0x05,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    };
+    ASSERT_EQ_INT(0, octans_ble_parse_apple(wrong_model, sizeof(wrong_model), &adv));
+    ASSERT_EQ_INT(0, octans_ble_parse_apple(dual, 26, &adv));
+    ASSERT_EQ_INT(0, octans_ble_parse_apple(NULL, 0, &adv));
+
+    /* A preceding continuity TLV must be skipped, not abort the walk. */
+    static const uint8_t prefixed[32] = {
+        0x0A, 0x03, 0xAA, 0xBB, 0xCC,
+        0x07, 0x19, 0x01, 0x19, 0x20, 0x20, 0x8A, 0x05,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    };
+    memset(&adv, 0, sizeof(adv));
+    ASSERT_EQ_INT(1, octans_ble_parse_apple(prefixed, sizeof(prefixed), &adv));
+    ASSERT_EQ_INT(0x2019, adv.model);
+    ASSERT_EQ_INT(100, adv.left);
+}
+
+static void test_apple_model_flags_and_names(void) {
+    ASSERT_EQ_INT(1, octans_ble_apple_is_single(0x200A)); /* AirPods Max (Lightning) */
+    ASSERT_EQ_INT(1, octans_ble_apple_is_single(0x201F)); /* AirPods Max (USB-C) */
+    ASSERT_EQ_INT(1, octans_ble_apple_is_single(0x2017)); /* Beats Studio Pro */
+    ASSERT_EQ_INT(1, octans_ble_apple_is_single(0x2006)); /* Beats Solo 3 */
+    ASSERT_EQ_INT(0, octans_ble_apple_is_single(0x2019)); /* AirPods 4 */
+    ASSERT_EQ_INT(0, octans_ble_apple_is_single(0x201B)); /* AirPods 4 (ANC) */
+    ASSERT_EQ_INT(0, octans_ble_apple_is_single(0x2014)); /* AirPods Pro 2 */
+    ASSERT_EQ_INT(0, octans_ble_apple_is_single(0x200B)); /* Powerbeats Pro */
+
+    ASSERT_TRUE(wcscmp(octans_apple_model_name(0x2019), L"AirPods 4") == 0);
+    ASSERT_TRUE(wcscmp(octans_apple_model_name(0x201B), L"AirPods 4 (ANC)") == 0);
+    ASSERT_TRUE(wcscmp(octans_apple_model_name(0x2027), L"AirPods Pro 3") == 0);
+    ASSERT_TRUE(octans_apple_model_name(0x1234) == NULL);
+}
+
+static void test_apple_adv_selection(void) {
+    octans_ble_apple_adv_t list[3];
+    memset(list, 0, sizeof(list));
+    list[0].addr = 1;
+    list[0].rssi = -70;
+    list[0].tick_ms = 1000;
+    list[0].model = 0x2019;
+    list[0].left = 90;
+    list[0].right = 80;
+    list[0].box = 50;
+
+    list[1].addr = 2;
+    list[1].rssi = -55;
+    list[1].tick_ms = 2000;
+    list[1].model = 0x2019;
+    list[1].left = 40;
+    list[1].right = -1;
+    list[1].box = -1;
+
+    /* Strong winner (15 dB closer) wins, but refuses to splice buds from a conflicting pair. */
+    octans_ble_apple_adv_t best;
+    memset(&best, 0, sizeof(best));
+    ASSERT_EQ_INT(1, octans_apple_pick_best(list, 2, 0x2019, 1, 3000, &best));
+    ASSERT_EQ_INT(2, (int)best.addr);
+    ASSERT_EQ_INT(40, best.left);
+    ASSERT_EQ_INT(-1, best.right);
+    ASSERT_EQ_INT(-1, best.box);
+
+    /* Same physical pair rotating its random address (consistent left level) still splices missing parts. */
+    octans_ble_apple_adv_t rpa[2];
+    memset(rpa, 0, sizeof(rpa));
+    rpa[0].addr = 1; rpa[0].rssi = -60; rpa[0].tick_ms = 2000; rpa[0].model = 0x2019;
+    rpa[0].left = 80; rpa[0].right = 70; rpa[0].box = 50;
+    rpa[1].addr = 2; rpa[1].rssi = -56; rpa[1].tick_ms = 3000; rpa[1].model = 0x2019;
+    rpa[1].left = 80; rpa[1].right = -1; rpa[1].box = -1;
+    memset(&best, 0, sizeof(best));
+    ASSERT_EQ_INT(1, octans_apple_pick_best(rpa, 2, 0x2019, 1, 3500, &best));
+    ASSERT_EQ_INT(2, (int)best.addr);
+    ASSERT_EQ_INT(80, best.left);
+    ASSERT_EQ_INT(70, best.right);
+    ASSERT_EQ_INT(50, best.box);
+
+    /* Disjoint partial reports from distinct addresses (zero shared components) must NOT splice. */
+    octans_ble_apple_adv_t disjoint[2];
+    memset(disjoint, 0, sizeof(disjoint));
+    disjoint[0].addr = 20; disjoint[0].rssi = -56; disjoint[0].tick_ms = 3000; disjoint[0].model = 0x2019;
+    disjoint[0].left = 20; disjoint[0].right = -1; disjoint[0].box = -1;
+    disjoint[1].addr = 21; disjoint[1].rssi = -58; disjoint[1].tick_ms = 2800; disjoint[1].model = 0x2019;
+    disjoint[1].left = -1; disjoint[1].right = 80; disjoint[1].box = 70;
+    memset(&best, 0, sizeof(best));
+    ASSERT_EQ_INT(1, octans_apple_pick_best(disjoint, 2, 0x2019, 1, 3500, &best));
+    ASSERT_EQ_INT(20, (int)best.addr);
+    ASSERT_EQ_INT(20, best.left);
+    ASSERT_EQ_INT(-1, best.right);
+    ASSERT_EQ_INT(-1, best.box);
+
+    /* Stale (>60 s old) sibling report must NOT be spliced even if dt <= 10 s against winner. */
+    octans_ble_apple_adv_t stale[2];
+    memset(stale, 0, sizeof(stale));
+    stale[0].addr = 30; stale[0].rssi = -56; stale[0].tick_ms = 9000; stale[0].model = 0x2019;
+    stale[0].left = 60; stale[0].right = -1; stale[0].box = -1;
+    stale[1].addr = 30; stale[1].rssi = -56; stale[1].tick_ms = 1000; stale[1].model = 0x2019;
+    stale[1].left = 60; stale[1].right = 55; stale[1].box = 75;
+    memset(&best, 0, sizeof(best));
+    ASSERT_EQ_INT(1, octans_apple_pick_best(stale, 2, 0x2019, 1, 65000, &best));
+    ASSERT_EQ_INT(60, best.left);
+    ASSERT_EQ_INT(-1, best.right);
+    ASSERT_EQ_INT(-1, best.box);
+
+    /* Close competing conflicting pairs (RSSI margin < 12 dB) must refuse both instead of misattributing. */
+    octans_ble_apple_adv_t comp[2];
+    memset(comp, 0, sizeof(comp));
+    comp[0].addr = 10; comp[0].rssi = -58; comp[0].tick_ms = 3000; comp[0].model = 0x2019;
+    comp[0].left = 90; comp[0].right = 90; comp[0].box = 80;
+    comp[1].addr = 11; comp[1].rssi = -60; comp[1].tick_ms = 3100; comp[1].model = 0x2019;
+    comp[1].left = 40; comp[1].right = 50; comp[1].box = 20;
+    memset(&best, 0, sizeof(best));
+    ASSERT_EQ_INT(0, octans_apple_pick_best(comp, 2, 0x2019, 1, 4000, &best));
+
+    /* 60 s connected retention window: 55 s passes, 65 s is discarded. */
+    memset(&best, 0, sizeof(best));
+    ASSERT_EQ_INT(1, octans_apple_pick_best(&list[0], 1, 0x2019, 1, 56000, &best));
+    memset(&best, 0, sizeof(best));
+    ASSERT_EQ_INT(0, octans_apple_pick_best(&list[0], 1, 0x2019, 1, 66000, &best));
+
+    /* Another model id must never be paired with this unit. */
+    memset(&best, 0, sizeof(best));
+    ASSERT_EQ_INT(0, octans_apple_pick_best(list, 2, 0x2014, 1, 3000, &best));
+
+    /* Disconnected unit never accepts advertisements regardless of signal strength. */
+    octans_ble_apple_adv_t strong;
+    memset(&strong, 0, sizeof(strong));
+    strong.addr = 3;
+    strong.rssi = -45;
+    strong.tick_ms = 2000;
+    strong.model = 0x2019;
+    strong.left = 50;
+    memset(&best, 0, sizeof(best));
+    ASSERT_EQ_INT(0, octans_apple_pick_best(&strong, 1, 0x2019, 0, 3000, &best));
+    strong.rssi = -85;
+    ASSERT_EQ_INT(1, octans_apple_pick_best(&strong, 1, 0x2019, 1, 3000, &best));
+    ASSERT_EQ_INT(50, best.left);
+
+    /* Watcher status running helper: only Started (1) counts as running. */
+    ASSERT_EQ_INT(0, octans_ble_watcher_status_is_running(0));
+    ASSERT_EQ_INT(1, octans_ble_watcher_status_is_running(1));
+    ASSERT_EQ_INT(0, octans_ble_watcher_status_is_running(2));
+    ASSERT_EQ_INT(0, octans_ble_watcher_status_is_running(3));
+    ASSERT_EQ_INT(0, octans_ble_watcher_status_is_running(4));
+
+    /* Ambiguous same-model live-connected units helper. */
+    octans_apple_unit_t u2[2];
+    memset(u2, 0, sizeof(u2));
+    u2[0].pid = 0x2019u; u2[0].connected = 1;
+    u2[1].pid = 0x2019u; u2[1].connected = 1;
+    ASSERT_EQ_INT(1, octans_apple_unit_pid_is_ambiguous(u2, 2u, 0x2019u));
+    u2[1].connected = 0;
+    ASSERT_EQ_INT(0, octans_apple_unit_pid_is_ambiguous(u2, 2u, 0x2019u));
+    u2[1].connected = 1; u2[1].pid = 0x2014u;
+    ASSERT_EQ_INT(0, octans_apple_unit_pid_is_ambiguous(u2, 2u, 0x2019u));
+}
+
+static void test_apple_reading_merge(void) {
+    octans_proto_reading_t apple;
+    octans_reading_init(&apple);
+    apple.valid = 1;
+    apple.vid = 0x004C;
+    apple.pid = 0x2019;
+    apple.kind = OCTANS_DEV_EARBUDS;
+    apple.conn = OCTANS_CONN_BLUETOOTH;
+    apple.power_state = OCTANS_PWR_DISCHARGING;
+    apple.battery_percent = 80;
+    apple.battery_left = 100;
+    apple.battery_right = 80;
+    apple.battery_case = 50;
+    apple.battery_parts = 1;
+    wcscpy(apple.name, L"AirPods 4");
+    wcscpy(apple.brand, L"Apple");
+    strcpy(apple.stable_id, "bt:001122334455");
+    strcpy(apple.source_tag, "apple_ble");
+
+    /* The coarse Windows value shares the same MAC identity; the advertisement must win. */
+    octans_proto_reading_t coarse;
+    octans_reading_init(&coarse);
+    coarse.valid = 1;
+    coarse.kind = OCTANS_DEV_EARBUDS;
+    coarse.conn = OCTANS_CONN_BLUETOOTH;
+    coarse.power_state = OCTANS_PWR_DISCHARGING;
+    coarse.battery_percent = 43;
+    wcscpy(coarse.name, L"AirPods 4");
+    strcpy(coarse.stable_id, "bt:001122334455");
+    strcpy(coarse.source_tag, "bt_devpkey");
+
+    octans_proto_reading_t both[2] = {coarse, apple};
+    octans_merge_state_t m;
+    octans_merge_init(&m);
+    octans_merge_apply(&m, both, 2, 1000);
+
+    octans_device_view_t views[4];
+    size_t n = octans_merge_export(&m, views, 4);
+    ASSERT_EQ_INT(1, (int)n);
+    ASSERT_EQ_INT(80, (int)views[0].battery_percent);
+    ASSERT_EQ_INT(1, (int)views[0].battery_parts);
+    ASSERT_EQ_INT(100, (int)views[0].battery_left);
+    ASSERT_EQ_INT(80, (int)views[0].battery_right);
+    ASSERT_EQ_INT(50, (int)views[0].battery_case);
+    ASSERT_EQ_INT((int)OCTANS_DEV_EARBUDS, (int)views[0].kind);
+    ASSERT_EQ_INT((int)OCTANS_CONN_BLUETOOTH, (int)views[0].conn);
+    ASSERT_TRUE(wcscmp(views[0].name, L"AirPods 4") == 0);
+    ASSERT_TRUE(wcscmp(views[0].brand, L"Apple") == 0);
+
+    /* Reversed arrival order in the same batch must not change the outcome. */
+    octans_merge_state_t m2;
+    octans_merge_init(&m2);
+    octans_proto_reading_t reversed[2] = {apple, coarse};
+    octans_merge_apply(&m2, reversed, 2, 1000);
+    n = octans_merge_export(&m2, views, 4);
+    ASSERT_EQ_INT(1, (int)n);
+    ASSERT_EQ_INT(80, (int)views[0].battery_percent);
+    ASSERT_EQ_INT(1, (int)views[0].battery_parts);
+
+    /* A single-battery headset keeps the card free of component levels. */
+    octans_proto_reading_t max;
+    octans_reading_init(&max);
+    max.valid = 1;
+    max.vid = 0x004C;
+    max.pid = 0x200A;
+    max.kind = OCTANS_DEV_HEADSET;
+    max.conn = OCTANS_CONN_BLUETOOTH;
+    max.power_state = OCTANS_PWR_CHARGING;
+    max.battery_percent = 60;
+    max.battery_parts = 0;
+    wcscpy(max.name, L"AirPods Max");
+    wcscpy(max.brand, L"Apple");
+    strcpy(max.stable_id, "bt:009988776655");
+    octans_merge_state_t m3;
+    octans_merge_init(&m3);
+    octans_merge_apply(&m3, &max, 1, 1000);
+    n = octans_merge_export(&m3, views, 4);
+    ASSERT_EQ_INT(1, (int)n);
+    ASSERT_EQ_INT(60, (int)views[0].battery_percent);
+    ASSERT_EQ_INT(0, (int)views[0].battery_parts);
+    ASSERT_EQ_INT(-1, (int)views[0].battery_left);
+    ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)views[0].power_state);
+}
+
+
+
+static void test_merge_pack_coexistence_guards(void) {
+    /* 1. 1EA7:0064 keeps priority on VAR_INDEP_INPHIC_M9, while 1EA7:0066 hits Fantech Raigor III. */
+    octans_hid_info_t info = {0};
+    info.vid = 0x1EA7u;
+    info.pid = 0x0064u;
+    info.usage_page = 0xFFB5u;
+    info.usage = 0x0001u;
+    info.input_len = 8u;
+    info.output_len = 8u;
+    ASSERT_EQ_INT((int)VAR_INDEP_INPHIC_M9, first_matching_variant_two_pass(&info));
+    info.pid = 0x0066u;
+    ASSERT_EQ_INT((int)VAR_INDEP_FANTECH_RAIGOR, first_matching_variant_two_pass(&info));
+
+    /* 2. 38EE:000C (V9 Dash Pro) & 38EE:000F (8K Receiver) keep exact match; unverified PIDs rejected. */
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x38EEu;
+    info.pid = 0x000Cu;
+    info.usage_page = 0xFF1Cu;
+    info.usage = 0x0092u;
+    info.input_len = 64u;
+    info.output_len = 64u;
+    info.interface_num = 1;
+    uint16_t matched_pid = 0u;
+    for (int pass = 0; pass < 2 && matched_pid == 0u; ++pass) {
+        for (size_t i = 0; i < g_protocols_count; ++i) {
+            int is_wild = (octans_dec16(g_protocols[i].pid, 2u) == 0xFFFFu);
+            if (is_wild != pass) continue;
+            if (octans_proto_matches_iface(&g_protocols[i], &info)) {
+                matched_pid = octans_dec16(g_protocols[i].pid, 2u);
+                ASSERT_EQ_INT((int)VAR_INDEP_HECATE_MOUSE_04, (int)g_protocols[i].variant);
+                break;
+            }
+        }
+    }
+    ASSERT_EQ_INT(0x000Cu, matched_pid);
+    info.pid = 0x000Fu;
+    wcscpy(info.product, L"Akko 8K Receiver");
+    ASSERT_EQ_INT((int)VAR_INDEP_HECATE_MOUSE_04, first_matching_variant_two_pass(&info));
+    info.pid = 0x0010u;
+    wcscpy(info.product, L"Dash V9 Pro");
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&info));
+    info.pid = 0x9999u;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&info));
+
+    /* 3. 38A6:0030 (AULA G9) and 38A6:0001 (AULA A7Pro) stay strictly isolated. */
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x38A6u;
+    info.pid = 0x0030u;
+    info.usage_page = 0xFFABu;
+    info.usage = 0x0000u;
+    info.interface_num = 3;
+    info.input_len = 64u;
+    ASSERT_EQ_INT((int)VAR_INDEP_AULA_G9, first_matching_variant_two_pass(&info));
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x38A6u;
+    info.pid = 0x0001u;
+    info.usage_page = 0xFF90u;
+    info.usage = 0x0001u;
+    info.interface_num = 0;
+    info.input_len = 64u;
+    info.output_len = 64u;
+    wcscpy(info.product, L"AULA-A7Pro");
+    ASSERT_EQ_INT((int)VAR_INDEP_AULA_A7PRO, first_matching_variant_two_pass(&info));
+
+    /* 4. 36F9:AA20 (Crociris X7) and 36F9:C001 (XIBERIA K03S Wireless 7.1) do not collide. */
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x36F9u;
+    info.pid = 0xAA20u;
+    info.usage_page = 0xFF0Au;
+    info.usage = 0x0001u;
+    info.interface_num = 2;
+    info.input_len = 64u;
+    info.output_len = 64u;
+    ASSERT_EQ_INT((int)VAR_INDEP_CROCIRIS_X7, first_matching_variant_two_pass(&info));
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x36F9u;
+    info.pid = 0xC001u;
+    info.usage_page = 0xFF90u;
+    info.usage = 0x0001u;
+    info.interface_num = 0;
+    info.input_len = 64u;
+    info.output_len = 64u;
+    wcscpy(info.product, L"XIBERIA K03S Wireless 7.1");
+    ASSERT_EQ_INT((int)VAR_INDEP_XIBERIA_K03S_BLK, first_matching_variant_two_pass(&info));
+}
+
 int main(void) {
     test_delux_m900_and_cmk75();
     test_togar_t9_wired();
@@ -6973,6 +8871,16 @@ int main(void) {
     test_rk_r87_pro_v2_glw();
     test_razer_sleep_debounce();
     test_duplicate_same_model_dongles_merge();
+    test_aula_g9_metapanda_m6_tarantula();
+    test_v200_issues_batch();
+    test_exact_receiver_status_readers();
+    test_exact_receiver_status_readers_batch2();
+    test_exact_receiver_status_readers_batch3();
+    test_apple_ble_proximity_decode();
+    test_apple_model_flags_and_names();
+    test_apple_adv_selection();
+    test_apple_reading_merge();
+    test_merge_pack_coexistence_guards();
 
     printf("test_engine: %d/%d assertions passed\n",
            g_tests_run - g_tests_failed, g_tests_run);

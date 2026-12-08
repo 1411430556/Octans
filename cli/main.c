@@ -6,6 +6,8 @@
 #include "octans_core.h"
 #include "octans_version.h"
 #include "../core/hid_enum.h"
+#include "../core/ble_adverts.h"
+#include "../engine/airpods.h"
 #include "../engine/broad_scan.h"
 #include "../engine/family_request.h"
 #include "../engine/hidpp.h"
@@ -70,6 +72,8 @@ static void print_usage(void) {
         "  octans-cli.exe list [--json] [--debug]         Query all peripherals once\n"
         "  octans-cli.exe watch [--interval MS] [--json]  Poll continuously on hotplug/timer\n"
         "  octans-cli.exe discover                        Broad-scan unknown vendor HIDs\n"
+        "  octans-cli.exe ble-scan [seconds]              Read Apple AirPods / Beats BLE levels\n"
+        "  octans-cli.exe list --wait <seconds>           Wait for the first battery level\n"
         "  octans-cli.exe test-rule <ini_path>            Test external devices.ini rule file\n"
         "  octans-cli.exe --once [--json] [--debug]       Alias for `list`\n"
         "  octans-cli.exe --version                       Print version\n",
@@ -118,21 +122,55 @@ static void print_devices_table(const octans_device_view_t *views, size_t count)
     }
 }
 
-static int run_list(octans_engine_t *eng, int json_mode) {
-    int rc = octans_engine_poll(eng, 1);
-    if (rc != OCTANS_OK) return 1;
+static int run_list(octans_engine_t *eng, int json_mode, int wait_ms) {
+    octans_device_view_t views[OCTANS_MAX_DEVICES];
+    size_t n = 0;
+    const uint64_t deadline = GetTickCount64() + (uint64_t)(wait_ms > 0 ? wait_ms : 0);
+
+    for (;;) {
+        int rc = octans_engine_poll(eng, 1);
+        if (rc != OCTANS_OK) {
+            if (GetTickCount64() >= deadline) {
+                /* The tray app holds the cross-process poll mutex while it works; a short retry
+                 * keeps a concurrent poll from turning into an empty report. */
+                fprintf(stderr, "engine poll failed (%d); close the tray app and retry\n", rc);
+                return 1;
+            }
+            Sleep(1000);
+            continue;
+        }
+        break;
+    }
+
+    n = octans_engine_get_devices(eng, views, OCTANS_MAX_DEVICES);
+    int ready = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (views[i].battery_percent >= 0 || views[i].battery_parts) {
+            ready = 1;
+            break;
+        }
+    }
+    /* Wait passively for BLE advertisements without repeating full HID scans. */
+    if (!ready && wait_ms > 0 && GetTickCount64() < deadline && octans_ble_active()) {
+        const uint32_t prev_apple = octans_ble_apple_reports();
+        while (GetTickCount64() < deadline) {
+            if (octans_ble_apple_reports() != prev_apple) break;
+            Sleep(250);
+        }
+        if (octans_ble_apple_reports() != prev_apple && octans_engine_poll(eng, 0) == OCTANS_OK) {
+            n = octans_engine_get_devices(eng, views, OCTANS_MAX_DEVICES);
+        }
+    }
 
     if (json_mode) {
         char json_buf[16384];
-        int n = octans_engine_format_json(eng, json_buf, sizeof(json_buf));
-        if (n < 0) {
-            fprintf(stderr, "JSON formatting failed (%d)\n", n);
+        int jn = octans_engine_format_json(eng, json_buf, sizeof(json_buf));
+        if (jn < 0) {
+            fprintf(stderr, "JSON formatting failed (%d)\n", jn);
             return 1;
         }
         printf("%s\n", json_buf);
     } else {
-        octans_device_view_t views[OCTANS_MAX_DEVICES];
-        size_t n = octans_engine_get_devices(eng, views, OCTANS_MAX_DEVICES);
         print_devices_table(views, n);
     }
     return 0;
@@ -246,8 +284,97 @@ static int run_test_rule(const char *path_u8) {
     return any_ok ? 0 : 1;
 }
 
-int main(int argc, char **argv) {
-    SetConsoleOutputCP(CP_UTF8);
+/* Read-only Apple advertisement probe: press nothing, pair nothing, just listen.
+ * Useful to confirm AirPods / Beats levels on a machine before/after a regression report. */
+static int run_ble_scan(int seconds) {
+    printf("Octans Apple BLE probe: listening %d s (passive scan, no connection, no writes)\n\n",
+           seconds);
+
+    octans_apple_unit_t units[16];
+    size_t unit_count = octans_apple_enumerate_units(units, 16);
+    printf("Paired Apple audio units: %zu\n", unit_count);
+    for (size_t i = 0; i < unit_count; ++i) {
+        char name_u8[192];
+        octans_wide_to_utf8(units[i].name, name_u8, sizeof(name_u8));
+        printf("  [%zu] pid=0x%04X connected=%d name=\"%s\"\n",
+               i, (unsigned)units[i].pid, units[i].connected, name_u8);
+    }
+
+    /* Turning the radio on and opening the case can take a moment before the LE stack accepts a
+     * watcher, so retry briefly instead of failing on the first refusal. */
+    int start_rc = -1;
+    for (int attempt = 0; attempt < 12; ++attempt) {
+        start_rc = octans_ble_start();
+        if (start_rc == 0) break;
+        Sleep(250);
+    }
+    if (start_rc != 0) {
+        long hr = octans_ble_last_error();
+        printf("\nBLE watcher unavailable (hr=0x%08lX).\n", (unsigned long)hr);
+        if (hr == (long)0x800710DFL) {
+            printf("  Windows reports the Bluetooth LE stack as \"device not ready\".\n"
+                   "  This happens when the Bluetooth radio is switched off (or its LE enumerator\n"
+                   "  is not running). Switch Bluetooth on in Settings > Bluetooth & devices,\n"
+                   "  wait a few seconds, and run this probe again.\n"
+                   "  The probe only listens to broadcast packets; nothing is written to any device.\n");
+        } else if (unit_count == 0) {
+            printf("  No paired Apple audio device was found either, so pair the AirPods first.\n");
+        }
+        return 1;
+    }
+
+    for (int i = 0; i < seconds * 4; ++i) Sleep(250);
+
+    octans_ble_apple_adv_t adverts[OCTANS_BLE_MAX_ADVERTS];
+    size_t adv_count = octans_ble_snapshot(adverts, OCTANS_BLE_MAX_ADVERTS);
+    printf("\nReports seen: %u (Apple proximity messages: %u)\n",
+           (unsigned)octans_ble_total_reports(), (unsigned)octans_ble_apple_reports());
+    printf("Cached Apple advertisements: %zu\n", adv_count);
+    for (size_t i = 0; i < adv_count; ++i) {
+        const octans_ble_apple_adv_t *a = &adverts[i];
+        const wchar_t *model_name = octans_apple_model_name(a->model);
+        char model_u8[96];
+        octans_wide_to_utf8(model_name ? model_name : L"Unknown", model_u8, sizeof(model_u8));
+        printf("  %012llX rssi=%3d model=0x%04X %-22s L=%3d%s R=%3d%s case=%3d%s%s\n",
+               (unsigned long long)(a->addr & 0xFFFFFFFFFFFFULL),
+               (int)a->rssi,
+               (unsigned)a->model,
+               model_u8,
+               (int)a->left, a->left_charging ? "+" : "",
+               (int)a->right, a->right_charging ? "+" : "",
+               (int)a->box, a->box_charging ? "+" : "",
+               a->single ? "  (single battery)" : "");
+        if (a->raw_len > 0u) {
+            printf("      raw:");
+            for (unsigned k = 0; k < (unsigned)a->raw_len; ++k) {
+                printf(" %02X", (unsigned)a->raw[k]);
+            }
+            printf("\n");
+        }
+    }
+
+    printf("\nDecoded cards:\n");
+    octans_proto_reading_t readings[8];
+    size_t n = octans_airpods_poll(readings, 8, GetTickCount64());
+    if (n == 0) {
+        printf("  (none) - open the case or wear the buds so they broadcast, then retry\n");
+    }
+    for (size_t i = 0; i < n; ++i) {
+        const octans_proto_reading_t *r = &readings[i];
+        char name_u8[192];
+        octans_wide_to_utf8(r->name, name_u8, sizeof(name_u8));
+        printf("  \"%s\" pid=0x%04X %d%% %s L=%d R=%d case=%d id=%s\n",
+               name_u8, (unsigned)r->pid, (int)r->battery_percent,
+               power_label(r->power_state),
+               (int)r->battery_left, (int)r->battery_right, (int)r->battery_case,
+               r->stable_id);
+    }
+
+    octans_ble_stop();
+    return (adv_count > 0) ? 0 : 1;
+}
+
+int main(int argc, char **argv) {    SetConsoleOutputCP(CP_UTF8);
 
     const char *cmd = NULL;
     const char *rule_arg = NULL;
@@ -256,6 +383,9 @@ int main(int argc, char **argv) {
     int redact_ids = 0;
     int json_mode = 0;
     int debug_mode = 0;
+    int ble_seconds = 8;
+    int ble_seconds_set = 0;
+    int list_wait_ms = 0;
     uint32_t interval_ms = 15000u;
 
     for (int i = 1; i < argc; ++i) {
@@ -281,10 +411,20 @@ int main(int argc, char **argv) {
         } else if (strcmp(arg, "--interval") == 0 && i + 1 < argc) {
             interval_ms = (uint32_t)strtoul(argv[++i], NULL, 10);
             if (interval_ms < 1000u) interval_ms = 1000u;
+        } else if (strcmp(arg, "--wait") == 0 && i + 1 < argc) {
+            int secs = atoi(argv[++i]);
+            if (secs < 1) secs = 1;
+            if (secs > 120) secs = 120;
+            list_wait_ms = secs * 1000;
         } else if (arg[0] != '-' && cmd == NULL) {
             cmd = arg;
         } else if (arg[0] != '-' && cmd != NULL && strcmp(cmd, "test-rule") == 0 && rule_arg == NULL) {
             rule_arg = arg;
+        } else if (arg[0] != '-' && cmd != NULL && strcmp(cmd, "ble-scan") == 0 && !ble_seconds_set) {
+            ble_seconds = atoi(arg);
+            ble_seconds_set = 1;
+            if (ble_seconds < 2) ble_seconds = 2;
+            if (ble_seconds > 120) ble_seconds = 120;
         } else {
             fprintf(stderr, "Unknown argument: %s\n", arg);
             print_usage();
@@ -300,6 +440,9 @@ int main(int argc, char **argv) {
     }
     if (strcmp(cmd, "discover") == 0) {
         return run_discover(debug_mode);
+    }
+    if (strcmp(cmd, "ble-scan") == 0) {
+        return run_ble_scan(ble_seconds);
     }
     if (strcmp(cmd, "test-rule") == 0) {
         if (!rule_arg) {
@@ -323,7 +466,7 @@ int main(int argc, char **argv) {
 
     int exit_code = 0;
     if (strcmp(cmd, "list") == 0) {
-        exit_code = run_list(eng, json_mode);
+        exit_code = run_list(eng, json_mode, list_wait_ms);
     } else if (strcmp(cmd, "watch") == 0) {
         SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
         char prev_json[16384] = {0};

@@ -1,4 +1,5 @@
 #include "ui_panel.h"
+#include "ui_i18n.h"
 #include "ui_theme.h"
 #include "ui_glyphs.h"
 #include "ui_brand.h"
@@ -91,6 +92,7 @@ struct PanelContext {
     bool refresh_done_active = false;
     float scan_locked_w = 0.0f;
     float scan_locked_grid_h = 0.0f;
+    bool was_in_scan = false;
 
     /* Interaction & inertial scroll state */
     int hover_card = -1;
@@ -410,7 +412,7 @@ static void ComputeLayoutMetrics() {
     float ref_r = g_panel.more_btn_rc.left - 4.0f;
     g_panel.refresh_btn_rc = MakeRect(ref_r - btn_sz, btn_y, ref_r, btn_y + btn_sz);
     if (st.auto_check_updates && st.update_available && st.scan_phase == SCAN_IDLE && !(st.demo_hooks.on_action != nullptr)) {
-        float pill_w = 54.0f;
+        float pill_w = 58.0f;
         float pill_h = 21.0f;
         float pill_r = g_panel.refresh_btn_rc.left - 6.0f;
         float pill_y = kPanelPadTop + (kHeaderH - pill_h) * 0.5f;
@@ -441,7 +443,7 @@ static void ComputeLayoutMetrics() {
 
     if (count == 0 && !st.is_scanning && !(st.demo_hooks.on_action != nullptr)) {
         float cx = g_panel.logical_w * 0.5f;
-        float btn_w = 108.0f;
+        float btn_w = 136.0f;
         float btn_h = 28.0f;
         float btn_top = grid_top + 92.0f;
         g_panel.discover_btn_rc = MakeRect(cx - btn_w * 0.5f, btn_top, cx + btn_w * 0.5f, btn_top + btn_h);
@@ -510,13 +512,13 @@ static RECT ComputeMonitorSafeWorkRect(const MONITORINFO &mi) {
     return safe;
 }
 
-static void ComputeTargetPosition(int ax, int ay) {
+static void ComputeTargetPosition(int ax, int ay, bool force_taskbar_anchor = false) {
     g_panel.anchor_x = ax;
     g_panel.anchor_y = ay;
     g_panel.has_anchor = true;
 
     const UiState &st = GetState();
-    if (st.has_custom_panel_pos) {
+    if (st.has_custom_panel_pos && !force_taskbar_anchor) {
         POINT cpt = { st.custom_panel_x + 120, st.custom_panel_y + 120 };
         HMONITOR mon = MonitorFromPoint(cpt, MONITOR_DEFAULTTONEAREST);
         MONITORINFO mi = {};
@@ -527,14 +529,13 @@ static void ComputeTargetPosition(int ax, int ay) {
         g_panel.dpi = dpi;
         float scale = static_cast<float>(dpi) / 96.0f;
         int px_w = static_cast<int>(ceilf(g_panel.logical_w * scale));
-        int px_h = static_cast<int>(ceilf(g_panel.logical_h * scale));
 
         int x = st.custom_panel_x;
         int y = st.custom_panel_y;
-        if (x + px_w > mi.rcMonitor.right) x = mi.rcMonitor.right - px_w;
-        if (x < mi.rcMonitor.left) x = mi.rcMonitor.left;
-        if (y + px_h > mi.rcMonitor.bottom) y = mi.rcMonitor.bottom - px_h;
+        if (x < mi.rcMonitor.left - px_w + 64) x = mi.rcMonitor.left - px_w + 64;
+        if (x > mi.rcMonitor.right - 64) x = mi.rcMonitor.right - 64;
         if (y < mi.rcMonitor.top) y = mi.rcMonitor.top;
+        if (y > mi.rcMonitor.bottom - 48) y = mi.rcMonitor.bottom - 48;
 
         g_panel.anchor_from_top = false;
         g_panel.target_x = x;
@@ -555,30 +556,30 @@ static void ComputeTargetPosition(int ax, int ay) {
 
     int px_w = static_cast<int>(ceilf(g_panel.logical_w * scale));
     int px_h = static_cast<int>(ceilf(g_panel.logical_h * scale));
-    int margin = static_cast<int>(ceilf(12.0f * scale));
+    int margin_x = static_cast<int>(ceilf(8.0f * scale));
 
     RECT safe = ComputeMonitorSafeWorkRect(mi);
 
     int x = ax - px_w / 2;
-    if (x + px_w > safe.right - margin) {
-        x = safe.right - margin - px_w;
+    if (x + px_w > safe.right - margin_x) {
+        x = safe.right - margin_x - px_w;
     }
-    if (x < safe.left + margin) {
-        x = safe.left + margin;
+    if (x < safe.left + margin_x) {
+        x = safe.left + margin_x;
     }
 
     int y = 0;
     if (ay < safe.top + static_cast<int>(64.0f * scale)) {
-        /* Top taskbar */
+        /* Top taskbar: dock flush against taskbar edge */
         g_panel.anchor_from_top = true;
-        y = safe.top + margin;
+        y = safe.top;
     } else {
-        /* Standard bottom taskbar */
+        /* Standard bottom taskbar: dock flush against taskbar top hairline */
         g_panel.anchor_from_top = false;
-        y = safe.bottom - margin - px_h;
+        y = safe.bottom - px_h;
     }
-    if (y < safe.top + margin) y = safe.top + margin;
-    if (y + px_h > safe.bottom - margin) y = safe.bottom - margin - px_h;
+    if (y < safe.top) y = safe.top;
+    if (y + px_h > safe.bottom) y = safe.bottom - px_h;
 
     g_panel.target_x = x;
     g_panel.target_y = y;
@@ -609,12 +610,40 @@ static void ApplyWindowBoundsForAnim() {
     );
 }
 
+static void RenderPanel(HDC paint_dc);
+
+static void ApplyWindowBoundsAtomic() {
+    if (!g_panel.hwnd) return;
+    float scale = static_cast<float>(g_panel.dpi) / 96.0f;
+    int px_w = static_cast<int>(ceilf(g_panel.logical_w * scale));
+    int px_h = static_cast<int>(ceilf(g_panel.logical_h * scale));
+
+    int slide_px = 0;
+    if (g_panel.want_visible && fabsf(g_panel.panel_t - 1.0f) > 0.002f) {
+        float ease = EaseOutQuint(g_panel.panel_t);
+        slide_px = static_cast<int>(roundf((1.0f - ease) * 16.0f * scale));
+    }
+    int cur_y = g_panel.anchor_from_top ? (g_panel.target_y - slide_px) : (g_panel.target_y + slide_px);
+
+    SetWindowPos(
+        g_panel.hwnd,
+        HWND_TOPMOST,
+        g_panel.target_x,
+        cur_y,
+        px_w,
+        px_h,
+        SWP_NOACTIVATE | SWP_NOREDRAW
+    );
+    RenderPanel(nullptr);
+    ValidateRect(g_panel.hwnd, nullptr);
+}
+
 static const wchar_t *FormatConnShort(octans_conn_kind_t c) {
     switch (c) {
         case OCTANS_CONN_DONGLE_24G: return L"2.4G";
-        case OCTANS_CONN_BLUETOOTH:  return L"\u84dd\u7259";
-        case OCTANS_CONN_WIRED:      return L"\u6709\u7ebf";
-        case OCTANS_CONN_NEARLINK:   return L"\u661f\u95ea";
+        case OCTANS_CONN_BLUETOOTH:  return Tr(STR_CONN_BT);
+        case OCTANS_CONN_WIRED:      return Tr(STR_CONN_WIRED);
+        case OCTANS_CONN_NEARLINK:   return Tr(STR_CONN_NEARLINK);
         default:                     return L"";
     }
 }
@@ -626,41 +655,77 @@ static void FormatSubLabel(const octans_device_view_t &d, wchar_t *buf, size_t c
 
     if (d.power_state == OCTANS_PWR_OFFLINE) {
         *semantic_kind = 3;
-        _snwprintf(buf, cap - 1, L"\u79bb\u7ebf");
+        wcsncpy(buf, Tr(STR_PWR_OFFLINE), cap - 1);
         buf[cap - 1] = L'\0';
         return;
     }
     if (d.power_state == OCTANS_PWR_SLEEPING) {
         *semantic_kind = 3;
-        if (conn[0]) _snwprintf(buf, cap - 1, L"%ls \u00b7 \u4f11\u7720", conn);
-        else _snwprintf(buf, cap - 1, L"\u4f11\u7720");
+        if (conn[0]) _snwprintf(buf, cap - 1, L"%ls \u00b7 %ls", conn, Tr(STR_PWR_SLEEPING));
+        else wcsncpy(buf, Tr(STR_PWR_SLEEPING), cap - 1);
+        buf[cap - 1] = L'\0';
+        return;
+    }
+    /* Multi-part battery (earbuds + charging case): the sub-label keeps carrying the connection
+     * type like every other card, and the component levels are appended only when the buds
+     * actually broadcast them (the case stays silent while the lid is closed). */
+    if (d.battery_parts && d.battery_percent >= 0) {
+        if (d.power_state == OCTANS_PWR_CHARGING || d.power_state == OCTANS_PWR_FULL) {
+            *semantic_kind = 2;
+        } else if (d.is_low_battery || d.battery_percent <= 10) {
+            *semantic_kind = 1;
+        }
+        wchar_t parts[52] = L"";
+        size_t plen = 0;
+        const size_t pcap = sizeof(parts) / sizeof(parts[0]);
+        if (d.battery_left >= 0) {
+            _snwprintf(parts, pcap - 1, L"L%d", static_cast<int>(d.battery_left));
+            plen = wcslen(parts);
+        }
+        if (d.battery_right >= 0 && plen + 8 < pcap) {
+            _snwprintf(parts + plen, pcap - 1 - plen, L"%lsR%d",
+                       plen ? L" " : L"", static_cast<int>(d.battery_right));
+            plen = wcslen(parts);
+        }
+        if (d.battery_case >= 0 && plen + 14 < pcap) {
+            _snwprintf(parts + plen, pcap - 1 - plen, L"%ls%ls%d%%",
+                       plen ? L" " : L"", Tr(STR_CASE_PREFIX), static_cast<int>(d.battery_case));
+            plen = wcslen(parts);
+        }
+        if (conn[0] && parts[0]) {
+            _snwprintf(buf, cap - 1, L"%ls \u00b7 %ls", conn, parts);
+        } else if (conn[0]) {
+            wcsncpy(buf, conn, cap - 1);
+        } else {
+            wcsncpy(buf, parts, cap - 1);
+        }
         buf[cap - 1] = L'\0';
         return;
     }
     if (d.power_state == OCTANS_PWR_CHARGING) {
         *semantic_kind = 2;
-        if (conn[0]) _snwprintf(buf, cap - 1, L"%ls \u00b7 \u5145\u7535\u4e2d", conn);
-        else _snwprintf(buf, cap - 1, L"\u5145\u7535\u4e2d");
+        if (conn[0]) _snwprintf(buf, cap - 1, L"%ls \u00b7 %ls", conn, Tr(STR_PWR_CHARGING));
+        else wcsncpy(buf, Tr(STR_PWR_CHARGING), cap - 1);
         buf[cap - 1] = L'\0';
         return;
     }
     if (d.power_state == OCTANS_PWR_FULL) {
         *semantic_kind = 2;
-        if (conn[0]) _snwprintf(buf, cap - 1, L"%ls \u00b7 \u5df2\u5145\u6ee1", conn);
-        else _snwprintf(buf, cap - 1, L"\u5df2\u5145\u6ee1");
+        if (conn[0]) _snwprintf(buf, cap - 1, L"%ls \u00b7 %ls", conn, Tr(STR_PWR_FULL));
+        else wcsncpy(buf, Tr(STR_PWR_FULL), cap - 1);
         buf[cap - 1] = L'\0';
         return;
     }
     if (d.is_low_battery || (d.battery_percent >= 0 && d.battery_percent <= 10)) {
         *semantic_kind = 1;
-        if (conn[0]) _snwprintf(buf, cap - 1, L"%ls \u00b7 \u4f4e\u7535\u91cf", conn);
-        else _snwprintf(buf, cap - 1, L"\u4f4e\u7535\u91cf");
+        if (conn[0]) _snwprintf(buf, cap - 1, L"%ls \u00b7 %ls", conn, Tr(STR_PWR_LOW));
+        else wcsncpy(buf, Tr(STR_PWR_LOW), cap - 1);
         buf[cap - 1] = L'\0';
         return;
     }
     if (d.is_estimated) {
-        if (conn[0]) _snwprintf(buf, cap - 1, L"%ls \u00b7 \u4f30\u7b97", conn);
-        else _snwprintf(buf, cap - 1, L"\u4f30\u7b97");
+        if (conn[0]) _snwprintf(buf, cap - 1, L"%ls \u00b7 %ls", conn, Tr(STR_PWR_ESTIMATED));
+        else wcsncpy(buf, Tr(STR_PWR_ESTIMATED), cap - 1);
         buf[cap - 1] = L'\0';
         return;
     }
@@ -669,7 +734,7 @@ static void FormatSubLabel(const octans_device_view_t &d, wchar_t *buf, size_t c
         wcsncpy(buf, conn, cap - 1);
         buf[cap - 1] = L'\0';
     } else {
-        wcsncpy(buf, L"\u5df2\u8fde\u63a5", cap - 1);
+        wcsncpy(buf, Tr(STR_PWR_CONNECTED), cap - 1);
         buf[cap - 1] = L'\0';
     }
 }
@@ -691,7 +756,7 @@ static void FormatTooltipDetail(const octans_device_view_t &d, wchar_t *buf, siz
         append(d.brand);
         append(L" \u00b7 ");
     }
-    append(d.name[0] ? d.name : L"Device");
+    append(d.name[0] ? d.name : Tr(STR_GENERIC_DEV_SHORT));
 
     if (d.voltage_mv > 0) {
         wchar_t vb[32] = {};
@@ -699,23 +764,43 @@ static void FormatTooltipDetail(const octans_device_view_t &d, wchar_t *buf, siz
         append(vb);
     }
     if (d.signal_percent >= 0) {
-        wchar_t sb[32] = {};
-        _snwprintf(sb, 31, L" \u00b7 \u4fe1\u53f7 %d%%", static_cast<int>(d.signal_percent));
+        wchar_t sb[40] = {};
+        _snwprintf(sb, 39, Tr(STR_SIGNAL_FMT), static_cast<int>(d.signal_percent));
         append(sb);
     }
+    if (d.battery_parts && d.battery_percent >= 0 &&
+        (d.battery_left >= 0 || d.battery_right >= 0 || d.battery_case >= 0)) {
+        wchar_t pb[64] = L"";
+        size_t pl = 0;
+        const size_t pc = sizeof(pb) / sizeof(pb[0]);
+        if (d.battery_left >= 0) {
+            _snwprintf(pb, pc - 1, L" \u00b7 L%d", static_cast<int>(d.battery_left));
+            pl = wcslen(pb);
+        }
+        if (d.battery_right >= 0 && pl + 8 < pc) {
+            _snwprintf(pb + pl, pc - 1 - pl, L"%lsR%d", pl ? L" " : L" \u00b7 ",
+                       static_cast<int>(d.battery_right));
+            pl = wcslen(pb);
+        }
+        if (d.battery_case >= 0 && pl + 16 < pc) {
+            _snwprintf(pb + pl, pc - 1 - pl, L"%ls%ls%d%%", pl ? L" " : L" \u00b7 ",
+                       Tr(STR_CASE_PREFIX), static_cast<int>(d.battery_case));
+        }
+        append(pb);
+    }
     if (d.is_estimated) {
-        append(L" \u00b7 \u7535\u538b\u4f30\u7b97");
+        append(Tr(STR_VOLTAGE_EST));
     }
     if (d.updated_ms > 0) {
         uint64_t now = GetTickCount64();
         uint64_t age_s = (now > d.updated_ms) ? ((now - d.updated_ms) / 1000ULL) : 0ULL;
-        wchar_t ab[32] = {};
+        wchar_t ab[40] = {};
         if (age_s < 5) {
-            wcscpy(ab, L" \u00b7 \u521a\u521a\u66f4\u65b0");
+            wcsncpy(ab, Tr(STR_UPDATED_NOW), 39);
         } else if (age_s < 60) {
-            _snwprintf(ab, 31, L" \u00b7 %us \u524d", static_cast<unsigned>(age_s));
+            _snwprintf(ab, 39, Tr(STR_UPDATED_SEC_FMT), static_cast<unsigned>(age_s));
         } else {
-            _snwprintf(ab, 31, L" \u00b7 %um \u524d", static_cast<unsigned>(age_s / 60ULL));
+            _snwprintf(ab, 39, Tr(STR_UPDATED_MIN_FMT), static_cast<unsigned>(age_s / 60ULL));
         }
         append(ab);
     }
@@ -886,12 +971,15 @@ static void RenderPanel(HDC paint_dc = nullptr) {
 
     wchar_t count_buf[48] = {};
     if (st.scan_phase == SCAN_ACTIVE) {
-        wcscpy(count_buf, L"\u00b7 \u626b\u63cf\u4e2d");
-    } else if (st.device_count > 0) {
-        _snwprintf(count_buf, 47, L"\u00b7 %u \u53f0\u8bbe\u5907", static_cast<unsigned>(st.device_count));
+        wcsncpy(count_buf, Tr(STR_PANEL_SCANNING), 47);
+    } else if (st.device_count == 1) {
+        wcsncpy(count_buf, Tr(STR_PANEL_DEV_ONE), 47);
+    } else if (st.device_count > 1) {
+        _snwprintf(count_buf, 47, Tr(STR_PANEL_DEV_MANY_FMT), static_cast<unsigned>(st.device_count));
     } else {
-        wcscpy(count_buf, L"\u00b7 \u65e0\u8bbe\u5907");
+        wcsncpy(count_buf, Tr(STR_PANEL_NO_DEV), 47);
     }
+    count_buf[47] = L'\0';
     float sub_right = (g_panel.update_pill_rc.right > g_panel.update_pill_rc.left)
         ? (g_panel.update_pill_rc.left - 6.0f)
         : (g_panel.refresh_btn_rc.left - 6.0f);
@@ -915,9 +1003,10 @@ static void RenderPanel(HDC paint_dc = nullptr) {
         ctx->DrawText(count_buf, static_cast<UINT32>(wcslen(count_buf)), g_panel.fmt_subtitle.Get(), cnt_rc, brush.Get());
     }
     if (ref_badge_a > 0.01f) {
+        const wchar_t *ref_txt = Tr(STR_PANEL_REFRESHED);
         D2D1_RECT_F done_rc = MakeRect(sub_rc.left, sub_rc.top + (1.0f - ref_badge_a) * 2.5f, sub_rc.right, sub_rc.bottom + (1.0f - ref_badge_a) * 2.5f);
         set_col(st.is_dark ? HexColor(0x34D399, 0.95f) : HexColor(0x10B981, 0.95f), ref_badge_a);
-        ctx->DrawText(L"\u00b7 \u5df2\u5237\u65b0", 5, g_panel.fmt_subtitle.Get(), done_rc, brush.Get());
+        ctx->DrawText(ref_txt, static_cast<UINT32>(wcslen(ref_txt)), g_panel.fmt_subtitle.Get(), done_rc, brush.Get());
     }
 
     /* Optional top-right new-version notification pill ("↑ 新版") */
@@ -940,7 +1029,8 @@ static void RenderPanel(HDC paint_dc = nullptr) {
             brush.Get(), 1.0f
         );
         set_col(up_fg);
-        ctx->DrawText(L"\u2191 \u65b0\u7248", 4, g_panel.fmt_tooltip.Get(), ur, brush.Get());
+        const wchar_t *pill_txt = Tr(STR_UPDATE_PILL);
+        ctx->DrawText(pill_txt, static_cast<UINT32>(wcslen(pill_txt)), g_panel.fmt_tooltip.Get(), ur, brush.Get());
     }
 
     /* Refresh button */
@@ -1004,7 +1094,8 @@ static void RenderPanel(HDC paint_dc = nullptr) {
 
             D2D1_RECT_F er = MakeRect(g_panel.grid_hit_rc.left, cy + 27.0f, g_panel.grid_hit_rc.right, cy + 47.0f);
             set_col(pal.text_secondary, empty_a);
-            ctx->DrawText(L"\u672a\u68c0\u6d4b\u5230\u65e0\u7ebf\u5916\u8bbe", 8, g_panel.fmt_name.Get(), er, brush.Get());
+            const wchar_t *empty_txt = Tr(STR_EMPTY_NO_WIRELESS);
+            ctx->DrawText(empty_txt, static_cast<UINT32>(wcslen(empty_txt)), g_panel.fmt_name.Get(), er, brush.Get());
 
             if (!(st.demo_hooks.on_action != nullptr) && g_panel.discover_btn_rc.right > g_panel.discover_btn_rc.left) {
                 bool hov = (g_panel.hover_header_btn == 3);
@@ -1039,15 +1130,34 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                     brush.Get(), 1.0f
                 );
 
-                /* Optically centered radar icon + "扫描设备" label */
+                /* Optically centered radar icon + scan label across all languages */
                 float bcx = (br.left + br.right) * 0.5f;
                 float bcy = (br.top + br.bottom) * 0.5f;
+                const wchar_t *scan_txt = Tr(STR_BTN_SCAN_DEVICES);
+                UINT32 slen = static_cast<UINT32>(wcslen(scan_txt));
+                float text_w = 56.0f;
+                ComPtr<IDWriteTextLayout> slayout;
+                if (g_panel.dwrite_factory &&
+                    SUCCEEDED(g_panel.dwrite_factory->CreateTextLayout(scan_txt, slen, g_panel.fmt_name.Get(),
+                                                                       br.right - br.left - 24.0f, br.bottom - br.top, slayout.Put()))) {
+                    DWRITE_TEXT_METRICS stm = {};
+                    if (SUCCEEDED(slayout->GetMetrics(&stm))) {
+                        text_w = stm.widthIncludingTrailingWhitespace;
+                    }
+                    slayout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                }
+                float total_w = 11.0f + 6.0f + text_w;
+                float start_x = bcx - total_w * 0.5f;
                 set_col(hov ? accent : pal.text_secondary, empty_a);
-                DrawScanRadarIcon(g_panel.d2d_factory.Get(), ctx, brush.Get(), g_panel.round_stroke.Get(), bcx - 27.0f, bcy, 5.4f);
+                DrawScanRadarIcon(g_panel.d2d_factory.Get(), ctx, brush.Get(), g_panel.round_stroke.Get(), start_x + 5.5f, bcy, 5.4f);
 
                 set_col(fg, empty_a * 0.94f);
-                D2D1_RECT_F tr = MakeRect(bcx - 16.0f, br.top, br.right - 8.0f, br.bottom);
-                ctx->DrawText(L"\u626b\u63cf\u8bbe\u5907", 4, g_panel.fmt_name.Get(), tr, brush.Get());
+                if (slayout) {
+                    ctx->DrawTextLayout(MakePt(start_x + 17.0f, br.top), slayout.Get(), brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                } else {
+                    D2D1_RECT_F tr = MakeRect(start_x + 17.0f, br.top, br.right - 6.0f, br.bottom);
+                    ctx->DrawText(scan_txt, slen, g_panel.fmt_name.Get(), tr, brush.Get());
+                }
             }
         }
     } else if (cards_vis > 0.01f) {
@@ -1294,7 +1404,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
             DrawTabularText(ctx, pct_buf, g_panel.fmt_percent.Get(), pct_rc, brush.Get());
 
             /* Single-line ellipsized device name */
-            const wchar_t *name = d.name[0] ? d.name : L"\u672a\u77e5\u8bbe\u5907";
+            const wchar_t *name = d.name[0] ? d.name : Tr(STR_UNKNOWN_DEVICE);
             D2D1_RECT_F name_rc = MakeRect(cr.left + 10.0f, cr.top + 95.5f, cr.right - 10.0f, cr.top + 112.5f);
             set_card_col(muted ? pal.text_secondary : pal.text_primary, muted ? 0.85f : 0.94f);
             ctx->DrawText(name, static_cast<UINT32>(wcslen(name)), g_panel.fmt_name.Get(), name_rc, brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
@@ -1366,10 +1476,11 @@ static void RenderPanel(HDC paint_dc = nullptr) {
 
             wchar_t done_lbl[64] = {};
             if (st.device_count > 0) {
-                _snwprintf(done_lbl, 63, L"\u626b\u63cf\u5b8c\u6210 \u00b7 \u53d1\u73b0 %u \u53f0\u8bbe\u5907", static_cast<unsigned>(st.device_count));
+                _snwprintf(done_lbl, 63, Tr(STR_SCAN_DONE_FMT), static_cast<unsigned>(st.device_count));
             } else {
-                wcscpy(done_lbl, L"\u626b\u63cf\u5b8c\u6210 \u00b7 \u6682\u672a\u53d1\u73b0\u65e0\u7ebf\u5916\u8bbe");
+                wcsncpy(done_lbl, Tr(STR_SCAN_DONE_EMPTY), 63);
             }
+            done_lbl[63] = L'\0';
             float rev = EaseOutCubic(ClampF(g_panel.scan_done_sec / 0.45f, 0.0f, 1.0f));
             set_col(st.is_dark ? HexColor(0x34D399, 0.98f) : HexColor(0x059669, 0.98f), ov_a);
             DrawProgressiveRevealText(ctx, done_lbl, g_panel.fmt_empty.Get(), msg_rc, brush.Get(), rev);
@@ -1389,12 +1500,12 @@ static void RenderPanel(HDC paint_dc = nullptr) {
             );
 
             /* 5 rotating reassuring phrases: 0.72s left-to-right reveal + 3.00s steady hold + 0.38s fade */
-            static const wchar_t *kScanPhrases[5] = {
-                L"\u6b63\u5728\u63a2\u6d4b\u9644\u8fd1\u7684 2.4G \u4e0e\u84dd\u7259\u8bbe\u5907",
-                L"\u5168\u76d8\u534f\u8bae\u5339\u914d\u4e2d\uff0c\u8bf7\u7a0d\u5019\u7247\u523b",
-                L"\u626b\u63cf\u7565\u5fae\u8017\u65f6\uff0c\u8bf7\u8010\u5fc3\u7b49\u5f85",
-                L"\u6b63\u5728\u5524\u9192\u5e76\u8bfb\u53d6\u5916\u8bbe\u7535\u91cf\u901a\u9053",
-                L"\u6b63\u5728\u6821\u9a8c\u591a\u901a\u9053\u65e0\u7ebf\u5916\u8bbe\u4fe1\u53f7"
+            static const StrId kScanPhraseIds[5] = {
+                STR_SCAN_PHRASE_0,
+                STR_SCAN_PHRASE_1,
+                STR_SCAN_PHRASE_2,
+                STR_SCAN_PHRASE_3,
+                STR_SCAN_PHRASE_4
             };
             static constexpr float kPhrasePeriod = 4.10f;
             int p_idx = static_cast<int>(g_panel.scan_elapsed_sec / kPhrasePeriod) % 5;
@@ -1405,7 +1516,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                 : ClampF(0.35f + 0.65f * reveal_f, 0.0f, 1.0f);
 
             set_col(pal.text_secondary, ov_a * fade_a * 0.96f);
-            DrawProgressiveRevealText(ctx, kScanPhrases[p_idx], g_panel.fmt_name.Get(), msg_rc, brush.Get(), reveal_f);
+            DrawProgressiveRevealText(ctx, Tr(kScanPhraseIds[p_idx]), g_panel.fmt_name.Get(), msg_rc, brush.Get(), reveal_f);
         }
     }
 
@@ -1436,32 +1547,43 @@ static void RenderPanel(HDC paint_dc = nullptr) {
             wchar_t vw[32] = {};
             MultiByteToWideChar(CP_UTF8, 0, st.update_version, -1, vw, 32);
             wchar_t up_hint[96] = {};
-            _snwprintf(up_hint, 95, L"\u53d1\u73b0\u65b0\u7248\u672c v%ls \u00b7 \u70b9\u51fb\u67e5\u770b\u5e76\u66f4\u65b0", vw[0] ? vw : L"");
+            _snwprintf(up_hint, 95, Tr(STR_UPDATE_FOUND_HINT_FMT), vw[0] ? vw : L"");
             set_col(st.is_dark ? HexColor(0x34D399, 0.96f) : HexColor(0x059669, 0.96f));
             ctx->DrawText(up_hint, static_cast<UINT32>(wcslen(up_hint)), g_panel.fmt_tooltip.Get(), ftr, brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
         } else {
             wchar_t idle_hint[96] = {};
             size_t active_pins = CountActivePinnedDevices(st);
             if (st.scan_phase == SCAN_ACTIVE) {
-                wcscpy(idle_hint, L"\u6b63\u5728\u5168\u76d8\u626b\u63cf 2.4G / \u84dd\u7259 / HID \u8bbe\u5907");
+                wcsncpy(idle_hint, Tr(STR_FOOTER_SCAN_ACTIVE), 95);
             } else if (st.scan_phase == SCAN_COMPLETE) {
-                wcscpy(idle_hint, L"\u626b\u63cf\u5b8c\u6210 \u00b7 \u5373\u5c06\u5448\u73b0\u5b9e\u65f6\u7535\u91cf");
+                wcsncpy(idle_hint, Tr(STR_FOOTER_SCAN_COMPLETE), 95);
             } else if (st.device_count == 0) {
-                wcscpy(idle_hint, L"\u652f\u6301 2.4G \u63a5\u6536\u5668 \u00b7 \u84dd\u7259\u5916\u8bbe \u00b7 \u6807\u51c6 HID \u8bbe\u5907");
+                wcsncpy(idle_hint, Tr(STR_FOOTER_EMPTY), 95);
             } else if (active_pins > 0) {
-                _snwprintf(idle_hint, 95, L"\u5df2\u56fa\u5b9a %u \u53f0\u5230\u4efb\u52a1\u680f", static_cast<unsigned>(active_pins));
+                _snwprintf(idle_hint, 95, Tr(STR_FOOTER_PINNED_FMT), static_cast<unsigned>(active_pins));
             } else {
-                wcscpy(idle_hint, L"\u70b9\u51fb\u8bbe\u5907\u56fa\u5b9a\u5230\u4efb\u52a1\u680f");
+                wcsncpy(idle_hint, Tr(STR_FOOTER_PIN_HINT), 95);
             }
+            idle_hint[95] = L'\0';
             set_col(pal.text_muted, 1.0f - ClampF(g_panel.tooltip_t, 0.0f, 1.0f));
             ctx->DrawText(idle_hint, static_cast<UINT32>(wcslen(idle_hint)), g_panel.fmt_tooltip.Get(), ftr, brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
     }
 
-    /* 5. Hover Micro-Tooltip Pill for Top-Right Refresh Button ("立即刷新电量") */
+    /* 5. Hover Micro-Tooltip Pill for Top-Right Refresh Button */
     if (g_panel.refresh_tip_t > 0.02f) {
         float rt_a = ClampF(g_panel.refresh_tip_t, 0.0f, 1.0f);
-        float tip_w = 78.0f;
+        const wchar_t *rt_txt = Tr(STR_REFRESH_TIP);
+        UINT32 rt_len = static_cast<UINT32>(wcslen(rt_txt));
+        float tip_w = 82.0f;
+        ComPtr<IDWriteTextLayout> rlayout;
+        if (g_panel.dwrite_factory &&
+            SUCCEEDED(g_panel.dwrite_factory->CreateTextLayout(rt_txt, rt_len, g_panel.fmt_tooltip.Get(), 160.0f, 22.0f, rlayout.Put()))) {
+            DWRITE_TEXT_METRICS rtm = {};
+            if (SUCCEEDED(rlayout->GetMetrics(&rtm))) {
+                tip_w = ClampF(rtm.widthIncludingTrailingWhitespace + 16.0f, 68.0f, 130.0f);
+            }
+        }
         float tip_h = 22.0f;
         float rcx = (g_panel.refresh_btn_rc.left + g_panel.refresh_btn_rc.right) * 0.5f;
         float tl = ClampF(rcx - tip_w * 0.5f, kPanelPadX, g_panel.logical_w - kPanelPadX - tip_w);
@@ -1474,7 +1596,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
         set_col(pal.panel_outer_border, rt_a);
         ctx->DrawRoundedRectangle(trr, brush.Get(), 0.9f);
         set_col(pal.text_primary, rt_a * 0.92f);
-        ctx->DrawText(L"\u7acb\u5373\u5237\u65b0\u7535\u91cf", 6, g_panel.fmt_tooltip.Get(), trc, brush.Get());
+        ctx->DrawText(rt_txt, rt_len, g_panel.fmt_tooltip.Get(), trc, brush.Get());
     }
 
     HRESULT hr = ctx->EndDraw();
@@ -2103,11 +2225,14 @@ void PanelShow(int anchor_x, int anchor_y, bool toggle_if_visible) {
     }
 
     ComputeLayoutMetrics();
-    if (GetState().scan_phase != SCAN_IDLE && g_panel.scan_locked_grid_h <= 0.0f) {
-        float cur_grid_h = g_panel.grid_hit_rc.bottom - g_panel.grid_hit_rc.top;
-        if (g_panel.logical_w >= 200.0f && cur_grid_h >= kCardH) {
-            g_panel.scan_locked_w = g_panel.logical_w;
-            g_panel.scan_locked_grid_h = cur_grid_h;
+    if (GetState().scan_phase != SCAN_IDLE) {
+        g_panel.was_in_scan = true;
+        if (g_panel.scan_locked_grid_h <= 0.0f) {
+            float cur_grid_h = g_panel.grid_hit_rc.bottom - g_panel.grid_hit_rc.top;
+            if (g_panel.logical_w >= 200.0f && cur_grid_h >= kCardH) {
+                g_panel.scan_locked_w = g_panel.logical_w;
+                g_panel.scan_locked_grid_h = cur_grid_h;
+            }
         }
     }
     ComputeTargetPosition(anchor_x, anchor_y);
@@ -2226,10 +2351,16 @@ void PanelOnDevicesChanged(const octans_device_view_t *devices, size_t count) {
     ComputeLayoutMetrics();
 
     if (g_panel.want_visible && g_panel.hwnd && IsWindowVisible(g_panel.hwnd)) {
-        if ((fabsf(prev_w - g_panel.logical_w) > 0.5f || fabsf(prev_h - g_panel.logical_h) > 0.5f) &&
-            g_panel.has_anchor) {
-            ComputeTargetPosition(g_panel.anchor_x, g_panel.anchor_y);
-            ApplyWindowBoundsForAnim();
+        if (fabsf(prev_w - g_panel.logical_w) > 0.5f || fabsf(prev_h - g_panel.logical_h) > 0.5f) {
+            if (!g_panel.has_anchor) {
+                POINT anchor = {};
+                TrayGetTaskbarAnchorPoint(&anchor);
+                g_panel.anchor_x = anchor.x;
+                g_panel.anchor_y = anchor.y;
+                g_panel.has_anchor = true;
+            }
+            ComputeTargetPosition(g_panel.anchor_x, g_panel.anchor_y, false);
+            ApplyWindowBoundsAtomic();
         }
         StartAnimTimer();
     }
@@ -2259,7 +2390,9 @@ void PanelOnStyleChanged() {
 
 void PanelOnScanStateChanged() {
     const UiState &st = GetState();
+    bool finished_scan = false;
     if (st.scan_phase == SCAN_ACTIVE) {
+        g_panel.was_in_scan = true;
         float cur_grid_h = g_panel.grid_hit_rc.bottom - g_panel.grid_hit_rc.top;
         if (g_panel.logical_w >= 200.0f && cur_grid_h >= kCardH) {
             g_panel.scan_locked_w = g_panel.logical_w;
@@ -2272,8 +2405,11 @@ void PanelOnScanStateChanged() {
         g_panel.tooltip_card = -1;
         g_panel.hover_header_btn = 0;
     } else if (st.scan_phase == SCAN_COMPLETE) {
+        g_panel.was_in_scan = true;
         g_panel.scan_done_sec = 0.0f;
     } else {
+        finished_scan = g_panel.was_in_scan;
+        g_panel.was_in_scan = false;
         g_panel.scan_locked_w = 0.0f;
         g_panel.scan_locked_grid_h = 0.0f;
         if (st.device_count > 0) {
@@ -2286,11 +2422,23 @@ void PanelOnScanStateChanged() {
     float prev_w = g_panel.logical_w;
     float prev_h = g_panel.logical_h;
     ComputeLayoutMetrics();
-    if (PanelIsVisible()) {
+    if (finished_scan && st.scan_phase == SCAN_IDLE) {
+        if (PanelIsVisible()) {
+            ActionResetPanelPosition();
+        }
+        POINT anchor = {};
+        TrayGetTaskbarAnchorPoint(&anchor);
+        ComputeTargetPosition(anchor.x, anchor.y, true);
+        if (PanelIsVisible()) {
+            g_panel.panel_t = 1.0f;
+            ApplyWindowBoundsAtomic();
+            StartAnimTimer();
+        }
+    } else if (PanelIsVisible()) {
         if ((fabsf(prev_w - g_panel.logical_w) > 0.5f || fabsf(prev_h - g_panel.logical_h) > 0.5f) &&
             g_panel.has_anchor) {
-            ComputeTargetPosition(g_panel.anchor_x, g_panel.anchor_y);
-            ApplyWindowBoundsForAnim();
+            ComputeTargetPosition(g_panel.anchor_x, g_panel.anchor_y, false);
+            ApplyWindowBoundsAtomic();
         }
         StartAnimTimer();
     }
@@ -2311,8 +2459,10 @@ void PanelOnUpdateStateChanged() {
     if (PanelIsVisible()) {
         if ((fabsf(prev_w - g_panel.logical_w) > 0.5f || fabsf(prev_h - g_panel.logical_h) > 0.5f) &&
             g_panel.has_anchor) {
-            ComputeTargetPosition(g_panel.anchor_x, g_panel.anchor_y);
-            ApplyWindowBoundsForAnim();
+            ComputeTargetPosition(g_panel.anchor_x, g_panel.anchor_y, false);
+            ApplyWindowBoundsAtomic();
+            StartAnimTimer();
+            return;
         }
         RenderPanel();
     }

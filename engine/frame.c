@@ -112,6 +112,9 @@ void octans_reading_init(octans_proto_reading_t *r) {
     memset(r, 0, sizeof(*r));
     r->battery_percent = -1;
     r->signal_percent = -1;
+    r->battery_left = -1;
+    r->battery_right = -1;
+    r->battery_case = -1;
     r->power_state = OCTANS_PWR_UNKNOWN;
     r->kind = OCTANS_DEV_UNKNOWN;
     r->conn = OCTANS_CONN_UNKNOWN;

@@ -13,6 +13,7 @@
 #include "family_request.h"
 #include "hidpp.h"
 #include "sony_h9.h"
+#include "airpods.h"
 #include "merge.h"
 #include "prototable.h"
 #include "user_rules.h"
@@ -385,6 +386,52 @@ static void read_barracuda_headless(octans_engine_t *eng) {
     }
 }
 
+static void poll_user_rules_pass(octans_engine_t *eng,
+                                 int want_auto,
+                                 int is_initial_poll,
+                                 int *group_hit,
+                                 octans_proto_reading_t *readings,
+                                 size_t *rcount) {
+    for (size_t i = 0; i < eng->iface_count && *rcount < 64; ++i) {
+        const octans_hid_info_t *info = &eng->ifaces[i];
+        if (info->vid == 0u || group_hit[i]) continue;
+        for (size_t u = 0; u < eng->user_rule_count && *rcount < 64; ++u) {
+            if ((eng->user_rules[u].is_auto ? 1 : 0) != want_auto) continue;
+            if (eng->user_rules[u].is_auto && !info->is_bluetooth &&
+                octans_proto_skip_generic_iface(info)) continue;
+            if (!octans_user_rule_matches_iface(&eng->user_rules[u], info)) continue;
+            const int is_barracuda = octans_proto_is_barracuda_dongle(info);
+            if (is_barracuda) {
+                if (eng->barracuda_active) break;
+                create_barracuda_mutex(eng);
+                if (!try_poll_lock(eng->barracuda_mutex, 0u)) break;
+            }
+            octans_proto_reading_t r;
+            int ok = octans_user_rule_query_iface(&eng->user_rules[u], info,
+                                                  eng->cfg.passive_listen_ms, &r, NULL, 0, NULL);
+            if (!ok && is_initial_poll) {
+                Sleep(120);
+                ok = octans_user_rule_query_iface(&eng->user_rules[u], info,
+                                                  eng->cfg.passive_listen_ms, &r, NULL, 0, NULL);
+            }
+            if (is_barracuda) ReleaseMutex(eng->barracuda_mutex);
+            if (ok) {
+                readings[(*rcount)++] = r;
+                for (size_t k = 0; k < eng->iface_count; ++k) {
+                    if (strcmp(eng->ifaces[k].group_key, info->group_key) == 0) {
+                        group_hit[k] = 1;
+                    }
+                }
+                if (eng->cfg.debug_log) {
+                    fprintf(stderr, "[octans] rule hit %04X:%04X tag=%s batt=%d%%\n",
+                            info->vid, info->pid, r.source_tag, (int)r.battery_percent);
+                }
+                break;
+            }
+        }
+    }
+}
+
 static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
     if (!eng) return OCTANS_ERR_INVALID_ARG;
 
@@ -407,6 +454,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         eng->iface_count = octans_hid_enumerate(eng->ifaces, OCTANS_MAX_HID_IFACES);
         octans_broad_cache_clear(&eng->broad_cache);
         octans_proto_exclude_b87_receivers(eng->ifaces, eng->iface_count, eng->skip_b87_receiver_query);
+        octans_proto_hecate_g5_max_wake_sync(eng->ifaces, eng->iface_count);
         if (eng->cfg.debug_log) {
             fprintf(stderr, "[octans] enumerated %zu HID interface(s)\n", eng->iface_count);
         }
@@ -429,44 +477,8 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) eng->barracuda_receivers[i].iface = NULL;
     }
 
-    /* Priority 0: User/Auto external rules from devices.ini */
-    for (size_t i = 0; i < eng->iface_count && rcount < 64; ++i) {
-        const octans_hid_info_t *info = &eng->ifaces[i];
-        if (info->vid == 0u || group_hit[i]) continue;
-        for (size_t u = 0; u < eng->user_rule_count && rcount < 64; ++u) {
-            if (eng->user_rules[u].is_auto && !info->is_bluetooth &&
-                octans_proto_skip_generic_iface(info)) continue;
-            if (!octans_user_rule_matches_iface(&eng->user_rules[u], info)) continue;
-            const int is_barracuda = octans_proto_is_barracuda_dongle(info);
-            if (is_barracuda) {
-                if (eng->barracuda_active) break;
-                create_barracuda_mutex(eng);
-                if (!try_poll_lock(eng->barracuda_mutex, 0u)) break;
-            }
-            octans_proto_reading_t r;
-            int ok = octans_user_rule_query_iface(&eng->user_rules[u], info,
-                                                  eng->cfg.passive_listen_ms, &r, NULL, 0, NULL);
-            if (!ok && is_initial_poll) {
-                Sleep(120);
-                ok = octans_user_rule_query_iface(&eng->user_rules[u], info,
-                                                  eng->cfg.passive_listen_ms, &r, NULL, 0, NULL);
-            }
-            if (is_barracuda) ReleaseMutex(eng->barracuda_mutex);
-            if (ok) {
-                readings[rcount++] = r;
-                for (size_t k = 0; k < eng->iface_count; ++k) {
-                    if (strcmp(eng->ifaces[k].group_key, info->group_key) == 0) {
-                        group_hit[k] = 1;
-                    }
-                }
-                if (eng->cfg.debug_log) {
-                    fprintf(stderr, "[octans] rule hit %04X:%04X tag=%s batt=%d%%\n",
-                            info->vid, info->pid, r.source_tag, (int)r.battery_percent);
-                }
-                break;
-            }
-        }
-    }
+    /* Priority 0: Manual user rules from devices.ini (auto rules run after built-in tables) */
+    poll_user_rules_pass(eng, 0, is_initial_poll, group_hit, readings, &rcount);
 
     /* First-generation INZONE receivers expose multiple HID collections and
        one serial battery interface. Query once, unless a user rule matched. */
@@ -576,6 +588,9 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         }
     }
 
+    /* Auto-cached vendor rules run after built-in tables and before percentage-only std HID battery */
+    poll_user_rules_pass(eng, 1, is_initial_poll, group_hit, readings, &rcount);
+
     /* Family 1: Standard HID Battery Usage fallback for groups without vendor hit */
     for (size_t i = 0; i < eng->iface_count && rcount < 64; ++i) {
         const octans_hid_info_t *info = &eng->ifaces[i];
@@ -617,6 +632,13 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         octans_hid_close(&dev);
     }
 
+    /* Family 15.5: Apple AirPods / Beats through BLE proximity advertisements.
+     * Shares the "bt:<mac>" identity with the Windows Bluetooth path below, so one card wins
+     * on priority instead of showing the coarse system value twice. */
+    if (rcount < 64) {
+        rcount += octans_airpods_poll(readings + rcount, 64u - rcount, GetTickCount64());
+    }
+
     /* Family 16: Windows Bluetooth DEVPKEY_Bluetooth_Battery */
     octans_bt_battery_t bts[OCTANS_MAX_BT_DEVICES];
     size_t bt_count = octans_bt_enumerate(bts, OCTANS_MAX_BT_DEVICES);
@@ -652,7 +674,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
                 }
             }
         } else {
-            char inst_utf8[96];
+            char inst_utf8[256];
             octans_wide_to_utf8(bts[i].instance_id, inst_utf8, sizeof(inst_utf8));
             snprintf(r.stable_id, sizeof(r.stable_id), "bt:%.*s", 58, inst_utf8);
         }
@@ -797,7 +819,8 @@ int octans_engine_format_json(const octans_engine_t *eng, char *buf, size_t buf_
                         ",\"vid\":\"0x%04X\",\"pid\":\"0x%04X\",\"kind\":\"%s\",\"conn\":\"%s\","
                         "\"power_state\":\"%s\",\"battery_percent\":%d,\"voltage_mv\":%u,"
                         "\"signal_percent\":%d,\"is_low_battery\":%s,\"is_estimated\":%s,"
-                        "\"updated_ms\":%llu}",
+                        "\"battery_left\":%d,\"battery_right\":%d,\"battery_case\":%d,"
+                        "\"battery_parts\":%s,\"updated_ms\":%llu}",
                         (unsigned)v->vid,
                         (unsigned)v->pid,
                         kind_to_str(v->kind),
@@ -808,6 +831,10 @@ int octans_engine_format_json(const octans_engine_t *eng, char *buf, size_t buf_
                         (int)v->signal_percent,
                         v->is_low_battery ? "true" : "false",
                         v->is_estimated ? "true" : "false",
+                        (int)v->battery_left,
+                        (int)v->battery_right,
+                        (int)v->battery_case,
+                        v->battery_parts ? "true" : "false",
                         (unsigned long long)v->updated_ms) < 0) {
             return OCTANS_ERR_BUFFER_TOO_SMALL;
         }

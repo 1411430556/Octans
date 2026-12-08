@@ -40,12 +40,14 @@ $coreSources = @(
     "core\hid_parse.c",
     "core\hotplug.c",
     "core\bluetooth.c",
+    "core\ble_adverts.c",
     "core\xinput.c"
 )
 $engineSources = @(
     "engine\frame.c",
     "engine\sony_h9.c",
     "engine\hidpp.c",
+    "engine\airpods.c",
     "engine\family_request.c",
     "engine\user_rules.c",
     "engine\broad_scan.c",
@@ -55,12 +57,14 @@ $engineSources = @(
 $uiSources = @(
     "ui\ui_theme.cpp",
     "ui\ui_fonts.cpp",
+    "ui\ui_i18n.cpp",
     "ui\ui_brand.cpp",
     "ui\ui_glyphs.cpp",
     "ui\ui_tray.cpp",
     "ui\ui_rename_dlg.cpp",
     "ui\ui_updater.cpp",
     "ui\ui_about_dlg.cpp",
+    "ui\ui_settings_dlg.cpp",
     "ui\ui_menu.cpp",
     "ui\ui_panel.cpp",
     "ui\ui_api.cpp"

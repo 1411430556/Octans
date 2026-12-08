@@ -1283,10 +1283,30 @@ void DrawPulsarDeviceFrame(
 
     switch (kind) {
         case OCTANS_DEV_MOUSE: {
-            /* Ergonomic slimmer vertical mouse capsule with refined scroll wheel */
-            D2D1_RECT_F body = rect32(6.6f, 1.8f, 25.4f, 30.2f);
-            rt->DrawRoundedRectangle(MakeRoundedRect(body, 9.4f * u, 9.4f * u), brush, sw);
-            rt->DrawLine(pt(16.0f, 5.6f), pt(16.0f, 8.2f), brush, sw * 0.85f, rcap);
+            /* Open-bottom upper mouse arch + scroll wheel so bottom digits sit cleanly with zero stray cross-line */
+            if (factory) {
+                ComPtr<ID2D1PathGeometry> arch;
+                if (SUCCEEDED(factory->CreatePathGeometry(arch.Put()))) {
+                    ComPtr<ID2D1GeometrySink> sink;
+                    if (SUCCEEDED(arch->Open(sink.Put()))) {
+                        sink->BeginFigure(pt(6.6f, 17.2f), D2D1_FIGURE_BEGIN_HOLLOW);
+                        sink->AddLine(pt(6.6f, 11.2f));
+                        D2D1_ARC_SEGMENT top_arc = {
+                            pt(25.4f, 11.2f),
+                            { 9.4f * u, 9.4f * u },
+                            0.0f,
+                            D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                            D2D1_ARC_SIZE_SMALL
+                        };
+                        sink->AddArc(top_arc);
+                        sink->AddLine(pt(25.4f, 17.2f));
+                        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                        sink->Close();
+                        rt->DrawGeometry(arch.Get(), brush, sw, rcap);
+                    }
+                }
+            }
+            rt->DrawLine(pt(16.0f, 5.4f), pt(16.0f, 8.6f), brush, sw * 0.85f, rcap);
             break;
         }
         case OCTANS_DEV_KEYBOARD: {
@@ -1309,26 +1329,26 @@ void DrawPulsarDeviceFrame(
             break;
         }
         case OCTANS_DEV_HEADSET: {
-            /* Full-bleed 🎧 silhouette: round circular headband arch + tall inward D-shaped earcups */
+            /* Elevated compact headset silhouette so headband + earcups remain clear above hero digits */
             if (factory) {
                 ComPtr<ID2D1PathGeometry> band;
                 if (SUCCEEDED(factory->CreatePathGeometry(band.Put()))) {
                     ComPtr<ID2D1GeometrySink> sink;
                     if (SUCCEEDED(band->Open(sink.Put()))) {
-                        sink->BeginFigure(pt(1.8f, 27.4f), D2D1_FIGURE_BEGIN_HOLLOW);
-                        sink->AddLine(pt(1.8f, 15.8f));
+                        sink->BeginFigure(pt(3.4f, 21.6f), D2D1_FIGURE_BEGIN_HOLLOW);
+                        sink->AddLine(pt(3.4f, 11.4f));
                         D2D1_ARC_SEGMENT arc = {};
-                        arc.point = pt(30.2f, 15.8f);
-                        arc.size.width = 14.2f * u;
-                        arc.size.height = 14.2f * u;
+                        arc.point = pt(28.6f, 11.4f);
+                        arc.size.width = 12.6f * u;
+                        arc.size.height = 9.8f * u;
                         arc.rotationAngle = 0.0f;
                         arc.sweepDirection = D2D1_SWEEP_DIRECTION_CLOCKWISE;
                         arc.arcSize = D2D1_ARC_SIZE_SMALL;
                         sink->AddArc(arc);
-                        sink->AddLine(pt(30.2f, 27.4f));
+                        sink->AddLine(pt(28.6f, 21.6f));
                         sink->EndFigure(D2D1_FIGURE_END_OPEN);
                         sink->Close();
-                        rt->DrawGeometry(band.Get(), brush, sw, rcap);
+                        rt->DrawGeometry(band.Get(), brush, sw * 0.96f, rcap);
                     }
                 }
 
@@ -1336,42 +1356,51 @@ void DrawPulsarDeviceFrame(
                 if (SUCCEEDED(factory->CreatePathGeometry(cups.Put()))) {
                     ComPtr<ID2D1GeometrySink> cs;
                     if (SUCCEEDED(cups->Open(cs.Put()))) {
-                        D2D1_SIZE_F cr = { 3.4f * u, 3.4f * u };
-                        /* Left inward D-shaped earcup (outer back flush with band at x=1.8) */
-                        cs->BeginFigure(pt(1.8f, 15.8f), D2D1_FIGURE_BEGIN_HOLLOW);
-                        cs->AddLine(pt(5.4f, 15.8f));
-                        cs->AddArc({ pt(8.8f, 19.2f), cr, 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL });
-                        cs->AddLine(pt(8.8f, 26.8f));
-                        cs->AddArc({ pt(5.4f, 30.2f), cr, 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL });
-                        cs->AddLine(pt(1.8f, 30.2f));
+                        D2D1_SIZE_F cr = { 2.8f * u, 2.8f * u };
+                        /* Left inward D-shaped earcup (outer back flush with band at x=3.4) */
+                        cs->BeginFigure(pt(3.4f, 10.6f), D2D1_FIGURE_BEGIN_HOLLOW);
+                        cs->AddLine(pt(6.8f, 10.6f));
+                        cs->AddArc({ pt(9.6f, 13.4f), cr, 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL });
+                        cs->AddLine(pt(9.6f, 20.0f));
+                        cs->AddArc({ pt(6.8f, 22.8f), cr, 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL });
+                        cs->AddLine(pt(3.4f, 22.8f));
                         cs->EndFigure(D2D1_FIGURE_END_CLOSED);
 
-                        /* Right inward D-shaped earcup (outer back flush with band at x=30.2) */
-                        cs->BeginFigure(pt(30.2f, 15.8f), D2D1_FIGURE_BEGIN_HOLLOW);
-                        cs->AddLine(pt(26.6f, 15.8f));
-                        cs->AddArc({ pt(23.2f, 19.2f), cr, 0.0f, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_SMALL });
-                        cs->AddLine(pt(23.2f, 26.8f));
-                        cs->AddArc({ pt(26.6f, 30.2f), cr, 0.0f, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_SMALL });
-                        cs->AddLine(pt(30.2f, 30.2f));
+                        /* Right inward D-shaped earcup (outer back flush with band at x=28.6) */
+                        cs->BeginFigure(pt(28.6f, 10.6f), D2D1_FIGURE_BEGIN_HOLLOW);
+                        cs->AddLine(pt(25.2f, 10.6f));
+                        cs->AddArc({ pt(22.4f, 13.4f), cr, 0.0f, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_SMALL });
+                        cs->AddLine(pt(22.4f, 20.0f));
+                        cs->AddArc({ pt(25.2f, 22.8f), cr, 0.0f, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_SMALL });
+                        cs->AddLine(pt(28.6f, 22.8f));
                         cs->EndFigure(D2D1_FIGURE_END_CLOSED);
 
                         cs->Close();
-                        rt->DrawGeometry(cups.Get(), brush, sw * 0.92f, rcap);
+                        rt->DrawGeometry(cups.Get(), brush, sw * 0.88f, rcap);
                     }
                 }
             }
             break;
         }
         case OCTANS_DEV_GAMEPAD: {
+            float gp_u = (33.4f / 24.0f) * u;
+            float ox_gp = cx - 12.0f * gp_u;
+            float oy_gp = oy - 5.4f * u;
             ComPtr<ID2D1PathGeometry> gp;
-            BuildGamepadPath24(factory, ox + 1.0f * u, oy - 3.0f * u, (30.0f / 24.0f) * u, gp);
+            BuildGamepadPath24(factory, ox_gp, oy_gp, gp_u, gp);
             if (gp) {
-                rt->DrawGeometry(gp.Get(), brush, sw * 0.94f, rcap);
+                rt->DrawGeometry(gp.Get(), brush, sw * 0.96f, rcap);
             }
-            rt->DrawLine(pt(9.8f, 9.8f), pt(13.0f, 9.8f), brush, sw * 0.85f, rcap);
-            rt->DrawLine(pt(11.4f, 8.2f), pt(11.4f, 11.4f), brush, sw * 0.85f, rcap);
-            rt->FillEllipse(MakeEllipse(ox + 20.2f * u, oy + 9.2f * u, 1.05f * u, 1.05f * u), brush);
-            rt->FillEllipse(MakeEllipse(ox + 22.4f * u, oy + 10.8f * u, 1.05f * u, 1.05f * u), brush);
+            rt->DrawLine(
+                MakePt(ox_gp + 7.04f * gp_u, oy_gp + 10.24f * gp_u),
+                MakePt(ox_gp + 9.60f * gp_u, oy_gp + 10.24f * gp_u),
+                brush, sw * 0.86f, rcap);
+            rt->DrawLine(
+                MakePt(ox_gp + 8.32f * gp_u, oy_gp + 8.96f * gp_u),
+                MakePt(ox_gp + 8.32f * gp_u, oy_gp + 11.52f * gp_u),
+                brush, sw * 0.86f, rcap);
+            rt->FillEllipse(MakeEllipse(ox_gp + 15.36f * gp_u, oy_gp + 9.76f * gp_u, 0.84f * gp_u, 0.84f * gp_u), brush);
+            rt->FillEllipse(MakeEllipse(ox_gp + 17.12f * gp_u, oy_gp + 11.04f * gp_u, 0.84f * gp_u, 0.84f * gp_u), brush);
             break;
         }
         case OCTANS_DEV_EARBUDS: {
