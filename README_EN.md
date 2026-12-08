@@ -50,7 +50,6 @@
 ## Highlights
 
 - **At-a-Glance Taskbar Battery**: Click any device card in the panel to pin it directly to the Windows system tray, supporting multiple pinned peripherals with **4 tray styles (Octans / Nebula / Pulsar / Quasar)** and per-device or global scaling.
-- **Dedicated Settings & Multi-Language UI**: Zero-overhead auto language detection and a native Settings page supporting 6 languages (`简体中文`, `繁體中文`, `English`, `日本語`, `한국어`, `Русский`) plus per-device low-battery alerts.
 - **Ultra-Low Resource Footprint**: Uses **0% CPU** and **< 5 MB RAM** while sitting quietly in the tray, without loading GPU 3D drivers or browser runtimes. Panel buffers are released automatically when hidden, with zero telemetry (automatic update checks are off by default and check the public version at most once a day when enabled).
 - **Plug-and-Play**: Supports **110+ mainstream brands** of 2.4G / NearLink wireless mice, keyboards, headsets, and gamepads, plus **Apple AirPods / Beats** split BLE battery readouts (left / right / case), automatically tracking hot-plug events and Windows sleep/wake cycles with no vendor driver software required.
 
