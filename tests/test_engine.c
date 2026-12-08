@@ -8797,6 +8797,174 @@ static void test_merge_pack_coexistence_guards(void) {
     ASSERT_EQ_INT((int)VAR_INDEP_XIBERIA_K03S_BLK, first_matching_variant_two_pass(&info));
 }
 
+static void test_keychron_k3pro_beacon(void) {
+    /* Keychron K Pro / Q Pro BT battery beacon (VAR_KB_KEYCHRON_BEACON).
+     * Wire protocol from github.com/bkovacev/keychron-macos firmware/src/battery_report.{c,h}
+     * (GPL-2.0): unassigned Consumer-page usages 0x0300+pct (discharging) / 0x0380+pct
+     * (charging), beacon on the BT consumer collection (Report ID 0x0A), release 0x0000.
+     * Frame shapes verified on the live K3 Pro: BT consumer rid 0x0A, 7B input reports. */
+    octans_proto_reading_t r;
+
+    /* 1. Discharging beacon 45% (rid-prefixed 7B frame as Windows ReadFile returns) */
+    const uint8_t frame_disch45[7] = {0x0Au, 0x2Du, 0x03u, 0x00u, 0x00u, 0x00u, 0x00u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_keychron_beacon(frame_disch45, sizeof(frame_disch45),
+                                                        VAR_KB_KEYCHRON_BEACON, &r));
+    ASSERT_EQ_INT(45, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(1, r.valid);
+
+    /* 2. Charging beacon 63% (0x0380 + 63 = 0x03BF) */
+    const uint8_t frame_chg63[7] = {0x0Au, 0xBFu, 0x03u, 0x00u, 0x00u, 0x00u, 0x00u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_keychron_beacon(frame_chg63, sizeof(frame_chg63),
+                                                        VAR_KB_KEYCHRON_BEACON, &r));
+    ASSERT_EQ_INT(63, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    /* 3. Charging full 100% (0x0380 + 100 = 0x03E4) */
+    const uint8_t frame_full[7] = {0x0Au, 0xE4u, 0x03u, 0x00u, 0x00u, 0x00u, 0x00u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_keychron_beacon(frame_full, sizeof(frame_full),
+                                                        VAR_KB_KEYCHRON_BEACON, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+
+    /* 4. Beacon in a later slot (first slot zero, second carries the level) */
+    const uint8_t frame_slot1[7] = {0x0Au, 0x00u, 0x00u, 0x64u, 0x03u, 0x00u, 0x00u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_keychron_beacon(frame_slot1, sizeof(frame_slot1),
+                                                        VAR_KB_KEYCHRON_BEACON, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    /* 5. Payload-only form (report id stripped by the HID stack) */
+    const uint8_t frame_norid[4] = {0x2Du, 0x03u, 0x00u, 0x00u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_keychron_beacon(frame_norid, sizeof(frame_norid),
+                                                        VAR_KB_KEYCHRON_BEACON, &r));
+    ASSERT_EQ_INT(45, r.battery_percent);
+
+    /* 6. Doubly-prefixed form (leading 0x00 + 0x0A, seen on some stacks) */
+    const uint8_t frame_dblr[5] = {0x00u, 0x0Au, 0x2Du, 0x03u, 0x00u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_keychron_beacon(frame_dblr, sizeof(frame_dblr),
+                                                        VAR_KB_KEYCHRON_BEACON, &r));
+    ASSERT_EQ_INT(45, r.battery_percent);
+
+    /* 7. Release frame (all-zero slots ~20 ms after each beacon): never a reading */
+    const uint8_t frame_release[7] = {0x0Au, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_keychron_beacon(frame_release, sizeof(frame_release),
+                                                        VAR_KB_KEYCHRON_BEACON, &r));
+    ASSERT_EQ_INT(0, r.valid);
+
+    /* 8. Real media keys (Play/Pause 0xCD, AC Search 0x021F) must never parse as battery */
+    const uint8_t frame_media[7] = {0x0Au, 0xCDu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_keychron_beacon(frame_media, sizeof(frame_media),
+                                                        VAR_KB_KEYCHRON_BEACON, &r));
+    const uint8_t frame_media2[7] = {0x0Au, 0x1Fu, 0x02u, 0x00u, 0x00u, 0x00u, 0x00u};
+    ASSERT_EQ_INT(0, octans_proto_parse_keychron_beacon(frame_media2, sizeof(frame_media2),
+                                                        VAR_KB_KEYCHRON_BEACON, &r));
+
+    /* 9. Range edges: pct 0 (0x0300/0x0380) rejected (never show a fake 0%),
+     *    pct 101 out of range (0x0365/0x03E5) rejected, unassigned 0x03FF rejected. */
+    const uint8_t frame_zero_d[7] = {0x0Au, 0x00u, 0x03u, 0x00u, 0x00u, 0x00u, 0x00u};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_keychron_beacon(frame_zero_d, sizeof(frame_zero_d),
+                                                        VAR_KB_KEYCHRON_BEACON, &r));
+    const uint8_t frame_zero_c[7] = {0x0Au, 0x80u, 0x03u, 0x00u, 0x00u, 0x00u, 0x00u};
+    ASSERT_EQ_INT(0, octans_proto_parse_keychron_beacon(frame_zero_c, sizeof(frame_zero_c),
+                                                        VAR_KB_KEYCHRON_BEACON, &r));
+    const uint8_t frame_over_d[7] = {0x0Au, 0x65u, 0x03u, 0x00u, 0x00u, 0x00u, 0x00u};
+    ASSERT_EQ_INT(0, octans_proto_parse_keychron_beacon(frame_over_d, sizeof(frame_over_d),
+                                                        VAR_KB_KEYCHRON_BEACON, &r));
+    const uint8_t frame_over_c[7] = {0x0Au, 0xE5u, 0x03u, 0x00u, 0x00u, 0x00u, 0x00u};
+    ASSERT_EQ_INT(0, octans_proto_parse_keychron_beacon(frame_over_c, sizeof(frame_over_c),
+                                                        VAR_KB_KEYCHRON_BEACON, &r));
+    const uint8_t frame_max[7] = {0x0Au, 0xFFu, 0x03u, 0x00u, 0x00u, 0x00u, 0x00u};
+    ASSERT_EQ_INT(0, octans_proto_parse_keychron_beacon(frame_max, sizeof(frame_max),
+                                                        VAR_KB_KEYCHRON_BEACON, &r));
+
+    /* 10. Malformed frames */
+    const uint8_t frame_short[2] = {0x0Au, 0x2Du};
+    ASSERT_EQ_INT(0, octans_proto_parse_keychron_beacon(frame_short, sizeof(frame_short),
+                                                        VAR_KB_KEYCHRON_BEACON, &r));
+    ASSERT_EQ_INT(0, octans_proto_parse_keychron_beacon(NULL, 0u, VAR_KB_KEYCHRON_BEACON, &r));
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_keychron_beacon(frame_disch45, sizeof(frame_disch45),
+                                                        VAR_KB_VIA_RAW, &r));
+    ASSERT_EQ_INT(0, r.valid);
+
+    /* 11. Interface matching on the real K3 Pro topology (3434:0233 BT consumer collection,
+     *     UP 000C:0001, rid 0x0A, 7B, not system-exclusive). Both the exact and the wildcard
+     *     Keychron beacon rows match, and NOTHING else does. */
+    octans_hid_info_t info;
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x3434u; info.pid = 0x0233u;
+    info.usage_page = 0x000Cu; info.usage = 0x0001u;
+    info.input_len = 7u; info.is_bluetooth = 1;
+    wcscpy(info.product, L"Keyboard");
+    int first = -1, hits = 0, non_beacon = 0;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], &info)) {
+            if (first < 0) first = (int)g_protocols[i].variant;
+            ++hits;
+            if (g_protocols[i].variant != VAR_KB_KEYCHRON_BEACON) ++non_beacon;
+        }
+    }
+    ASSERT_EQ_INT((int)VAR_KB_KEYCHRON_BEACON, first);
+    ASSERT_EQ_INT(0, non_beacon);
+    ASSERT_TRUE(hits >= 2); /* exact K3 Pro row + K Pro series wildcard */
+
+    /* 12. Negative: the wired consumer sibling (same VID:PID/usage, rid 0x04, usage cap
+     *     0x02A0 on the USB interface) must never match - Bluetooth only. */
+    info.is_bluetooth = 0;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (g_protocols[i].variant == VAR_KB_KEYCHRON_BEACON) {
+            ASSERT_EQ_INT(0, octans_proto_matches_iface(&g_protocols[i], &info));
+        }
+    }
+
+    /* 13. Negative: system-exclusive BT consumer collection is unusable for passive reads. */
+    info.is_bluetooth = 1; info.is_system_exclusive = 1;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (g_protocols[i].variant == VAR_KB_KEYCHRON_BEACON) {
+            ASSERT_EQ_INT(0, octans_proto_matches_iface(&g_protocols[i], &info));
+        }
+    }
+    info.is_system_exclusive = 0;
+
+    /* 14. Negative: too-short input collection (n < 3 payload bytes). */
+    info.input_len = 2u;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (g_protocols[i].variant == VAR_KB_KEYCHRON_BEACON) {
+            ASSERT_EQ_INT(0, octans_proto_matches_iface(&g_protocols[i], &info));
+        }
+    }
+    info.input_len = 7u;
+
+    /* 15. Zero collision: legacy VAR_KB_KEYCHRON feature rows (MI=4, 2.4G/wired PIDs) must
+     *     not fire on the BT consumer collection, and the wildcard VIA battery row
+     *     (FF60:0061) must not match either. */
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (g_protocols[i].variant == VAR_KB_KEYCHRON ||
+            g_protocols[i].variant == VAR_KB_VIA_RAW) {
+            ASSERT_EQ_INT(0, octans_proto_matches_iface(&g_protocols[i], &info));
+        }
+    }
+
+    /* 16. Other VIDs sharing the consumer collection stay untouched (Dareu 260D wildcard). */
+    info.vid = 0x260Du;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (g_protocols[i].variant == VAR_KB_KEYCHRON_BEACON) {
+            ASSERT_EQ_INT(0, octans_proto_matches_iface(&g_protocols[i], &info));
+        }
+    }
+    info.vid = 0x3434u;
+}
+
 int main(void) {
     test_delux_m900_and_cmk75();
     test_togar_t9_wired();
@@ -8881,6 +9049,7 @@ int main(void) {
     test_apple_adv_selection();
     test_apple_reading_merge();
     test_merge_pack_coexistence_guards();
+    test_keychron_k3pro_beacon();
 
     printf("test_engine: %d/%d assertions passed\n",
            g_tests_run - g_tests_failed, g_tests_run);

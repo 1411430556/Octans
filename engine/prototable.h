@@ -249,7 +249,8 @@ typedef enum octans_proto_variant {
     VAR_INDEP_AULA_A7PRO,
     VAR_INDEP_NICEBOY_MW400,
     VAR_INDEP_FANTECH_RAIGOR,
-    VAR_INDEP_8BITDO_ULT2
+    VAR_INDEP_8BITDO_ULT2,
+    VAR_KB_KEYCHRON_BEACON
 } octans_proto_variant_t;
 
 enum {
@@ -1161,6 +1162,19 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("Keychron", "Keychron Nape Pro", 0x3434, 0xD026, 0xFFC1, 0x0001, 1,
      OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_KEYCHRON,
      TX_FEATURE, 0xB3, 64, 0xB4, CURVE_NONE, PROTO_F_RETRY2),
+    /* Keychron K Pro / Q Pro (CKBT51) over Bluetooth Classic HID: the stock firmware never
+     * transmits battery to the host (verified live on 3434:0233 K3 Pro and in Keychron's own
+     * qmk_firmware: battery_task() feeds only the on-board LED animation). Modified QMK
+     * firmware (github.com/bkovacev/keychron-macos, GPL-2.0) beacons the level in unassigned
+     * Consumer-page usages 0x0300+pct (discharging) / 0x0380+pct (charging) on the BT consumer
+     * collection (Report ID 0x0A, 7B). Decode passively with zero writes; stock keyboards are
+     * silent and correctly stay unlisted. Exact PID first, wildcard covers the K Pro family. */
+    OCTANS_PROTO("Keychron", "Keychron K3 Pro", 0x3434, 0x0233, 0x000C, 0x0001, -1,
+     OCTANS_DEV_KEYBOARD, OCTANS_CONN_BLUETOOTH, FAM_KEYBOARD, VAR_KB_KEYCHRON_BEACON,
+     TX_LISTEN, 0x0A, 7, 0x0A, CURVE_NONE, PROTO_F_PASSIVE_ONLY | PROTO_F_FORCE_NAME),
+    OCTANS_PROTO("Keychron", "Keychron K Pro Series", 0x3434, 0xFFFF, 0x000C, 0x0001, -1,
+     OCTANS_DEV_KEYBOARD, OCTANS_CONN_BLUETOOTH, FAM_KEYBOARD, VAR_KB_KEYCHRON_BEACON,
+     TX_LISTEN, 0x0A, 7, 0x0A, CURVE_NONE, PROTO_F_PASSIVE_ONLY | PROTO_F_FORCE_NAME),
     /* Keychron Wireless Mice (Launcher main.js: 1K Telink 008C, 4K Nordic FF0A, 8K Nordic FFC1) */
     OCTANS_PROTO("Keychron", "Keychron Wireless Mouse (1K)", 0x3434, 0xFFFF, 0x008C, 0x0001, -1,
      OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_DARMOSHARK_TELINK,

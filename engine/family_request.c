@@ -1577,6 +1577,46 @@ int octans_proto_parse_keyboard(const uint8_t *buf,
     return 0;
 }
 
+/* Keychron K Pro / Q Pro BT battery beacon (modified QMK firmware, see prototable.h):
+ * the level rides in an unassigned Consumer-page usage slot on Report ID 0x0A.
+ * Frame: [0A lo hi lo hi lo hi] with one 16-bit LE usage array slot holding
+ * 0x0300+pct (discharging) or 0x0380+pct (charging); the firmware releases the
+ * slot with 0x0000 ~20 ms later. Media keys are < 0x0300 and never collide. */
+int octans_proto_parse_keychron_beacon(const uint8_t *buf,
+                                       size_t len,
+                                       octans_proto_variant_t var,
+                                       octans_proto_reading_t *out) {
+    if (!buf || !out || var != VAR_KB_KEYCHRON_BEACON) return 0;
+    const uint8_t *p = buf;
+    size_t n = len;
+    if (n >= 1u && buf[0] == 0x0Au) {
+        p = buf + 1u;
+        n -= 1u;
+    } else if (n >= 2u && buf[0] == 0x00u && buf[1] == 0x0Au) {
+        p = buf + 2u;
+        n -= 2u;
+    }
+    if (n < 2u) return 0;
+    for (size_t off = 0u; off + 1u < n; off += 2u) {
+        uint16_t usage = (uint16_t)(p[off] | ((uint16_t)p[off + 1u] << 8));
+        if (usage >= 0x0301u && usage <= 0x0364u) {
+            out->battery_percent = (int8_t)(usage - 0x0300u);
+            out->power_state = OCTANS_PWR_DISCHARGING;
+            out->valid = 1;
+            return 1;
+        }
+        if (usage >= 0x0381u && usage <= 0x03E4u) {
+            out->battery_percent = (int8_t)(usage - 0x0380u);
+            out->power_state = (usage == 0x03E4u) ? OCTANS_PWR_FULL
+                                                  : OCTANS_PWR_CHARGING;
+            out->valid = 1;
+            return 1;
+        }
+        if (usage != 0x0000u) return 0; /* real media key or unknown usage */
+    }
+    return 0; /* all-zero slots: beacon release, not a reading */
+}
+
 /* ---- Family 15: Independent ---- */
 
 /* wstr_contains_nocase is defined above near octans_infer_kind_from_group */
@@ -5716,6 +5756,11 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     }
     if (e->variant == VAR_KB_GANSS_GS3075T && !wstr_contains_ascii_nocase(info->product, "GS3075T")) return 0;
     if (e->variant == VAR_KB_REDSQUARE && !wstr_contains_ascii_nocase(info->product, "RSQ")) return 0;
+    /* Keychron K Pro BT beacon: only the non-exclusive Bluetooth consumer collection.
+     * The wired consumer sibling (same VID:PID / usage, rid 0x04, usage cap 0x02A0) must
+     * never match, and no writes are ever sent to a keyboard's consumer collection. */
+    if (e->variant == VAR_KB_KEYCHRON_BEACON &&
+        (!info->is_bluetooth || info->is_system_exclusive || info->input_len < 3u)) return 0;
     if (e->variant == VAR_INDEP_1STPLAYER_NEO108) {
         /* Sonix 0C45:FEF9 is shared with WEIKAV NUT75 and other 2.4G dongles; only the
          * 64-byte (65 with report ID) 0xFF60:0x0061 receiver collection whose product
@@ -6403,6 +6448,11 @@ static int run_passive_listen_live(const proto_entry_t *e,
     } else if (is_ps_bt && dur < 500u) {
         dur = 500u;
     }
+    /* Keychron K Pro / Q Pro BT battery beacon: arrive at most once a minute, only shortly
+     * after real typing (modified firmware). Listen long enough to catch a beacon window. */
+    if (e->family == FAM_KEYBOARD && e->variant == VAR_KB_KEYCHRON_BEACON && dur < 1200u) {
+        dur = 1200u;
+    }
     /* Beken 0x1D57 passive push (Inphic IN10 / In9 Pro / Attack Shark) emits a 2.0 s heartbeat.
      * Wait out one full period + margin (returns immediately once the first valid push arrives). */
     if (e->family == FAM_INDEP && e->variant == VAR_INDEP_BEKEN_PUSH && dur < 2300u) {
@@ -6423,6 +6473,10 @@ static int run_passive_listen_live(const proto_entry_t *e,
         int n = octans_hid_read_input(&dev, buf, sizeof(buf), 80);
         if (n <= 0) continue;
         if (e->family == FAM_RAPOO_PUSH && octans_proto_parse_rapoo(buf, (size_t)n, e->variant, out)) {
+            ok = 1;
+            break;
+        }
+        if (e->family == FAM_KEYBOARD && octans_proto_parse_keychron_beacon(buf, (size_t)n, e->variant, out)) {
             ok = 1;
             break;
         }

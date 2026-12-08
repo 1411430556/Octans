@@ -135,6 +135,10 @@ int octans_proto_parse_jieli_tlv(const uint8_t *buf, size_t len, uint8_t expecte
 void octans_proto_build_via_battery(uint8_t out33[33]);
 void octans_proto_build_semico_aa55(uint8_t cmd, int with_report_id, uint8_t *out_buf, size_t len);
 int octans_proto_parse_semico_aa55(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_keychron_beacon(const uint8_t *buf,
+                                       size_t len,
+                                       octans_proto_variant_t var,
+                                       octans_proto_reading_t *out);
 int octans_proto_parse_keyboard(const uint8_t *buf,
                                 size_t len,
                                 octans_proto_variant_t var,
