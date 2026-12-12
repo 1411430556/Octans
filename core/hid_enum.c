@@ -8,6 +8,7 @@
 #include <hidpi.h>
 
 #include "hid_enum.h"
+#include "hid_dev.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -333,6 +334,7 @@ static void probe_single_interface(const wchar_t *path, DEVINST dev_inst, octans
         }
     }
 
+    if (octans_hid_paused()) return;
     /* Always open with dwDesiredAccess = 0 during enumeration (zero-interference). */
     HANDLE h = CreateFileW(path,
                            0,
@@ -355,6 +357,7 @@ static void probe_single_interface(const wchar_t *path, DEVINST dev_inst, octans
         info->version = attrs.VersionNumber;
     }
 
+    if (octans_hid_paused()) { CloseHandle(h); return; }
     query_hid_string(h, HidD_GetProductString, info->product, 64);
     query_hid_string(h, HidD_GetManufacturerString, info->manufacturer, 64);
     query_hid_string(h, HidD_GetSerialNumberString, info->serial, 64);
@@ -397,7 +400,7 @@ size_t octans_hid_enumerate(octans_hid_info_t *out, size_t max_count) {
     SP_DEVICE_INTERFACE_DATA iface_data;
     uint8_t detail_buf[2048];
 
-    while (count < max_count) {
+    while (count < max_count && !octans_hid_paused()) {
         memset(&iface_data, 0, sizeof(iface_data));
         iface_data.cbSize = sizeof(SP_DEVICE_INTERFACE_DATA);
         if (!SetupDiEnumDeviceInterfaces(dev_info, NULL, &hid_guid, index, &iface_data)) {

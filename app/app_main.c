@@ -23,6 +23,7 @@
 #include "octans_core.h"
 #include "octans_ui_api.h"
 #include "../engine/diag.h"
+#include "../core/hid_dev.h"
 #include "../engine/poll_schedule.h"
 
 #define TIMER_HOTPLUG_DEBOUNCE 1
@@ -47,6 +48,10 @@ typedef struct octans_app {
 
     HANDLE wake_event;
     HANDLE worker_thread;
+    HANDLE suspend_event;
+    SRWLOCK power_lock;
+    int resume_ready;
+    ULONGLONG resume_due; /* control window only */
     octans_poll_schedule_t poll_sched;
     volatile LONG quit_flag;
     volatile LONG rescan_requests;
@@ -334,7 +339,31 @@ static void startup_settle(octans_app_t *app, DWORD total_ms) {
         DWORD elapsed = GetTickCount() - start;
         if (elapsed >= total_ms) break;
         DWORD remain = total_ms - elapsed;
-        Sleep(remain > 100u ? 100u : remain);
+        if (octans_hid_wait(NULL, remain > 100u ? 100u : remain) != WAIT_TIMEOUT) break;
+    }
+}
+
+/* The control window signals only. The worker owns persistent handles and
+ * drains cancelled OVERLAPPED operations before it releases them. */
+static int wait_for_resume(octans_app_t *app) {
+    octans_engine_drop_listeners(app->eng);
+    for (;;) {
+        if (InterlockedCompareExchange(&app->quit_flag, 0, 0)) return 0;
+        AcquireSRWLockExclusive(&app->power_lock);
+        int ready = app->resume_ready;
+        if (ready) {
+            app->resume_ready = 0;
+            ResetEvent(app->suspend_event);
+        }
+        ReleaseSRWLockExclusive(&app->power_lock);
+        if (ready) {
+            /* A RACE capture can require a final restore command. Only do
+             * that after resume, before re-enumerating its receiver. */
+            octans_engine_stop_barracuda(app->eng);
+            InterlockedExchange(&app->rescan_requests, RESCAN_BACKGROUND);
+            return 1;
+        }
+        WaitForSingleObject(app->wake_event, INFINITE);
     }
 }
 
@@ -352,16 +381,16 @@ static DWORD WINAPI backend_worker_proc(LPVOID param) {
     if (InterlockedCompareExchange(&app->quit_flag, 0, 0)) return 0;
 
     /* Initial discovery + telemetry poll */
-    octans_engine_poll_background(app->eng, 1);
+    if (!octans_hid_paused()) octans_engine_poll_background(app->eng, 1);
 
     /* If the cold scan found nothing at all, one automatic retry is cheaper
      * than making the user press refresh. The regular poll handles the
      * case where only one of several devices was late. */
-    if (app->smoke_ms == 0) {
+    if (app->smoke_ms == 0 && !octans_hid_paused()) {
         octans_device_view_t views[OCTANS_MAX_DEVICES];
         if (octans_engine_get_devices(app->eng, views, OCTANS_MAX_DEVICES) == 0) {
             startup_settle(app, 1200u);
-            if (!InterlockedCompareExchange(&app->quit_flag, 0, 0)) {
+            if (!octans_hid_paused() && !InterlockedCompareExchange(&app->quit_flag, 0, 0)) {
                 octans_engine_poll_background(app->eng, 1);
             }
         }
@@ -372,13 +401,16 @@ static DWORD WINAPI backend_worker_proc(LPVOID param) {
         const uint64_t now_ms = GetTickCount64();
         const DWORD normal_wait_ms = octans_poll_schedule_wait_ms(&app->poll_sched, now_ms);
         const DWORD wait_ms = octans_engine_barracuda_wait(app->eng, normal_wait_ms);
-        const DWORD wait_rc = WaitForSingleObject(app->wake_event, wait_ms);
+        const DWORD wait_rc = octans_hid_paused() ? WAIT_OBJECT_0 : WaitForSingleObject(app->wake_event, wait_ms);
+        if (octans_hid_paused() && !wait_for_resume(app)) break;
         if (InterlockedCompareExchange(&app->quit_flag, 0, 0)) {
             break;
         }
 
         flush_pending_commands_on_worker(app);
+        if (octans_hid_paused()) continue;
         run_pending_diagnostics(app);
+        if (octans_hid_paused()) continue;
         int reload = (int)InterlockedExchange(&app->want_reload_rules, 0);
         if (reload) {
             octans_engine_reload_rules(app->eng);
@@ -404,6 +436,7 @@ static DWORD WINAPI backend_worker_proc(LPVOID param) {
             octans_engine_service_barracuda(app->eng);
         }
     }
+    octans_engine_drop_listeners(app->eng);
     octans_engine_stop_barracuda(app->eng);
     return 0;
 }
@@ -421,6 +454,7 @@ static LRESULT CALLBACK app_ctrl_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
 
     switch (msg) {
         case WM_DEVICECHANGE:
+            if (octans_hid_paused()) return TRUE;
             if (wp == DBT_DEVICEARRIVAL ||
                 wp == DBT_DEVICEREMOVECOMPLETE ||
                 wp == DBT_DEVNODES_CHANGED) {
@@ -429,15 +463,44 @@ static LRESULT CALLBACK app_ctrl_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
             return TRUE;
 
         case WM_POWERBROADCAST:
-            if (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND) {
-                SetTimer(hwnd, TIMER_RESUME_DEBOUNCE, 1500u, NULL);
+            if (wp == PBT_APMSUSPEND && g_app.suspend_event) {
+                KillTimer(hwnd, TIMER_HOTPLUG_DEBOUNCE);
+                KillTimer(hwnd, TIMER_RESUME_DEBOUNCE);
+                g_app.resume_due = 0;
+                AcquireSRWLockExclusive(&g_app.power_lock);
+                g_app.resume_ready = 0;
+                SetEvent(g_app.suspend_event);
+                ReleaseSRWLockExclusive(&g_app.power_lock);
+                SetEvent(g_app.wake_event);
+            } else if (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND) {
+                if (g_app.resume_due || (g_app.suspend_event && !octans_hid_paused())) return TRUE;
+                KillTimer(hwnd, TIMER_HOTPLUG_DEBOUNCE);
+                g_app.resume_due = GetTickCount64() + 1500u;
+                if (!SetTimer(hwnd, TIMER_RESUME_DEBOUNCE, 1500u, NULL)) {
+                    g_app.resume_due = 1;
+                    SendMessageW(hwnd, WM_TIMER, TIMER_RESUME_DEBOUNCE, 0);
+                }
             }
             return TRUE;
 
         case WM_TIMER:
-            if (wp == TIMER_HOTPLUG_DEBOUNCE || wp == TIMER_RESUME_DEBOUNCE) {
+            if (wp == TIMER_RESUME_DEBOUNCE) {
+                if (!g_app.resume_due || GetTickCount64() < g_app.resume_due) return 0;
                 KillTimer(hwnd, wp);
-                request_rescan(&g_app, RESCAN_BACKGROUND);
+                g_app.resume_due = 0;
+                AcquireSRWLockExclusive(&g_app.power_lock);
+                int paused = octans_hid_paused();
+                if (paused) g_app.resume_ready = 1;
+                ReleaseSRWLockExclusive(&g_app.power_lock);
+                /* The worker schedules the scan when it resets the stop event. */
+                if (paused) SetEvent(g_app.wake_event);
+                else request_rescan(&g_app, RESCAN_BACKGROUND);
+                return 0;
+            }
+            if (wp == TIMER_HOTPLUG_DEBOUNCE) {
+                KillTimer(hwnd, wp);
+                if (!octans_hid_paused() && !g_app.resume_due)
+                    request_rescan(&g_app, RESCAN_BACKGROUND);
                 return 0;
             }
             if (wp == TIMER_SMOKE_EXIT) {
@@ -566,6 +629,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show) {
 
     g_app.wake_event = CreateEventW(NULL, FALSE, FALSE, NULL);
     if (g_app.wake_event) {
+        g_app.suspend_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+        octans_hid_set_stop_event(g_app.suspend_event);
         g_app.worker_thread = CreateThread(
             NULL, 0, backend_worker_proc, &g_app, 0, NULL);
     }
@@ -607,6 +672,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show) {
     }
 
     if (worker_joined) {
+        octans_hid_set_stop_event(NULL);
+        if (g_app.suspend_event) CloseHandle(g_app.suspend_event);
         octans_engine_destroy(g_app.eng);
     }
     g_app.eng = NULL;

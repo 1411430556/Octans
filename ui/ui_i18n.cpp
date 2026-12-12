@@ -239,6 +239,12 @@ static const wchar_t * const kStrings[STR_COUNT][UI_LANG_COUNT] = {
     { L"\u5220\u9664\u6b64\u8bbe\u5907", L"\u522a\u9664\u6b64\u88dd\u7f6e", L"Remove Device", L"\u3053\u306e\u30c7\u30d0\u30a4\u30b9\u3092\u524a\u9664", L"\uc774 \uc7a5\uce58 \uc0ad\uc81c", L"\u0423\u0434\u0430\u043b\u0438\u0442\u044c" },
     /* STR_SETTINGS */
     { L"\u8bbe\u7f6e", L"\u8a2d\u5b9a", L"Settings", L"\u8a2d\u5b9a", L"\uc124\uc815", L"\u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438" },
+    /* STR_GLOBAL_SETTINGS */
+    { L"全局设置", L"全域設定", L"Global settings", L"全体設定", L"전체 설정", L"Общие настройки" },
+    /* STR_FOLLOW_DISPLAY */
+    { L"显示设置跟随全局", L"顯示設定跟隨全域", L"Use global display settings", L"全体の表示設定に戻す", L"전체 표시 설정 사용", L"Общие настройки показа" },
+    /* STR_DROP_TRAY */
+    { L"移到托盘", L"移到系統匣", L"Move to tray", L"トレイへ移動", L"트레이로 이동", L"В область уведомлений" },
     /* STR_ABOUT_OCTANS */
     { L"\u5173\u4e8e Octans", L"\u95dc\u65bc Octans", L"About Octans", L"Octans \u306b\u3064\u3044\u3066", L"Octans \uc815\ubcf4", L"\u041e \u043f\u0440\u043e\u0433\u0440\u0430\u043c\u043c\u0435" },
     /* STR_NEW_VERSION_BADGE */
@@ -266,31 +272,37 @@ static const wchar_t * const kStrings[STR_COUNT][UI_LANG_COUNT] = {
     { L"\u6bcf\u65e5\u4ec5\u53ea\u8bfb\u67e5\u8be2\u7248\u672c\u53f7\uff0c\u4e0d\u9759\u9ed8\u4e0b\u8f7d", L"\u6bcf\u65e5\u50c5\u552f\u8b80\u67e5\u8a62\u7248\u672c\u865f\uff0c\u4e0d\u975c\u9ed8\u4e0b\u8f09", L"Daily read-only check, no downloads", L"1\u65e51\u56de\u30d0\u30fc\u30b8\u30e7\u30f3\u306e\u307f\u78ba\u8a8d", L"\ub9e4\uc77c \ubc84\uc804\ub9cc \ud655\uc778 \u00b7 \uc790\ub3d9 \ub2e4\uc6b4 \uc5c6\uc74c", L"\u0420\u0430\u0437 \u0432 \u0434\u0435\u043d\u044c, \u0431\u0435\u0437 \u0430\u0432\u0442\u043e\u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0438" },
     /* STR_TASKBAR_BATTERY */
     { L"\u663e\u793a\u4f4d\u7f6e", L"\u986f\u793a\u4f4d\u7f6e", L"Display location", L"\u8868\u793a\u4f4d\u7f6e", L"\ud45c\uc2dc \uc704\uce58", L"\u0420\u0430\u0441\u043f\u043e\u043b\u043e\u0436\u0435\u043d\u0438\u0435" },
-    /* STR_TASKBAR_TRAY_ONLY */
-    { L"\u4ec5\u6258\u76d8\u663e\u793a", L"\u50c5\u7cfb\u7d71\u5323\u986f\u793a", L"Tray only", L"\u30c8\u30ec\u30a4\u306e\u307f\u8868\u793a", L"\ud2b8\ub808\uc774\ub9cc \ud45c\uc2dc", L"\u0422\u043e\u043b\u044c\u043a\u043e \u0432 \u0442\u0440\u0435\u0435" },
-    /* STR_TASKBAR_ONLY */
-    { L"\u4ec5\u4efb\u52a1\u680f\u663e\u793a", L"\u50c5\u5de5\u4f5c\u5217\u986f\u793a", L"Taskbar only", L"\u30bf\u30b9\u30af\u30d0\u30fc\u306e\u307f\u8868\u793a", L"\uc791\uc5c5 \ud45c\uc2dc\uc904\ub9cc \ud45c\uc2dc", L"\u0422\u043e\u043b\u044c\u043a\u043e \u043d\u0430 \u043f\u0430\u043d\u0435\u043b\u0438 \u0437\u0430\u0434\u0430\u0447" },
-    /* STR_TASKBAR_BOTH */
-    { L"\u6258\u76d8\u548c\u4efb\u52a1\u680f\u540c\u65f6\u663e\u793a", L"\u7cfb\u7d71\u5323\u8207\u5de5\u4f5c\u5217\u540c\u6642\u986f\u793a", L"Tray & taskbar", L"\u30c8\u30ec\u30a4\u3068\u30bf\u30b9\u30af\u30d0\u30fc\u4e21\u65b9", L"\ud2b8\ub808\uc774\uc640 \uc791\uc5c5 \ud45c\uc2dc\uc904 \ubaa8\ub450", L"\u0422\u0440\u0435\u0439 \u0438 \u043f\u0430\u043d\u0435\u043b\u044c \u0437\u0430\u0434\u0430\u0447" },
     /* STR_TASKBAR_MONITOR */
     { L"\u663e\u793a\u5c4f\u5e55", L"\u986f\u793a\u87a2\u5e55", L"Taskbar display", L"\u8868\u793a\u30c7\u30a3\u30b9\u30d7\u30ec\u30a4", L"\ud45c\uc2dc \ub514\uc2a4\ud50c\ub808\uc774", L"\u042d\u043a\u0440\u0430\u043d \u043f\u0430\u043d\u0435\u043b\u0438 \u0437\u0430\u0434\u0430\u0447" },
     /* STR_TASKBAR_DISPLAY_FMT */
     { L"\u663e\u793a\u5668 %ls", L"\u986f\u793a\u5668 %ls", L"Display %ls", L"\u30c7\u30a3\u30b9\u30d7\u30ec\u30a4 %ls", L"\ub514\uc2a4\ud50c\ub808\uc774 %ls", L"\u0414\u0438\u0441\u043f\u043b\u0435\u0439 %ls" },
-    /* STR_TASKBAR_MULTI_MONITOR_HINT */
-    { L"\u5148\u56fa\u5b9a\u8bbe\u5907\u3002\u526f\u5c4f\u9700\u5728 Windows \u8bbe\u7f6e\u4e2d\u5f00\u542f\u591a\u5c4f\u4efb\u52a1\u680f\u3002",
-      L"\u8acb\u5148\u91d8\u9078\u88dd\u7f6e\u3002\u526f\u87a2\u5e55\u9700\u5728 Windows \u8a2d\u5b9a\u4e2d\u958b\u555f\u591a\u87a2\u5e55\u5de5\u4f5c\u5217\u3002",
-      L"Pin a device first. For a second screen, enable taskbars on all displays in Windows.",
-      L"\u30c7\u30d0\u30a4\u30b9\u3092\u30d4\u30f3\u7559\u3081\u3057\u3066\u304f\u3060\u3055\u3044\u3002\u526f\u753b\u9762\u3067\u306f\u5168\u753b\u9762\u306e\u30bf\u30b9\u30af\u30d0\u30fc\u8868\u793a\u3092\u6709\u52b9\u306b\u3057\u307e\u3059\u3002",
-      L"\uc7a5\uce58\ub97c \uba3c\uc800 \uace0\uc815\ud558\uc138\uc694. \ubcf4\uc870 \ud654\uba74\uc744 \uc4f0\ub824\uba74 \ubaa8\ub4e0 \ub514\uc2a4\ud50c\ub808\uc774\uc5d0 \uc791\uc5c5 \ud45c\uc2dc\uc904\uc744 \ucf1c\uc138\uc694.",
-      L"\u0417\u0430\u043a\u0440\u0435\u043f\u0438\u0442\u0435 \u0443\u0441\u0442\u0440\u043e\u0439\u0441\u0442\u0432\u043e. \u0414\u043b\u044f \u0432\u0442\u043e\u0440\u043e\u0433\u043e \u044d\u043a\u0440\u0430\u043d\u0430 \u0432\u043a\u043b\u044e\u0447\u0438\u0442\u0435 \u043f\u0430\u043d\u0435\u043b\u044c \u0437\u0430\u0434\u0430\u0447 \u043d\u0430 \u0432\u0441\u0435\u0445 \u0434\u0438\u0441\u043f\u043b\u0435\u044f\u0445 Windows." },
+    /* STR_MODE_TRAY / BAR / BOTH */
+    { L"仅托盘", L"僅系統匣", L"Tray only", L"トレイのみ", L"트레이만", L"Трей" },
+    { L"仅任务栏", L"僅工作列", L"Taskbar", L"タスクバー", L"작업 표시줄", L"Панель" },
+    { L"同时显示", L"同時顯示", L"Both", L"両方", L"모두", L"Оба" },
     /* STR_POLL_INTERVAL */
     { L"\u7535\u91cf\u8f6e\u8be2\u95f4\u9694", L"\u96fb\u91cf\u8f2a\u8a62\u9593\u9694", L"Battery polling interval", L"\u30d0\u30c3\u30c6\u30ea\u30fc\u306e\u8aad\u307f\u53d6\u308a\u9593\u9694", L"\ubc30\ud130\ub9ac \ud3f4\ub9c1 \uac04\uaca9", L"\u0418\u043d\u0442\u0435\u0440\u0432\u0430\u043b \u043e\u043f\u0440\u043e\u0441\u0430 \u0431\u0430\u0442\u0430\u0440\u0435\u0438" },
     /* STR_POLL_INTERVAL_FMT */
     { L"%d \u79d2", L"%d \u79d2", L"%d sec", L"%d\u79d2", L"%d\ucd08", L"%d \u0441" },
-    /* STR_CAPSULE_FIXED */
-    { L"\u81ea\u5b9a\u4e49\u4efb\u52a1\u680f\u4f4d\u7f6e", L"\u81ea\u8a02\u5de5\u4f5c\u5217\u4f4d\u7f6e", L"Custom taskbar position", L"\u30bf\u30b9\u30af\u30d0\u30fc\u306e\u4f4d\u7f6e\u3092\u6307\u5b9a", L"\uc791\uc5c5 \ud45c\uc2dc\uc904 \uc704\uce58 \uc9c0\uc815", L"\u041f\u043e\u043b\u043e\u0436\u0435\u043d\u0438\u0435 \u043d\u0430 \u043f\u0430\u043d\u0435\u043b\u0438" },
-    /* STR_CAPSULE_FIXED_DESC */
-    { L"\u81ea\u52a8\u907f\u5f00\u5176\u4ed6\u4efb\u52a1\u680f\u56fe\u6807", L"\u81ea\u52d5\u907f\u958b\u5176\u4ed6\u5de5\u4f5c\u5217\u5716\u793a", L"Avoids other taskbar icons", L"\u4ed6\u306e\u30a2\u30a4\u30b3\u30f3\u3092\u907f\u3051\u3066\u8868\u793a", L"\ub2e4\ub978 \uc544\uc774\ucf58\uc744 \ud53c\ud574 \ud45c\uc2dc", L"\u041d\u0435 \u043f\u0435\u0440\u0435\u043a\u0440\u044b\u0432\u0430\u0435\u0442 \u0437\u043d\u0430\u0447\u043a\u0438" },
+    /* STR_CAPSULE_ANCHOR / FIRST / BEFORE / AFTER / LAST / CUSTOM */
+    { L"任务栏位置", L"工作列位置", L"Taskbar position", L"タスクバー上の位置", L"작업 표시줄 위치", L"Позиция на панели" },
+    { L"最左侧", L"最左側", L"Far left", L"左端", L"맨 왼쪽", L"Левый край" },
+    { L"图标左侧", L"圖示左側", L"Left of icons", L"アイコンの左", L"아이콘 왼쪽", L"Слева от значков" },
+    { L"图标右侧", L"圖示右側", L"Right of icons", L"アイコンの右", L"아이콘 오른쪽", L"Справа от значков" },
+    { L"最右侧", L"最右側", L"Far right", L"右端", L"맨 오른쪽", L"Правый край" },
+    { L"自定义", L"自訂", L"Custom", L"カスタム", L"직접 지정", L"Вручную" },
+    /* STR_NEBULA_INK / FOLLOW_THEME / WHITE */
+    { L"Nebula 图标颜色", L"Nebula 圖示顏色", L"Nebula icon color", L"Nebula アイコンの色", L"Nebula 아이콘 색상", L"Цвет значков Nebula" },
+    { L"跟随主题", L"跟隨主題", L"Match theme", L"テーマに合わせる", L"테마에 맞춤", L"По теме" },
+    { L"白色", L"白色", L"White", L"白", L"흰색", L"Белый" },
+    /* STR_CAPSULE_NUMBERS */
+    { L"显示右侧电量数字", L"顯示右側電量數字", L"Show percentage", L"残量の数値を表示", L"배터리 수치 표시", L"Показать проценты" },
+    /* STR_CAPSULE_BOLD */
+    { L"加粗电量数字", L"加粗電量數字", L"Bold percentage", L"数値を太字にする", L"수치 굵게 표시", L"Жирные цифры" },
+    /* STR_CAPSULE_BG */
+    { L"显示胶囊背景", L"顯示膠囊背景", L"Show background", L"背景を表示", L"배경 표시", L"Показать фон" },
+    /* STR_CAPSULE_RADIUS */
+    { L"背景圆角", L"背景圓角", L"Corners", L"角の丸み", L"둥근 모서리", L"Углы" },
     /* STR_SETTINGS_LANGUAGE */
     { L"\u754c\u9762\u8bed\u8a00", L"\u4ecb\u9762\u8a9e\u8a00", L"Language", L"\u8868\u793a\u8a00\u8a9e", L"\ud45c\uc2dc \uc5b8\uc5b4", L"\u042f\u0437\u044b\u043a \u0438\u043d\u0442\u0435\u0440\u0444\u0435\u0439\u0441\u0430" },
 

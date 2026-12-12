@@ -1952,6 +1952,7 @@ static void CloseFeedback(FeedbackState &s, bool force) {
     if (!s.hwnd) return;
     if (s.sending && !force) return;
     if (!s.submitted && !force) SaveDraft(s);
+    if (!force) FadePopup(s.hwnd, false);
     DestroyWindow(s.hwnd);
 }
 
@@ -2900,6 +2901,9 @@ static LRESULT CALLBACK FeedbackProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 }
             }
             break;
+        case WM_PRINTCLIENT:
+            RenderFeedbackToDC(s, reinterpret_cast<HDC>(wp));
+            return 0;
         case WM_PAINT: {
             PAINTSTRUCT ps = {};
             HDC hdc = BeginPaint(hwnd, &ps);
@@ -3137,7 +3141,7 @@ void ShowFeedbackWindow(HMONITOR hint_monitor) {
     LayoutFeedback(g_fb);
     ApplyEditRects(g_fb);
 
-    ShowWindow(hwnd, SW_SHOW);
+    FadePopup(hwnd, true);
     SetForegroundWindow(hwnd);
     SetActiveWindow(hwnd);
     SetFocus(hwnd);

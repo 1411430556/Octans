@@ -79,7 +79,7 @@ enum UiLanguage : uint8_t {
 enum MenuMode : uint8_t {
     MENU_MODE_TRAY          = 0, /* Right-click on taskbar tray icon: full menu */
     MENU_MODE_PANEL_DEVICE  = 1, /* Right-click on a device card in flyout: Pin/Unpin + Rename only */
-    MENU_MODE_PANEL_GENERAL = 2  /* Right-click on flyout background or '...' button: general settings, no Rename */
+    MENU_MODE_PANEL_GENERAL = 2  /* Panel '...' button: general settings, no Rename */
 };
 
 /* Continuous tray scale in [0.0f .. 1.50f]:
@@ -320,8 +320,45 @@ enum ScanPhase : uint8_t {
     SCAN_COMPLETE = 2
 };
 
+// Keep 0/1 compatible with the saved automatic/manual device field.
+enum CapsuleAnchor : uint8_t {
+    ANCHOR_AUTO, ANCHOR_CUSTOM, ANCHOR_FIRST, ANCHOR_BEFORE_APPS, ANCHOR_AFTER_APPS, ANCHOR_LAST
+};
+
+struct DisplayPrefs {
+    BatteryDisplayMode display_mode = DISPLAY_MODE_TRAY_ONLY;
+    wchar_t taskbar_display[CCHDEVICENAME] = {};
+    CapsuleAnchor capsule_anchor = ANCHOR_AUTO;
+    int capsule_position = 1000000; // millionths of full taskbar travel
+    bool capsule_numbers = true;
+    bool capsule_bold = false;
+    bool capsule_background = true;
+    int capsule_roundness = 100;
+
+};
+
+enum DisplayField : unsigned {
+    DISP_MODE = 1, DISP_SCREEN = 2, DISP_POSITION = 4, DISP_NUMBERS = 8,
+    DISP_BOLD = 16, DISP_BACKGROUND = 32, DISP_ROUNDNESS = 64, DISP_ALL = 127
+};
+
+struct DeviceDisplay {
+    char id[64] = {};
+    unsigned mask = 0;
+    DisplayPrefs prefs;
+};
+
+DisplayPrefs DisplayFor(const char *id);
+void ApplyDisplay(const char *id, const DisplayPrefs &prefs, unsigned fields);
+void ResetDeviceDisplay(const char *id);
+void SetNebulaWhite(bool white);
+void PreviewNebulaInk(float amount);
+
 /* Global UI state owned by ui_api.cpp and shared with ui_panel/ui_tray. */
-struct UiState {
+struct UiState : DisplayPrefs {
+    DeviceDisplay displays[MAX_DEVICES] = {};
+    bool nebula_white = false;
+    int nebula_ink_step = 0;
     DWORD ui_thread_id = 0;
     bool initialized = false;
     bool com_initialized = false;
@@ -338,16 +375,10 @@ struct UiState {
     TrayStyle tray_style = TRAY_STYLE_OCTANS;
     UiLanguage language = UI_LANG_ZH_CN;
     float tray_scale = 0.0f;
-    BatteryDisplayMode display_mode = DISPLAY_MODE_TRAY_ONLY;
-    wchar_t taskbar_display[CCHDEVICENAME] = {};
     int poll_interval_seconds = 15;
     bool has_custom_panel_pos = false;
     int custom_panel_x = 0;
     int custom_panel_y = 0;
-
-    /* Preferred location, left/top (0) to right/bottom (100). */
-    bool capsule_fixed_pos = false;
-    int capsule_fixed_pct = 100;
 
     /* Lightweight daily background version check (read-only, user-toggleable) */
     bool auto_check_updates = false;
@@ -361,6 +392,7 @@ struct UiState {
     void *backend_ctx = nullptr;
 
     HWND host_hwnd = nullptr;
+    HWND active_settings_hwnd = nullptr;
     HWND active_menu_hwnd = nullptr;
 
     SRWLOCK pending_lock = SRWLOCK_INIT;
@@ -459,9 +491,7 @@ void ActionToggleAutostart();
 void ActionToggleAutoCheckUpdates();
 void ActionSetPollIntervalSeconds(int seconds);
 void ActionSetThemeMode(ThemeMode mode);
-void ActionSetDisplayMode(BatteryDisplayMode mode);
-void ActionSetTaskbarDisplay(const wchar_t *display);
-void ActionSetCapsuleFixedPos(bool enabled, int pct);
+
 void ActionTaskbarLeftClick(int anchor_x, int anchor_y);
 void ActionTaskbarRightClick(int screen_x, int screen_y, const char *device_id);
 void ActionTaskbarAvailabilityChanged();
@@ -479,8 +509,33 @@ void ActionSetDemoHooks(const DemoMenuHooks *hooks);
 /* Helper: choose fallback primary device index when 0 pinned devices are active (-1 if none). */
 int SelectFallbackTrayDeviceIndex(const octans_device_view_t *devices, size_t count);
 
+constexpr int kPositionScale = 1000000;
+
 /* Taskbar-aware monitor work area helper (docks flush against Windows taskbar hairline). */
 RECT ComputeMonitorSafeWorkRect(const MONITORINFO &mi);
+
+// When docked, the native corner preference casts a shadow across the
+// taskbar but under the layered battery widget. Clip the painted border instead.
+inline void SetPopupCorners(HWND hwnd, int w, int h, UINT dpi, bool docked) {
+    DWORD corner = docked ? 1 : 2;
+    DwmSetWindowAttribute(hwnd, 33, &corner, sizeof(corner));
+    if (docked) {
+        int diameter = MulDiv(16, dpi, 96);
+        HRGN region = CreateRoundRectRgn(0, 0, w + 1, h + 1, diameter, diameter);
+        if (region && !SetWindowRgn(hwnd, region, FALSE)) DeleteObject(region);
+    }
+}
+
+// Win32 asks each owner-drawn popup for WM_PRINTCLIENT during the blend.
+inline bool ClientAnimationsEnabled() {
+    BOOL enabled = TRUE;
+    return !SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0) || enabled;
+}
+
+inline void FadePopup(HWND hwnd, bool show) {
+    if (!ClientAnimationsEnabled() || !AnimateWindow(hwnd, show ? 105 : 75, AW_BLEND | (show ? AW_ACTIVATE : AW_HIDE)))
+        ShowWindow(hwnd, show ? SW_SHOW : SW_HIDE);
+}
 
 } /* namespace octans_ui */
 

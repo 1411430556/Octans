@@ -74,6 +74,7 @@ struct MenuState {
     float logical_w = 252.0f;
     float logical_h = 320.0f;
     int device_index = -1;
+    char device_id[64] = {};
 
     bool has_scan_devices = false;
     bool has_dev_card = false;
@@ -90,6 +91,7 @@ struct MenuState {
     uint64_t submodal_closed_ms = 0;
     bool ready_for_dismiss = false;
     bool child_modal_open = false;
+    bool closing_settings = false;
     bool unfocused_watch_active = false;
     bool watch_prev_btn_down = false;
     bool done = false;
@@ -320,6 +322,13 @@ static void BeginInlineRename(MenuState &m) {
     RepaintMenu(m);
 }
 
+static int MenuDeviceIndex(const MenuState &m) {
+    const auto &st = GetState();
+    for (size_t i = 0; i < st.device_count; ++i)
+        if (!strcmp(st.devices[i].id, m.device_id)) return static_cast<int>(i);
+    return -1;
+}
+
 static void CommitInlineRename(MenuState &m) {
     if (!m.is_editing_name || m.committing_edit) return;
     m.committing_edit = true;
@@ -328,7 +337,7 @@ static void CommitInlineRename(MenuState &m) {
     if (m.edit_hwnd) {
         GetWindowTextW(m.edit_hwnd, buf, 64);
     }
-    int dev_idx = m.device_index;
+    int dev_idx = MenuDeviceIndex(m);
     DestroyInlineRenameControls(m);
     if (m.hwnd && !m.done) {
         SetFocus(m.hwnd);
@@ -365,8 +374,7 @@ static void DismissMenu(MenuState &m, bool outside) {
     m.done = true;
     if (outside) m.dismissed_by_outside = true;
     if (m.hwnd) {
-        /* Hide immediately (0ms visual dismiss) and post WM_NULL to wake GetMessageW! */
-        ShowWindow(m.hwnd, SW_HIDE);
+        if (IsWindowVisible(m.hwnd)) FadePopup(m.hwnd, false);
         PostMessageW(m.hwnd, WM_NULL, 0, 0);
     }
 }
@@ -603,6 +611,11 @@ static void LayoutMenu(MenuState &m) {
     if (!m.has_app_footer) {
         m.div_footer_y = 0.0f;
         m.rc_settings = {};
+        if (m.style_size_per_device) {
+            y += 6;
+            m.rc_settings = MakeRect(8, y, w - 8, y + row_h);
+            y += row_h;
+        }
         m.div3_y = 0.0f;
         for (int i = 0; i < 4; ++i) m.rc_demo[i] = {};
         m.div4_y = 0.0f;
@@ -623,8 +636,10 @@ static void LayoutMenu(MenuState &m) {
         m.div_footer_y = 0.0f;
     }
 
-    m.rc_settings = MakeRect(8.0f, y, w - 8.0f, y + row_h);
-    y += row_h + 2.0f;
+    if (m.style_size_per_device || m.mode == MENU_MODE_PANEL_GENERAL) {
+        m.rc_settings = MakeRect(8, y, w - 8, y + row_h);
+        y += row_h + 2;
+    }
 
     if (m.has_demo) {
         y += 4.0f;
@@ -1049,10 +1064,7 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
                     draw_div(m.div_style_y);
                 }
 
-                const char *target_id = (m.style_size_per_device && m.device_index >= 0 &&
-                                         static_cast<size_t>(m.device_index) < st.device_count)
-                    ? st.devices[m.device_index].id
-                    : nullptr;
+                const char *target_id = m.style_size_per_device ? m.device_id : nullptr;
                 float cur_scale = target_id ? GetEffectiveDeviceScale(st, target_id) : st.tray_scale;
 
                 b->SetColor(pal.text_secondary);
@@ -1144,7 +1156,7 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
                              MakeRect(m.rc_delete.left + 32.0f, m.rc_delete.top, m.rc_delete.right - 8.0f, m.rc_delete.bottom), b.Get());
             }
 
-            if (m.has_app_footer) {
+            if (m.style_size_per_device || m.mode == MENU_MODE_PANEL_GENERAL) {
                 if (m.div_footer_y > 0.0f) {
                     draw_div(m.div_footer_y, true);
                 }
@@ -1163,10 +1175,12 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
                     rt->DrawLine(MakePt(ax + 1.4f, gcy), MakePt(ax - 2.2f, gcy + 3.6f), b.Get(), 1.35f, m.round_stroke.Get());
                 }
                 b->SetColor(pal.text_primary);
-                const wchar_t *set_lbl = Tr(STR_SETTINGS);
+                const wchar_t *set_lbl = Tr(m.style_size_per_device ? STR_DEVICE_SETTINGS : STR_GLOBAL_SETTINGS);
                 rt->DrawText(set_lbl, static_cast<UINT32>(wcslen(set_lbl)), m.fmt_item.Get(),
                              MakeRect(m.rc_settings.left + 32.0f, m.rc_settings.top, m.rc_settings.right - 24.0f, m.rc_settings.bottom), b.Get());
 
+            }
+            if (m.has_app_footer) {
                 /* 7. Optional Demo Quick Chips (2x2) */
                 if (m.has_demo) {
                     draw_div(m.div3_y, true);
@@ -1343,8 +1357,9 @@ static int HitTestMenu(const MenuState &m, float dx, float dy) {
         if (PtInR(m.rc_slider_hit, dx, dy)) return HIT_SLIDER;
     }
     if (m.has_delete_device && PtInR(m.rc_delete, dx, dy)) return HIT_DELETE_DEVICE;
+    if ((m.style_size_per_device || m.mode == MENU_MODE_PANEL_GENERAL) && PtInR(m.rc_settings, dx, dy))
+        return HIT_SETTINGS;
     if (m.has_app_footer) {
-        if (PtInR(m.rc_settings, dx, dy)) return HIT_SETTINGS;
         if (m.has_demo) {
             if (PtInR(m.rc_demo[0], dx, dy)) return HIT_DEMO_DRAIN;
             if (PtInR(m.rc_demo[1], dx, dy)) return HIT_DEMO_CHARGE;
@@ -1371,8 +1386,8 @@ static void UpdateSliderFromX(MenuState &m, float dx) {
     }
     float quant = ClampF(roundf(raw * 50.0f) / 50.0f, 0.0f, kMaxTrayScale);
     const UiState &st = GetState();
-    if (m.style_size_per_device && m.device_index >= 0 && static_cast<size_t>(m.device_index) < st.device_count) {
-        const char *did = st.devices[m.device_index].id;
+    if (m.style_size_per_device) {
+        const char *did = m.device_id;
         float cur = GetEffectiveDeviceScale(st, did);
         if (!HasDeviceScaleOverride(st, did) || fabsf(quant - cur) >= 0.015f) {
             ActionSetDeviceScale(did, quant);
@@ -1388,6 +1403,16 @@ static void UpdateSliderFromX(MenuState &m, float dx) {
 
 static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto *m = reinterpret_cast<MenuState *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    // A refresh can reorder or remove devices while a popup is open.
+    if (m && m->device_id[0] && (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
+        msg == WM_MOUSEMOVE || msg == WM_MOUSEWHEEL || msg == WM_LBUTTONDBLCLK || msg == WM_KEYDOWN)) {
+        const int i = MenuDeviceIndex(*m);
+        if (i < 0) {
+            DismissMenu(*m, true);
+            return 0;
+        }
+        m->device_index = i;
+    }
 
     switch (msg) {
         case WM_NCCREATE: {
@@ -1533,6 +1558,11 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             break;
 
+        case WM_MOUSEACTIVATE:
+            // Activation dismisses the owned settings popup before button-up.
+            if (m && m->child_modal_open && HIWORD(lp) == WM_LBUTTONDOWN)
+                m->closing_settings = true;
+            break;
         case WM_LBUTTONDOWN:
             if (m) {
                 if (GetForegroundWindow() != hwnd) {
@@ -1575,6 +1605,8 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 float dx = static_cast<float>(static_cast<short>(LOWORD(lp))) / scale;
                 float dy = static_cast<float>(static_cast<short>(HIWORD(lp))) / scale;
                 int hz = HitTestMenu(*m, dx, dy);
+                bool closing_settings = m->closing_settings;
+                m->closing_settings = false;
                 bool skip_ren = m->skip_next_rename_click;
                 m->skip_next_rename_click = false;
 
@@ -1595,7 +1627,7 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     case HIT_ALERT_TOGGLE: {
                         const UiState &st = GetState();
                         if (m->device_index >= 0 && static_cast<size_t>(m->device_index) < st.device_count) {
-                            const char *did = st.devices[m->device_index].id;
+                            const char *did = m->device_id;
                             bool next_en = !IsDeviceAlertEnabled(st, did);
                             int thr = GetDeviceAlertThreshold(st, did);
                             ActionSetDeviceAlert(did, next_en, thr);
@@ -1608,7 +1640,7 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     case HIT_ALERT_PLUS: {
                         const UiState &st = GetState();
                         if (m->device_index >= 0 && static_cast<size_t>(m->device_index) < st.device_count) {
-                            const char *did = st.devices[m->device_index].id;
+                            const char *did = m->device_id;
                             int cur = GetDeviceAlertThreshold(st, did);
                             int next = (hz == HIT_ALERT_MINUS)
                                 ? (((cur - 1) / 5) * 5)
@@ -1647,9 +1679,8 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                         int si = (hz == HIT_SEG_OCTANS) ? 0
                             : ((hz == HIT_SEG_NEBULA) ? 1
                             : ((hz == HIT_SEG_PULSAR) ? 2 : 3));
-                        const UiState &st = GetState();
-                        if (m->style_size_per_device && m->device_index >= 0 && static_cast<size_t>(m->device_index) < st.device_count) {
-                            ActionSetDeviceStyle(st.devices[m->device_index].id, si);
+                        if (m->style_size_per_device) {
+                            ActionSetDeviceStyle(m->device_id, si);
                         } else {
                             ActionToggleTrayStyle(static_cast<TrayStyle>(si));
                         }
@@ -1658,8 +1689,9 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                         break;
                     }
                     case HIT_SETTINGS: {
+                        if (closing_settings || m->child_modal_open) break;
                         m->child_modal_open = true;
-                        bool close_all = ShowSettingsDialog(hwnd);
+                        bool close_all = ShowSettingsDialog(hwnd, m->device_id);
                         HMONITOR feedback_monitor = ConsumePendingFeedbackMonitor();
                         m->submodal_closed_ms = GetTickCount64();
                         m->child_modal_open = false;
@@ -1718,8 +1750,8 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 short delta = GET_WHEEL_DELTA_WPARAM(wp);
                 float step = (delta > 0) ? 0.05f : -0.05f;
                 const UiState &st = GetState();
-                if (m->style_size_per_device && m->device_index >= 0 && static_cast<size_t>(m->device_index) < st.device_count) {
-                    const char *did = st.devices[m->device_index].id;
+                if (m->style_size_per_device) {
+                    const char *did = m->device_id;
                     ActionSetDeviceScale(did, ClampF(GetEffectiveDeviceScale(st, did) + step, 0.0f, kMaxTrayScale));
                 } else {
                     ActionSetTrayScale(ClampF(st.tray_scale + step, 0.0f, kMaxTrayScale));
@@ -1782,6 +1814,9 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             return 0;
 
+        case WM_PRINTCLIENT:
+            if (m) RenderMenuToDC(*m, reinterpret_cast<HDC>(wp));
+            return 0;
         case WM_PAINT: {
             PAINTSTRUCT ps = {};
             HDC hdc = BeginPaint(hwnd, &ps);
@@ -1832,18 +1867,7 @@ void ShowApplePopoverMenu(HWND owner, int screen_x, int screen_y, int device_ind
     TrayStyle init_style = st.tray_style;
     if (valid_dev && (mode == MENU_MODE_PANEL_DEVICE || mode == MENU_MODE_TRAY)) {
         init_style = GetEffectiveDeviceStyle(st, st.devices[device_index].id);
-    } else if (mode == MENU_MODE_PANEL_GENERAL && st.device_count > 0) {
-        TrayStyle unanimous = GetEffectiveDeviceStyle(st, st.devices[0].id);
-        bool all_same = true;
-        for (size_t i = 1; i < st.device_count && i < MAX_DEVICES; ++i) {
-            if (GetEffectiveDeviceStyle(st, st.devices[i].id) != unanimous) {
-                all_same = false;
-                break;
-            }
-        }
-        if (all_same) {
-            init_style = unanimous;
-        }
+        strcpy(m.device_id, st.devices[device_index].id);
     }
     m.seg_pos = m.seg_target = static_cast<float>(static_cast<int>(init_style));
     bool alert_on = valid_dev ? IsDeviceAlertEnabled(st, st.devices[device_index].id) : false;
@@ -1899,12 +1923,12 @@ void ShowApplePopoverMenu(HWND owner, int screen_x, int screen_y, int device_ind
 
     BOOL dark_val = GetState().is_dark ? TRUE : FALSE;
     DwmSetWindowAttribute(hwnd, 20, &dark_val, sizeof(dark_val));
-    DWORD corner = 2; /* DWMWCP_ROUND */
-    DwmSetWindowAttribute(hwnd, 33, &corner, sizeof(corner));
+    SetPopupCorners(hwnd, px_w, px_h, m.dpi, mode == MENU_MODE_TRAY ||
+                    y + px_h + MulDiv(64, m.dpi, 96) > safe.bottom);
 
     m.created_ms = GetTickCount64();
     m.ready_for_dismiss = false;
-    ShowWindow(hwnd, SW_SHOW);
+    FadePopup(hwnd, true);
     SetForegroundWindow(hwnd);
     SetActiveWindow(hwnd);
     RepaintMenu(m);
@@ -1934,7 +1958,6 @@ void ShowApplePopoverMenu(HWND owner, int screen_x, int screen_y, int device_ind
     GetState().active_menu_hwnd = nullptr;
 
     int post_action = m.pending_post_action;
-    int rename_idx = m.device_index;
     bool dismissed_outside = m.dismissed_by_outside;
 
     m.rt.Reset();
@@ -1957,18 +1980,13 @@ void ShowApplePopoverMenu(HWND owner, int screen_x, int screen_y, int device_ind
     }
 
     if (post_action == 1) {
-        ActionPromptRenameDevice(rename_idx);
+        ActionPromptRenameDevice(MenuDeviceIndex(m));
     } else if (post_action == 2) {
         ActionRequestQuit();
     } else if (post_action == 3) {
         ActionTriggerFullScan();
     } else if (post_action == 4) {
-        const UiState &cur = GetState();
-        if (rename_idx >= 0 && static_cast<size_t>(rename_idx) < cur.device_count) {
-            char del_id[64] = {};
-            strncpy(del_id, cur.devices[rename_idx].id, sizeof(del_id) - 1);
-            ActionRemoveDevice(del_id);
-        }
+        if (MenuDeviceIndex(m) >= 0) ActionRemoveDevice(m.device_id);
     } else if (post_action == 5) {
         ActionShowAboutDialog();
     }

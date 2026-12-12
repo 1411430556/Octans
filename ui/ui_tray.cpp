@@ -59,6 +59,10 @@ static bool DetectTaskbarDarkMode() {
     const UiState &st = GetState();
     if (st.theme_mode == THEME_MODE_DARK) return true;
     if (st.theme_mode == THEME_MODE_LIGHT) return false;
+    return SystemTaskbarDarkMode();
+}
+
+bool SystemTaskbarDarkMode() {
     DWORD value = 0;
     DWORD size = sizeof(value);
     LONG rc = RegGetValueW(
@@ -151,11 +155,13 @@ static HICON RenderTrayIcon(
     TrayStyle style,
     float tray_scale,
     int icon_px,
-    bool tb_dark
+    bool tb_dark,
+    int samples = 1
 ) {
     if (!EnsureTrayFactories()) return nullptr;
     if (icon_px < 16) icon_px = 16;
-    if (icon_px > 64) icon_px = 64;
+    constexpr int max_px = 128;
+    if (icon_px > max_px) icon_px = max_px;
     float s = ClampF(tray_scale, 0.0f, kMaxTrayScale);
     float s01 = ClampF(s, 0.0f, 1.0f);
     float s_extra = ClampF((s - 1.0f) / (kMaxTrayScale - 1.0f), 0.0f, 1.0f);
@@ -336,7 +342,7 @@ static HICON RenderTrayIcon(
                 }
                 rt->EndDraw();
 
-                static uint8_t bg_buf[64 * 64 * 4];
+                uint8_t bg_buf[max_px * max_px * 4];
                 size_t px_count = static_cast<size_t>(icon_px) * static_cast<size_t>(icon_px);
                 size_t byte_len = px_count * 4u;
                 memcpy(bg_buf, bits, byte_len);
@@ -747,6 +753,11 @@ static HICON RenderTrayIcon(
                 D2D1_COLOR_F glyph_ink = IsDeviceMuted(*dev)
                     ? (tb_dark ? HexColor(0xAEAEB2, 0.68f) : HexColor(0x78808D, 0.72f))
                     : (tb_dark ? HexColor(0xF2F4F8, 0.94f) : HexColor(0x464E5C, 0.90f));
+                const float white = 0.25f * GetState().nebula_ink_step;
+                glyph_ink.r = LerpF(glyph_ink.r, 1.f, white);
+                glyph_ink.g = LerpF(glyph_ink.g, 1.f, white);
+                glyph_ink.b = LerpF(glyph_ink.b, 1.f, white);
+                glyph_ink.a = LerpF(glyph_ink.a, IsDeviceMuted(*dev) ? 0.55f : 1.f, white);
                 ComPtr<ID2D1SolidColorBrush> ink_brush;
                 rt->CreateSolidColorBrush(glyph_ink, ink_brush.Put());
 
@@ -806,7 +817,33 @@ static HICON RenderTrayIcon(
     SelectObject(mem_dc, old_bmp);
     DeleteDC(mem_dc);
 
-    UnpremultiplyBgra(bits, icon_px, icon_px);
+    if (samples > 1) {
+        // Average premultiplied samples before compositing with DrawIconEx.
+        const int out = icon_px / samples;
+        bmi.bmiHeader.biWidth = out;
+        bmi.bmiHeader.biHeight = -out;
+        void *small = nullptr;
+        HBITMAP reduced = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &small, nullptr, 0);
+        if (!reduced) { DeleteObject(color_bmp); return nullptr; }
+        const auto *src = static_cast<const uint8_t *>(bits);
+        auto *dst = static_cast<uint8_t *>(small);
+        for (int y = 0; y < out; ++y) {
+            for (int x = 0; x < out; ++x) {
+                for (int c = 0; c < 4; ++c) {
+                    int sum = 0;
+                    for (int j = 0; j < samples; ++j)
+                        for (int i = 0; i < samples; ++i)
+                            sum += src[((y * samples + j) * icon_px + x * samples + i) * 4 + c];
+                    *dst++ = static_cast<uint8_t>((sum + samples * samples / 2) / (samples * samples));
+                }
+            }
+        }
+        DeleteObject(color_bmp);
+        color_bmp = reduced;
+        icon_px = out;
+    } else {
+        UnpremultiplyBgra(bits, icon_px, icon_px);
+    }
 
     HBITMAP mask_bmp = CreateBitmap(icon_px, icon_px, 1, 1, nullptr);
     ICONINFO ii = {};
@@ -820,22 +857,33 @@ static HICON RenderTrayIcon(
     return icon;
 }
 
+HICON RenderCapsuleIcon(const char *id, int px, bool dark) {
+    const auto &st = GetState();
+    const octans_device_view_t *dev = nullptr;
+    for (size_t i = 0; i < st.device_count; ++i) {
+        if (id[0] && strcmp(st.devices[i].id, id) == 0) { dev = &st.devices[i]; break; }
+    }
+    if (id[0] && !dev) return nullptr;
+    const int samples = px <= 42 ? 3 : px <= 64 ? 2 : 1;
+    return RenderTrayIcon(dev, dev ? GetEffectiveDeviceStyle(st, id) : st.tray_style,
+                          dev ? GetEffectiveDeviceScale(st, id) : st.tray_scale, px * samples, dark, samples);
+}
+
 static void FormatSingleDeviceLine(const octans_device_view_t &d, wchar_t *line, size_t cap, bool prefix_newline) {
     const wchar_t *nl = prefix_newline ? L"\n" : L"";
     const wchar_t *nm = d.name[0] ? d.name : L"Device";
-    const wchar_t *est = d.is_estimated ? L"~" : L"";
     if (d.power_state == OCTANS_PWR_OFFLINE) {
         _snwprintf(line, cap - 1, L"%ls%ls: %ls", nl, nm, Tr(STR_PWR_OFFLINE));
     } else if (d.power_state == OCTANS_PWR_SLEEPING) {
         if (d.battery_percent >= 0) {
-            _snwprintf(line, cap - 1, L"%ls%ls: %ls%d%% (%ls)", nl, nm, est, static_cast<int>(d.battery_percent), Tr(STR_PWR_SLEEPING));
+            _snwprintf(line, cap - 1, L"%ls%ls: %d%% (%ls)", nl, nm, static_cast<int>(d.battery_percent), Tr(STR_PWR_SLEEPING));
         } else {
             _snwprintf(line, cap - 1, L"%ls%ls: %ls", nl, nm, Tr(STR_PWR_SLEEPING));
         }
     } else if (d.power_state == OCTANS_PWR_CHARGING) {
-        _snwprintf(line, cap - 1, L"%ls%ls: %ls%d%% (%ls)", nl, nm, est, static_cast<int>(d.battery_percent), Tr(STR_PWR_CHARGING));
+        _snwprintf(line, cap - 1, L"%ls%ls: %d%% (%ls)", nl, nm, static_cast<int>(d.battery_percent), Tr(STR_PWR_CHARGING));
     } else if (d.battery_percent >= 0) {
-        _snwprintf(line, cap - 1, L"%ls%ls: %ls%d%%", nl, nm, est, static_cast<int>(d.battery_percent));
+        _snwprintf(line, cap - 1, L"%ls%ls: %d%%", nl, nm, static_cast<int>(d.battery_percent));
     } else {
         _snwprintf(line, cap - 1, L"%ls%ls: --", nl, nm);
     }
@@ -922,6 +970,7 @@ static bool EnsureTraySlotIcon(
     int k_style = static_cast<int>(style);
     int k_size  = static_cast<int>(roundf(ClampF(tray_scale, 0.0f, kMaxTrayScale) * 100.0f));
     int k_dark  = tb_dark ? 1 : 0;
+    if (style == TRAY_STYLE_NEBULA && dev) k_dark += 2 * GetState().nebula_ink_step;
 
     bool icon_dirty = (!slot.hicon ||
                        slot.sig_kind != k_kind || slot.sig_pct != k_pct ||
@@ -1120,7 +1169,6 @@ void TraySyncAll(
 
     const UiState &st = GetState();
     const bool want_taskbar = (st.display_mode != DISPLAY_MODE_TRAY_ONLY && st.taskbar_display[0] != L'\0');
-    const bool want_tray = (st.display_mode != DISPLAY_MODE_TASKBAR_ONLY);
 
     if (matched_count == 0) {
         /* Zero pinned devices -> build summary hover tooltip listing detected devices. */
@@ -1182,50 +1230,32 @@ void TraySyncAll(
     }
 
     wchar_t tips[MAX_DEVICES][128] = {};
-    bool slot0_icon_dirty = false;
+    TaskbarBatteryView taskbar_items[MAX_DEVICES] = {};
+    BatteryDisplayMode modes[MAX_DEVICES] = {};
+    bool dirty[MAX_DEVICES] = {};
+    size_t on_bar = 0;
     for (size_t s = 0; s < matched_count; ++s) {
-        const octans_device_view_t &dev = devices[matched[s]];
+        const auto &dev = devices[matched[s]];
         BuildPinnedDeviceTooltip(tips[s], 128, dev);
-        TrayStyle dev_style = GetEffectiveDeviceStyle(st, dev.id);
-        float dev_scale = GetEffectiveDeviceScale(st, dev.id);
-        if (want_tray) {
-            UpsertTraySlot(s, dev.id, &dev, tips[s], dev_style, dev_scale, icon_px, tb_dark);
-        } else {
-            bool dirty = EnsureTraySlotIcon(s, dev.id, &dev, dev_style, dev_scale, icon_px, tb_dark);
-            if (s == 0) slot0_icon_dirty = dirty;
-        }
+        dirty[s] = EnsureTraySlotIcon(s, dev.id, &dev, GetEffectiveDeviceStyle(st, dev.id),
+                                      GetEffectiveDeviceScale(st, dev.id), icon_px, tb_dark);
+        modes[s] = DisplayFor(dev.id).display_mode;
+        if (modes[s] != DISPLAY_MODE_TRAY_ONLY)
+            taskbar_items[on_bar++] = {g_tray.slots[s].hicon, &dev, tips[s]};
     }
-
     for (size_t s = matched_count; s < MAX_DEVICES; ++s) {
-        if (g_tray.slots[s].active || g_tray.slots[s].hicon) {
-            RemoveTraySlot(g_tray.slots[s]);
-        }
+        if (g_tray.slots[s].active || g_tray.slots[s].hicon) RemoveTraySlot(g_tray.slots[s]);
     }
-
-    if (want_taskbar) {
-        TaskbarBatteryView taskbar_items[MAX_DEVICES] = {};
-        for (size_t s = 0; s < matched_count; ++s) {
-            taskbar_items[s] = { g_tray.slots[s].hicon, &devices[matched[s]], tips[s] };
+    SyncTaskbarBattery(taskbar_items, on_bar, tb_dark);
+    // Keep each device reachable while its screen is disconnected or its gap is too small.
+    for (size_t s = 0; s < matched_count; ++s) {
+        const auto &dev = devices[matched[s]];
+        if (modes[s] == DISPLAY_MODE_TASKBAR_ONLY && TaskbarShowsDevice(dev.id)) {
+            DetachTraySlotFromShell(s);
+        } else {
+            UpsertTraySlot(s, dev.id, &dev, tips[s], GetEffectiveDeviceStyle(st, dev.id),
+                           GetEffectiveDeviceScale(st, dev.id), icon_px, tb_dark, dirty[s]);
         }
-        bool tb_ok = SyncTaskbarBattery(taskbar_items, matched_count, tb_dark);
-        if (!want_tray) {
-            if (tb_ok) {
-                for (size_t s = 0; s < matched_count; ++s) {
-                    DetachTraySlotFromShell(s);
-                }
-            } else {
-                /* Safety fallback: keep Slot 0 in system tray if target taskbar is unavailable. */
-                const octans_device_view_t &dev0 = devices[matched[0]];
-                TrayStyle dev_style0 = GetEffectiveDeviceStyle(st, dev0.id);
-                float dev_scale0 = GetEffectiveDeviceScale(st, dev0.id);
-                UpsertTraySlot(0, dev0.id, &dev0, tips[0], dev_style0, dev_scale0, icon_px, tb_dark, slot0_icon_dirty);
-                for (size_t s = 1; s < matched_count; ++s) {
-                    DetachTraySlotFromShell(s);
-                }
-            }
-        }
-    } else if (IsTaskbarBatteryActive()) {
-        SyncTaskbarBattery(nullptr, 0, tb_dark);
     }
 }
 

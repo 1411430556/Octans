@@ -496,6 +496,21 @@ static octans_conn_kind_t vgn_f1_v2_se_conn(const octans_proto_reading_t *r) {
     return OCTANS_CONN_UNKNOWN;
 }
 
+/* #107. With 60/120s polling, a single timeout already exceeds 45s.
+ * Keep the existing time limit for other models. Never mask an explicit
+ * disconnect or extend the lifetime of a stale slot. */
+static int debounce_razer(octans_device_slot_t *s, uint64_t now) {
+    if (s->view.vid != 0x1532u || !s->last_valid_ms ||
+        s->view.power_state == OCTANS_PWR_SLEEPING || s->view.power_state == OCTANS_PWR_OFFLINE)
+        return 0;
+    uint64_t age = now - s->last_valid_ms;
+    if (s->view.pid == 0x00D7u && s->view.conn == OCTANS_CONN_DONGLE_24G && !s->missed_basilisk) {
+        s->missed_basilisk = 1;
+        if (age < OCTANS_ASLEEP_KEEP_MS) return 1;
+    }
+    return age < 45000ULL;
+}
+
 static void apply_readings(octans_merge_state_t *m,
                            const octans_proto_reading_t *readings,
                            size_t count,
@@ -590,6 +605,7 @@ static void apply_readings(octans_merge_state_t *m,
             updated_this_tick[idx] = 1;
             best_prio_this_tick[idx] = prio;
             s->last_valid_ms = now_ms;
+            s->missed_basilisk = 0;
             s->drop_when_missing = r->drop_when_missing;
             if (r->stable_id[0]) {
                 strncpy(s->last_stable_id, r->stable_id, sizeof(s->last_stable_id) - 1);
@@ -676,10 +692,7 @@ static void apply_readings(octans_merge_state_t *m,
             if (!updated_this_tick[idx]) {
                 updated_this_tick[idx] = 1;
                 best_prio_this_tick[idx] = prio;
-                if (!r->offline && r->asleep && s->view.vid == 0x1532u && s->last_valid_ms > 0 &&
-                    (now_ms - s->last_valid_ms) < 45000ULL &&
-                    s->view.power_state != OCTANS_PWR_SLEEPING &&
-                    s->view.power_state != OCTANS_PWR_OFFLINE) {
+                if (!r->offline && r->asleep && debounce_razer(s, now_ms)) {
                     /* Debounce transient Razer 0x04 RF no-response ticks during active 2.4G use. */
                     continue;
                 }
@@ -734,8 +747,7 @@ static void apply_readings(octans_merge_state_t *m,
                  * can miss single 15s poll windows while actively moving; debounce before SLEEPING. */
                 if (!(m->slots[i].view.vid == 0x24AEu &&
                       (now_ms - m->slots[i].last_valid_ms) < 120000ULL) &&
-                    !(m->slots[i].view.vid == 0x1532u &&
-                      (now_ms - m->slots[i].last_valid_ms) < 45000ULL)) {
+                    !debounce_razer(&m->slots[i], now_ms)) {
                     m->slots[i].view.power_state = OCTANS_PWR_SLEEPING;
                 }
             } else {

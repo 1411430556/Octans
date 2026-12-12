@@ -71,6 +71,7 @@ struct PanelContext {
 
     /* Visibility & high-precision QPC animation state */
     bool want_visible = false;
+    bool shared_exit_clock = false;
     bool exiting_layered = false;
     bool animating = false;
     bool anim_fast_mode = false;
@@ -1410,8 +1411,6 @@ static void RenderPanel(HDC paint_dc = nullptr) {
             wchar_t pct_buf[16] = {};
             if (d.power_state == OCTANS_PWR_OFFLINE || d.battery_percent < 0) {
                 wcscpy(pct_buf, L"--");
-            } else if (d.is_estimated) {
-                _snwprintf(pct_buf, 15, L"~%d%%", static_cast<int>(roundf(g_panel.anims[i].display_pct)));
             } else {
                 _snwprintf(pct_buf, 15, L"%d%%", static_cast<int>(roundf(g_panel.anims[i].display_pct)));
             }
@@ -1645,6 +1644,27 @@ static void RenderPanel(HDC paint_dc = nullptr) {
     }
 }
 
+void PanelDismissFrame(float progress) {
+    if (!g_panel.hwnd || g_panel.want_visible) return;
+    g_panel.exit_u = progress;
+    if (g_panel.exit_u >= 1.0f) {
+        g_panel.shared_exit_clock = false;
+        g_panel.exit_u = 1.0f;
+        g_panel.panel_t = 0.0f;
+        g_panel.exiting_layered = false;
+        ShowWindow(g_panel.hwnd, SW_HIDE);
+        LONG_PTR ex = GetWindowLongPtrW(g_panel.hwnd, GWL_EXSTYLE);
+        if ((ex & WS_EX_LAYERED) != 0) {
+            SetWindowLongPtrW(g_panel.hwnd, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+        }
+        StopAnimTimer();
+        ReleaseGraphicsResources();
+        SetTimer(g_panel.hwnd, TIMER_IDLE_TRIM, 1200u, nullptr);
+        return;
+    }
+    RenderPanel();
+}
+
 static void StepAnimations() {
     LARGE_INTEGER now_qpc = {};
     QueryPerformanceCounter(&now_qpc);
@@ -1662,22 +1682,8 @@ static void StepAnimations() {
 
     /* 1. Panel open (240ms Apple spring-quint) vs. smooth layered shrink-to-tray exit (155ms ease-in) */
     if (!g_panel.want_visible) {
-        g_panel.exit_u += dt * (1.0f / 0.155f);
-        if (g_panel.exit_u >= 1.0f) {
-            g_panel.exit_u = 1.0f;
-            g_panel.panel_t = 0.0f;
-            g_panel.exiting_layered = false;
-            ShowWindow(g_panel.hwnd, SW_HIDE);
-            LONG_PTR ex = GetWindowLongPtrW(g_panel.hwnd, GWL_EXSTYLE);
-            if ((ex & WS_EX_LAYERED) != 0) {
-                SetWindowLongPtrW(g_panel.hwnd, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
-            }
-            StopAnimTimer();
-            ReleaseGraphicsResources();
-            SetTimer(g_panel.hwnd, TIMER_IDLE_TRIM, 1200u, nullptr);
-            return;
-        }
-        RenderPanel();
+        if (g_panel.shared_exit_clock) return;
+        PanelDismissFrame(g_panel.exit_u + dt * (1.0f / 0.155f));
         return;
     }
 
@@ -2079,8 +2085,7 @@ static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
 
             POINT pt = { static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp)) };
             ClientToScreen(hwnd, &pt);
-            MenuMode mode = (card >= 0) ? MENU_MODE_PANEL_DEVICE : MENU_MODE_PANEL_GENERAL;
-            ActionShowContextMenu(pt.x, pt.y, card, mode);
+            if (card >= 0) ActionShowContextMenu(pt.x, pt.y, card, MENU_MODE_PANEL_DEVICE);
             return 0;
         }
 
@@ -2263,6 +2268,7 @@ void PanelShow(int anchor_x, int anchor_y, bool toggle_if_visible) {
     g_panel.backdrop_supported = ApplyWin11Backdrop(g_panel.hwnd, GetState().is_dark);
 
     bool opening_fresh = !IsWindowVisible(g_panel.hwnd) || !g_panel.want_visible;
+    g_panel.shared_exit_clock = false;
     g_panel.want_visible = true;
     g_panel.exiting_layered = false;
     g_panel.exit_u = 0.0f;
@@ -2292,7 +2298,7 @@ void PanelShow(int anchor_x, int anchor_y, bool toggle_if_visible) {
     StartAnimTimer(true);
 }
 
-void PanelHide() {
+void PanelHide(bool shared_clock) {
     if (!g_panel.hwnd) return;
     if (g_panel.dragging) {
         g_panel.dragging = false;
@@ -2300,6 +2306,7 @@ void PanelHide() {
         if (GetCapture() == g_panel.hwnd) ReleaseCapture();
     }
     if (!g_panel.want_visible && !IsWindowVisible(g_panel.hwnd)) return;
+    g_panel.shared_exit_clock = shared_clock;
     g_panel.want_visible = false;
     g_panel.exiting_layered = true;
     g_panel.exit_u = 0.0f;
@@ -2311,7 +2318,8 @@ void PanelHide() {
     /* Release DWM fixed-rect Acrylic right before layered shrink-to-tray so card shrinks with zero double box! */
     ClearWin11BackdropForExit(g_panel.hwnd);
     RenderPanel();
-    StartAnimTimer(true);
+    if (shared_clock) StopAnimTimer();
+    else StartAnimTimer(true);
 }
 
 bool PanelIsVisible() {

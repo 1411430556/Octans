@@ -16,6 +16,7 @@
 #include "sony_h9.h"
 #include "misiom.h"
 #include "airpods.h"
+#include "../core/ble_adverts.h"
 #include "merge.h"
 #include "prototable.h"
 #include "user_rules.h"
@@ -41,7 +42,7 @@ typedef struct {
     octans_proto_reading_t latest;
     int initialized;
     int seen;
-} octans_w8k_session_t;
+} octans_input_session_t;
 
 typedef struct octans_barracuda_receiver {
     const octans_hid_info_t *iface;
@@ -57,7 +58,7 @@ struct octans_engine {
     octans_config_t cfg;
     octans_hotplug_snapshot_t hotplug;
     octans_hid_info_t ifaces[OCTANS_MAX_HID_IFACES];
-    uint8_t skip_b87_receiver_query[OCTANS_MAX_HID_IFACES];
+    uint8_t fa09_policy[OCTANS_MAX_HID_IFACES];
     char dead_fa09_groups[OCTANS_MAX_DEVICES][64];
     uint64_t dead_fa09_next_ms[OCTANS_MAX_DEVICES];
     uint8_t dead_fa09_fails[OCTANS_MAX_DEVICES];
@@ -73,7 +74,7 @@ struct octans_engine {
     size_t user_rule_count;
     octans_broad_cache_t broad_cache;
     octans_sc900_session_t sc900_sessions[OCTANS_MAX_DEVICES];
-    octans_w8k_session_t w8k_sessions[OCTANS_MAX_DEVICES];
+    octans_input_session_t input_sessions[OCTANS_MAX_DEVICES];
     HANDLE poll_mutex;
     int initial_poll_done;
     HANDLE barracuda_mutex;
@@ -245,12 +246,20 @@ void octans_engine_reload_rules(octans_engine_t *eng) {
     octans_broad_cache_clear(&eng->broad_cache);
 }
 
-void octans_engine_destroy(octans_engine_t *eng) {
+void octans_engine_drop_listeners(octans_engine_t *eng) {
     if (!eng) return;
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         octans_hid_close(&eng->sc900_sessions[i].dev);
-        octans_hid_close(&eng->w8k_sessions[i].dev);
+        octans_hid_close(&eng->input_sessions[i].dev);
     }
+    octans_ble_stop();
+    memset(eng->sc900_sessions, 0, sizeof(eng->sc900_sessions));
+    memset(eng->input_sessions, 0, sizeof(eng->input_sessions));
+}
+
+void octans_engine_destroy(octans_engine_t *eng) {
+    if (!eng) return;
+    octans_engine_drop_listeners(eng);
     octans_engine_stop_barracuda(eng);
     if (eng->barracuda_mutex) CloseHandle(eng->barracuda_mutex);
     free(eng->barracuda_receivers);
@@ -299,29 +308,59 @@ static int poll_sc900(octans_engine_t *eng, const proto_entry_t *entry,
     return 1;
 }
 
-static int poll_w8k(octans_engine_t *eng, const proto_entry_t *entry,
-                    const octans_hid_info_t *info, int manual, octans_proto_reading_t *out) {
-    octans_w8k_session_t *session = NULL;
+static octans_input_session_t *find_persistent_session(octans_engine_t *eng,
+                                                   const wchar_t *path) {
+    octans_input_session_t *session = NULL;
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
-        octans_w8k_session_t *slot = &eng->w8k_sessions[i];
-        if (wcscmp(slot->path, info->path) == 0) {
+        octans_input_session_t *slot = &eng->input_sessions[i];
+        if (wcscmp(slot->path, path) == 0) {
             session = slot;
             break;
         }
         if (!slot->path[0] && !session) session = slot;
     }
-    if (!session) return 0;
+    if (!session) return NULL;
     if (!session->path[0]) {
-        wcsncpy(session->path, info->path, 511);
+        wcsncpy(session->path, path, 511);
         session->path[511] = L'\0';
     }
     session->seen = 1;
-    if (!octans_proto_poll_bytech_w8k(entry, info, &session->dev, &session->latest,
-                                      &session->initialized, manual)) {
-        return 0;
+    return session;
+}
+
+/* Keep a read-only handle so infrequent A83 Air / VT7 V2 events survive the gap
+ * between polls. No background thread, writes or shorter poll interval. */
+static int poll_rapoo_events(octans_engine_t *eng, const proto_entry_t *entry,
+                      const octans_hid_info_t *info, octans_proto_reading_t *out) {
+    octans_input_session_t *slot = find_persistent_session(eng, info->path);
+    if (!slot) return 0;
+    octans_hid_dev_t *dev = &slot->dev;
+    if (!dev->can_read) {
+        if (octans_hid_open(info->path, 0, 1, dev) < 0) return 0;
+        if (!dev->can_read || dev->input_len != info->input_len) {
+            octans_hid_close(dev);
+            return 0;
+        }
     }
-    *out = session->latest;
-    return 1;
+    octans_proto_init_reading_from_entry(entry, info, out);
+    uint8_t buf[32];
+    const int mouse = entry->variant == VAR_RAPOO_MOUSE_R7;
+    if (mouse && octans_hid_get_input_report(dev, 7, buf, dev->input_len) > 0 &&
+        octans_proto_parse_rapoo(buf, dev->input_len, entry->variant, out)) {
+        /* InputReport is the current snapshot. Discard buffered older events. */
+        if (slot->initialized) octans_hid_drain(dev, 32);
+        slot->initialized = 1;
+        return 1;
+    }
+    for (int i = 0; i < 32; ++i) {
+        uint32_t wait = i || slot->initialized ? 2u : (mouse ? 800u : 120u);
+        int n = octans_hid_read_input(dev, buf, sizeof(buf), wait);
+        slot->initialized = 1;
+        if (n < 0) { octans_hid_close(dev); slot->initialized = 0; break; }
+        if (!n) break;
+        if (!mouse || buf[0] == 7) octans_proto_parse_rapoo(buf, (size_t)n, entry->variant, out);
+    }
+    return out->valid;
 }
 
 static int try_poll_lock(HANDLE mutex, DWORD timeout_ms) {
@@ -406,7 +445,7 @@ uint32_t octans_engine_barracuda_wait(const octans_engine_t *eng, uint32_t norma
 
 static void service_barracuda(octans_engine_t *eng, unsigned sample_limit) {
     const uint64_t now_ms = GetTickCount64();
-    if (octans_engine_barracuda_wait(eng, UINT32_MAX) != 0u) return;
+    if (octans_hid_paused() || octans_engine_barracuda_wait(eng, UINT32_MAX) != 0u) return;
     octans_barracuda_receiver_t *receiver = eng->barracuda_active;
     if (!receiver) receiver = next_barracuda(eng);
     if (!try_poll_lock(eng->poll_mutex, 0u)) {
@@ -429,6 +468,11 @@ static void service_barracuda(octans_engine_t *eng, unsigned sample_limit) {
     const uint32_t delay = ready && now_ms < eng->barracuda_deadline_ms
         ? octans_proto_razer_race_step(&eng->barracuda_capture, sample_limit) : UINT32_MAX;
     const uint64_t finished_ms = GetTickCount64();
+    if (octans_hid_paused()) {
+        /* Keep the receiver reserved until the worker can restore it on resume. */
+        ReleaseMutex(eng->poll_mutex);
+        return;
+    }
     if (delay == UINT32_MAX) {
         const int valid = octans_proto_razer_race_finish(&eng->barracuda_capture, &receiver->baseline,
                                                         &receiver->charging, &receiver->weak_seen,
@@ -456,6 +500,7 @@ static void read_barracuda_headless(octans_engine_t *eng) {
            GetTickCount64() < deadline) {
         service_barracuda(eng, 1u);
         while (eng->barracuda_active) {
+            if (octans_hid_paused()) return;
             uint32_t delay = octans_engine_barracuda_wait(eng, UINT32_MAX);
             if (GetTickCount64() + delay >= deadline) {
                 octans_engine_stop_barracuda(eng);
@@ -598,15 +643,17 @@ static void dead_group_prune_absent(const octans_engine_t *eng, char groups[OCTA
 static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
     if (!eng) return OCTANS_ERR_INVALID_ARG;
 
+    if (octans_hid_paused()) return OCTANS_ERR_IO;
     /* Serialize HID/BT hardware polling across Octans.exe and octans-cli.exe to prevent report contention. */
     if (eng->poll_mutex) {
-        DWORD wr = WaitForSingleObject(eng->poll_mutex, 5000u);
+        DWORD wr = octans_hid_wait(eng->poll_mutex, 5000u);
         if (wr != WAIT_OBJECT_0 && wr != WAIT_ABANDONED) {
             if (eng->cfg.debug_log) fprintf(stderr, "[octans] could not acquire HID poll mutex\n");
             return (wr == WAIT_TIMEOUT) ? OCTANS_ERR_TIMEOUT : OCTANS_ERR_IO;
         }
     }
 
+    if (octans_hid_paused()) goto interrupted;
     /* The first poll after logon can race receiver wake-up: the interface is
      * present, but the first vendor query times out. Retry known auto-rule
      * devices once before concluding they are absent. */
@@ -615,10 +662,11 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
     int hp_changed = octans_hotplug_changed(&eng->hotplug);
     if (force_rescan || hp_changed) {
         eng->iface_count = octans_hid_enumerate(eng->ifaces, OCTANS_MAX_HID_IFACES);
+        if (octans_hid_paused()) goto interrupted;
         octans_broad_cache_clear(&eng->broad_cache);
         dead_group_prune_absent(eng, eng->dead_fa09_groups, eng->dead_fa09_next_ms, eng->dead_fa09_fails);
         dead_group_prune_absent(eng, eng->dead_wired_258a_groups, eng->dead_wired_next_ms, eng->dead_wired_fails);
-        octans_proto_exclude_b87_receivers(eng->ifaces, eng->iface_count, eng->skip_b87_receiver_query);
+        octans_proto_classify_fa09(eng->ifaces, eng->iface_count, eng->fa09_policy);
         octans_proto_hecate_g5_max_wake_sync(eng->ifaces, eng->iface_count);
         if (eng->cfg.debug_log) {
             fprintf(stderr, "[octans] enumerated %zu HID interface(s)\n", eng->iface_count);
@@ -632,10 +680,19 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
     memset(group_hit, 0, sizeof(group_hit));
     const uint64_t poll_now_ms = GetTickCount64();
     for (size_t i = 0; i < eng->iface_count; ++i) {
+        const octans_hid_info_t *info = &eng->ifaces[i];
+        int rainy = octans_proto_rainy75_guard(info, eng->ifaces, eng->iface_count);
+        if (rainy) {
+            group_hit[i] = 1;
+            if (rainy == RAINY_QUERY && rcount < 64 &&
+                octans_proto_query_rainy75(info, &readings[rcount])) ++rcount;
+            continue;
+        }
         /* #39: every Output write on this receiver can turn the keyboard lights on.
          * #132/#138: failed 3554:FA09 / wired 258A probes back off exponentially
          * (30s..5min) instead of staying muted forever; manual refresh always retries now. */
-        if (eng->skip_b87_receiver_query[i] ||
+        if (eng->fa09_policy[i] == FA09_SKIP ||
+            octans_proto_no_power_group(info, eng->ifaces, eng->iface_count) ||
             (!manual && dead_group_muted(eng->dead_fa09_groups, eng->dead_fa09_next_ms,
                                           eng->ifaces[i].group_key, poll_now_ms)) ||
             (!manual && dead_group_muted(eng->dead_wired_258a_groups, eng->dead_wired_next_ms,
@@ -649,6 +706,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) eng->barracuda_receivers[i].iface = NULL;
     }
 
+    if (octans_hid_paused()) goto interrupted;
     /* Priority 0: Manual user rules from devices.ini (auto rules run after built-in tables) */
     poll_user_rules_pass(eng, 0, is_initial_poll, group_hit, readings, &rcount);
 
@@ -665,6 +723,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
     if (h9_present && !h9_claimed && rcount < 64 && octans_h9_poll(&readings[rcount]))
         ++rcount;
 
+    if (octans_hid_paused()) goto interrupted;
     /* Misiom XMOS/JXi wireless headsets (Aries Pro / Aries Ultra / Alpha Pro / Scorpio) */
     if (rcount < 64) {
         size_t m_start = rcount;
@@ -695,6 +754,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
     uint8_t fa09_failed[OCTANS_MAX_HID_IFACES] = {0};
     uint8_t incott_pending[OCTANS_MAX_HID_IFACES] = {0};
     for (int pass = -1; pass < 2 && rcount < 64; ++pass) {
+      if (octans_hid_paused()) goto interrupted;
       for (size_t i = 0; i < eng->iface_count && rcount < 64; ++i) {
         const octans_hid_info_t *info = &eng->ifaces[i];
         if (info->vid == 0u || group_hit[i]) continue;
@@ -713,6 +773,14 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
                                             !(g_protocols[p].flags & PROTO_F_WIRED) &&
                                             octans_proto_is_incott_mouse(info);
             int is_w8k = (g_protocols[p].variant == VAR_KB_BYTECH_W8K && !(g_protocols[p].flags & PROTO_F_WIRED));
+            int is_rapoo_events = g_protocols[p].variant == VAR_RAPOO_AESCO_BA ||
+                (g_protocols[p].variant == VAR_RAPOO_MOUSE_R7 && info->pid == 0x1460 &&
+                 info->input_len == 19 && info->usage == 2 && !info->is_system_exclusive);
+            int is_wob = g_protocols[p].variant == VAR_KB_WOB_RAINY75V2 &&
+                         info->pid == 0x3071u && info->interface_num == 2 &&
+                         info->input_len == 257u && info->output_len == 257u;
+            int is_by_fa09 = eng->fa09_policy[i] == FA09_MONKA &&
+                             g_protocols[p].variant == VAR_KB_MCHOSE_BY;
             int is_barracuda = (g_protocols[p].variant == VAR_RAZER_BARRACUDA_X_RACE);
             int ok = 0;
             if (is_barracuda) {
@@ -726,8 +794,20 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
                     incott_pending[i] = 1;
                     break;
                 }
-            } else if (is_w8k) {
-                ok = poll_w8k(eng, &g_protocols[p], info, manual, &r);
+            } else if (is_w8k || is_by_fa09) {
+                octans_input_session_t *slot = find_persistent_session(eng, info->path);
+                if (slot) {
+                    ok = (is_w8k ? octans_proto_poll_bytech_w8k : octans_proto_poll_by_fa09)(
+                        &g_protocols[p], info, &slot->dev, &slot->latest, &slot->initialized, manual);
+                    if (ok) r = slot->latest;
+                }
+            } else if (is_rapoo_events) {
+                ok = poll_rapoo_events(eng, &g_protocols[p], info, &r);
+            } else if (is_wob) {
+                octans_input_session_t *slot = find_persistent_session(eng, info->path);
+                if (slot) ok = octans_proto_poll_wob(&g_protocols[p], info, &slot->dev, &r);
+                else ok = octans_proto_query_iface_ex(&g_protocols[p], info, eng->ifaces, eng->iface_count,
+                                                       eng->cfg.passive_listen_ms, eng->cfg.debug_log, &r);
             } else {
                 ok = octans_proto_query_iface_ex(&g_protocols[p], info, eng->ifaces, eng->iface_count,
                                                  eng->cfg.passive_listen_ms, eng->cfg.debug_log, &r);
@@ -752,7 +832,11 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
                     break;
                 }
             }
-            if (!ok && !is_sc900 && !is_w8k && !is_barracuda && !is_incott_wireless_feature) continue;
+            /* V HUB uses the unwrapped request for all V4 editions. Do not repeat
+             * that command via the wildcard or fall through to VIA on a timeout. */
+            int is_v4 = info->vid == 0x391Du && g_protocols[p].variant == VAR_KB_LEOBOG_BYTECH &&
+                        !is_wild && info->output_len == 64u;
+            if (!ok && !is_rapoo_events && !is_wob && !is_v4 && !is_sc900 && !is_w8k && !is_by_fa09 && !is_barracuda && !is_incott_wireless_feature) continue;
             if (ok) {
                 /* Refine mouse/keyboard kind on generic wildcard rows using sibling HID collections & product string */
                 if (is_wild &&
@@ -826,7 +910,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         session->seen = 0;
     }
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
-        octans_w8k_session_t *session = &eng->w8k_sessions[i];
+        octans_input_session_t *session = &eng->input_sessions[i];
         if (session->path[0] && !session->seen) {
             octans_hid_close(&session->dev);
             memset(session, 0, sizeof(*session));
@@ -889,6 +973,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         octans_hid_close(&dev);
     }
 
+    if (octans_hid_paused()) goto interrupted;
     /* Family 15.5: Apple AirPods / Beats through BLE proximity advertisements.
      * Shares the "bt:<mac>" identity with the Windows Bluetooth path below, so one card wins
      * on priority instead of showing the coarse system value twice. */
@@ -896,6 +981,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         rcount += octans_airpods_poll(readings + rcount, 64u - rcount, GetTickCount64());
     }
 
+    if (octans_hid_paused()) goto interrupted;
     /* Family 16: Windows Bluetooth DEVPKEY_Bluetooth_Battery */
     octans_bt_battery_t bts[OCTANS_MAX_BT_DEVICES];
     size_t bt_count = octans_bt_enumerate(bts, OCTANS_MAX_BT_DEVICES);
@@ -939,6 +1025,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         readings[rcount++] = r;
     }
 
+    if (octans_hid_paused()) goto interrupted;
     /* XInput Gamepads (Xbox / GameSir / FlyDigi / Beitong / 8BitDo XInput) */
     octans_xinput_battery_t xdevs[OCTANS_MAX_XINPUT_SLOTS];
     size_t x_count = octans_xinput_enumerate(xdevs, OCTANS_MAX_XINPUT_SLOTS);
@@ -958,6 +1045,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         readings[rcount++] = r;
     }
 
+    if (octans_hid_paused()) goto interrupted;
     /* Broad Discovery: probe unhit vendor-HID groups once and cache hits to devices.ini */
     if (rcount < 64) {
         size_t broad_n = octans_broad_scan_unknowns(
@@ -970,6 +1058,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         }
     }
 
+    if (octans_hid_paused()) goto interrupted;
     const uint64_t now_ms = GetTickCount64();
     if (eng->barracuda_receivers) {
         for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
@@ -983,6 +1072,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
             }
         }
     }
+    if (octans_hid_paused()) goto interrupted;
     octans_merge_apply(&eng->merge, readings, rcount, now_ms);
 
     eng->initial_poll_done = 1;
@@ -990,6 +1080,11 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
     notify_devices(eng);
     if (!eng->cfg.ui_notify && eng->barracuda_receivers) read_barracuda_headless(eng);
     return OCTANS_OK;
+
+interrupted:
+    /* Keep the last complete snapshot. Partial scans must not age devices. */
+    if (eng->poll_mutex) ReleaseMutex(eng->poll_mutex);
+    return OCTANS_ERR_IO;
 }
 
 int octans_engine_poll(octans_engine_t *eng, int force_rescan) {

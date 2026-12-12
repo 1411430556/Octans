@@ -1285,6 +1285,19 @@ int octans_proto_parse_rapoo(const uint8_t *buf,
         return 1;
     }
 
+    if (var == VAR_RAPOO_AESCO_BA) {
+        /* #168. UI handleReport strips BA and dispatchEvent strips event 1
+         * before parseUserCustomData reads percent[7] and flags[8..9]. */
+        if (len != 32 || buf[0] != 0xBA || buf[1] != 1 || buf[9] > 100) return 0;
+        unsigned state = buf[11] >> 6;
+        if (!state) return 0;
+        out->battery_percent = (int8_t)buf[9];
+        out->power_state = state == 1 ? OCTANS_PWR_DISCHARGING :
+                           state == 2 ? OCTANS_PWR_CHARGING : OCTANS_PWR_FULL;
+        out->valid = 1;
+        return 1;
+    }
+
     if (var == VAR_RAPOO_KB_BD && len >= 9u && buf[0] == 0xBDu && buf[1] == 0x01u) {
         uint8_t state = buf[7];
         uint8_t pct = buf[8];
@@ -1978,9 +1991,16 @@ int octans_proto_parse_flydigi_v1(const uint8_t *buf, size_t len, octans_proto_r
     if (!buf || !out || len < 16u) return 0;
     if (buf[15] != 0xECu || buf[3] == 0u) return 0;
     uint8_t raw = buf[11];
+    /* Direwolf Gen1 returns 0x00 here: the V1 info packet has no battery
+     * telemetry.  Do not turn "no data" into a valid 0% / low-battery state. */
+    const int direwolf = buf[3] == 0x19u && buf[12] == 2u;
     uint8_t st = (uint8_t)((raw >> 4) & 0x0Fu);
     uint8_t step = (uint8_t)(raw & 0x0Fu);
-    if (st <= 2u && step <= 5u) {
+    if (direwolf && !raw) {
+        if (buf[0] != 4 || buf[1] != 0xFF || buf[2] != 0xF0 || buf[13] > 1u) return 0;
+        out->battery_percent = -1;
+        out->power_state = OCTANS_PWR_UNKNOWN;
+    } else if (st <= 2u && step <= 5u) {
         /* Official Flydigi Space Station 4.2 (HeartBeatControllerCommandDInput):
          * high nibble: 0=discharging, 1=charging, 2=full; low nibble: 0..5 (20% steps). */
         int pct = (st == 2u) ? 100 : (int)(step * 20u);
@@ -1995,8 +2015,9 @@ int octans_proto_parse_flydigi_v1(const uint8_t *buf, size_t len, octans_proto_r
     } else {
         return 0;
     }
-    out->is_estimated = 1;
-    out->conn = (buf[12] == 0u && buf[13] == 1u) ? OCTANS_CONN_WIRED : OCTANS_CONN_DONGLE_24G;
+    out->is_estimated = out->battery_percent >= 0;
+    /* Direwolf sets vendor byte 12 to 2 in both modes. Preserve other V1 layouts. */
+    out->conn = ((direwolf || !buf[12]) && buf[13] == 1u) ? OCTANS_CONN_WIRED : OCTANS_CONN_DONGLE_24G;
     out->valid = 1;
     return 1;
 }
@@ -2148,8 +2169,22 @@ void octans_proto_build_mchose_by_wireless(uint8_t out20[20]) {
     out20[19] = octans_crc_sum_range(out20, 0u, 18u); /* 0x5E checksum */
 }
 
+static int decode_mchose_by_24g_power(uint8_t lvl, uint8_t flags, octans_proto_reading_t *out) {
+    if (lvl == 0u || lvl > 100u) return 0;
+    out->battery_percent = (int8_t)lvl;
+    out->is_estimated = 0;
+    /* Official AULA HUB / Bytech 2.4G spec: high nibble == 1 charging, low nibble == 1 full.
+     * Unplugged keyboards at 100% can still assert full (flags=0x01) with chg=0; require chg==1 for FULL. */
+    int chg = (((flags >> 4) & 0x0Fu) == 1u);
+    int full = ((flags & 0x0Fu) == 1u);
+    out->power_state = (chg && full && lvl >= 95u) ? OCTANS_PWR_FULL
+                     : (chg ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING);
+    out->valid = 1;
+    return 1;
+}
+
 int octans_proto_parse_mchose_by(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out) {
-    if (!buf || !out) return 0;
+    if (!buf || !len || !out) return 0;
     uint8_t lvl = 0;
     uint8_t flags = 0;
     if (is_wired) {
@@ -2159,6 +2194,15 @@ int octans_proto_parse_mchose_by(const uint8_t *buf, size_t len, int is_wired, o
         lvl = buf[base + 7u];
         flags = buf[base + 8u];
         if ((flags & 0xECu) != 0u) return 0;
+        if (lvl == 0u || lvl > 100u) return 0;
+        out->battery_percent = (int8_t)lvl;
+        out->is_estimated = 0;
+        int hi = ((flags & 0xF0u) != 0u);
+        int lo = ((flags & 0x0Fu) != 0u);
+        out->power_state = ((hi || lo) && lvl >= 100u && lo) ? OCTANS_PWR_FULL
+                         : ((hi || lo) ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING);
+        out->valid = 1;
+        return 1;
     } else {
         size_t base = (buf[0] == 0x13u && len >= 7u) ? 1u : 0u;
         if (base + 6u > len) return 0;
@@ -2175,24 +2219,28 @@ int octans_proto_parse_mchose_by(const uint8_t *buf, size_t len, int is_wired, o
         }
         lvl = buf[base + 4u];
         flags = buf[base + 5u];
+        return decode_mchose_by_24g_power(lvl, flags, out);
     }
-    if (lvl == 0u || lvl > 100u) return 0;
-    out->battery_percent = (int8_t)lvl;
-    out->is_estimated = 0;
-    if (is_wired) {
-        int hi = ((flags & 0xF0u) != 0u);
-        int lo = ((flags & 0x0Fu) != 0u);
-        out->power_state = ((hi || lo) && lvl >= 100u && lo) ? OCTANS_PWR_FULL
-                         : ((hi || lo) ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING);
-    } else {
-        /* Official AULA HUB / Bytech 2.4G spec: high nibble == 1 charging, low nibble == 1 full.
-         * Unplugged keyboards at 100% can still assert full (flags=0x01) with chg=0; require chg==1 for FULL. */
-        int chg = (((flags >> 4) & 0x0Fu) == 1u);
-        int full = ((flags & 0x0Fu) == 1u);
-        out->power_state = (chg && full && lvl >= 95u) ? OCTANS_PWR_FULL
-                         : (chg ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING);
-    }
-    out->valid = 1;
+}
+
+/* #166: unsolicited events are full report 13 frames. No truncated or
+ * zero-checksum test-vector exception on this live, unsolicited path. */
+static int by_event(const uint8_t *buf, size_t len, uint8_t type, unsigned min_payload) {
+    if (!buf || len != 20u) return 0;
+    unsigned payload = buf[4] & 0x0Fu;
+    return buf[0] == 0x13u && buf[1] == 0x0Au && buf[2] == 1u && buf[3] == 0u &&
+           payload >= min_payload && payload <= 14u && buf[5] == type &&
+           buf[19] == octans_crc_sum_range(buf, 0u, 18u);
+}
+
+int octans_proto_parse_mchose_by_event(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    return out && by_event(buf, len, 5u, 3u) && !(buf[7] & 0xEEu) &&
+           decode_mchose_by_24g_power(buf[6], buf[7], out);
+}
+
+int octans_proto_parse_mchose_by_online_event(const uint8_t *buf, size_t len, int *out_connected) {
+    if (!out_connected || !by_event(buf, len, 2u, 2u) || buf[6] > 1u) return 0;
+    *out_connected = buf[6];
     return 1;
 }
 
@@ -5056,7 +5104,10 @@ void octans_proto_build_8bitdo_retro108(uint8_t out33[33]) {
 }
 
 int octans_proto_parse_8bitdo_retro108(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
-    if (!buf || !out || len < 33u || buf[0] != 0xB1u || buf[1] != 0x06u || buf[11] > 100u) return 0;
+    /* 8BitDoAdvance ReadHidJP strips the report ID before checking 06.
+     * #141's 5201 descriptor has two input IDs on this collection. */
+    if (!buf || !out || len < 33u || (buf[0] != 0xB1u && buf[0] != 0x54u) ||
+        buf[1] != 0x06u || buf[11] > 100u) return 0;
     out->battery_percent = (int8_t)buf[11];
     out->power_state = (out->conn == OCTANS_CONN_WIRED && buf[11] == 100u) ? OCTANS_PWR_FULL
                      : (out->conn == OCTANS_CONN_WIRED && buf[11] < 100u) ? OCTANS_PWR_CHARGING
@@ -5863,6 +5914,8 @@ int octans_proto_parse_indep(const uint8_t *buf,
 /* ---- Live interface matcher & runner ---- */
 
 int octans_proto_skip_generic(uint16_t vid, uint16_t pid) {
+    /* A83 Air has a separate firmware interface. Never run mouse discovery on it. */
+    if (vid == 0x24AEu && (pid == 0x1914u || pid == 0x1460u || pid == 0x4660u)) return 1;
     if (vid == 0x0B05u && pid == 0x1B84u) return 1;
     if (vid == 0x5253u && pid == 0x1140u) return 1;
     /* MCHOSE V9 Turbo+ charging dock (3837:6008) uses Report 0 / 0xAA dock frames.
@@ -5937,7 +5990,117 @@ static int is_bytech_wired_no_power_010c(const octans_hid_info_t *info) {
            wstr_contains_ascii_nocase(info->manufacturer, "leobog");
 }
 
+/* HI75 name may be present only on another collection. Never treat a
+ * blank descriptor on a different 010C keyboard as a model identifier. */
+int octans_proto_no_power_group(const octans_hid_info_t *info,
+                                 const octans_hid_info_t *all, size_t count) {
+    if (!info || info->vid != 0x258A || info->pid != 0x010C || info->is_bluetooth) return 0;
+    if (is_bytech_wired_no_power_010c(info)) return 1;
+    if (!info->group_key[0] || !all) return 0;
+    for (size_t i = 0; i < count; ++i)
+        if (!strcmp(all[i].group_key, info->group_key) && is_bytech_wired_no_power_010c(all+i)) return 1;
+    return 0;
+}
+
+/* #165. 5088 is shared. In particular #26 has the same strings but the
+ * EVision interface on MI_01, not the three collections captured here. */
+int octans_proto_rainy75_guard(const octans_hid_info_t *info,
+                               const octans_hid_info_t *all, size_t count) {
+    if (!info || info->vid != 0x320Fu || info->pid != 0x5088u || info->is_bluetooth ||
+        !info->group_key[0] || !all) return 0;
+    unsigned mask = 0;
+    const octans_hid_info_t *battery = NULL;
+    for (size_t i = 0; i < count; ++i) {
+        const octans_hid_info_t *a = all + i;
+        if (a->vid != info->vid || a->pid != info->pid || a->feature_len || a->is_bluetooth ||
+            a->input_len != a->output_len || strcmp(a->group_key, info->group_key)) continue;
+        /* An MI_01 EVision endpoint belongs to the older shared-ID layout. */
+        if (a->interface_num == 1 && a->usage_page == 0xFF1C && a->usage == 0x92)
+            return RAINY_OTHER;
+        if ((a->manufacturer[0] && _wcsicmp(a->manufacturer, L"Telink")) ||
+            (a->product[0] && _wcsicmp(a->product, L"Wireless Gaming Keyboard"))) continue;
+        if (a->interface_num == 1 && a->input_len == 33u &&
+            a->usage_page == 0xFF60u && a->usage == 0x61u) mask |= 1;
+        if (a->interface_num == 2 && a->input_len == 64u) {
+            if (a->usage_page == 0xFF1Cu && a->usage == 0x92u) {
+                if (!battery) battery = a;
+                mask |= 2;
+            }
+            if (a->usage_page == 0xFFEFu && !a->usage) mask |= 4;
+        }
+    }
+    /* A partial enumeration during hotplug/resume must never fall through to
+     * generic probes. Only the first confirmed battery endpoint may send. */
+    if (mask == 7 && info == battery && info->product[0] && info->manufacturer[0])
+        return RAINY_QUERY;
+    return mask ? RAINY_HOLD : RAINY_OTHER;
+}
+
+/* Rainy75 RGB 0x47db80 / non-RGB 0x47bbc0. Bytes 1..2 hold the
+ * little-endian sum of bytes 3..63, not an EVision sequence number. */
+void octans_proto_build_rainy75(uint8_t req[64]) {
+    memset(req, 0, 64);
+    req[0] = 4;
+    req[3] = 0x1A;
+    req[4] = 6;
+    req[1] = (uint8_t)(req[3] + req[4]);
+}
+
+int octans_proto_parse_rainy75(const uint8_t *p, size_t len, octans_proto_reading_t *out) {
+    if (!p || !out || len != 64 || p[0] != 4 || p[3] != 0x1A ||
+        p[7] == 0xFF || p[7] == 0xFE || p[8] > 100 || p[9] > 2 ||
+        (!p[8] && !p[9])) return 0;
+    out->battery_percent = (int8_t)p[8];
+    out->power_state = p[9] == 1 ? OCTANS_PWR_CHARGING :
+                       p[9] == 2 ? OCTANS_PWR_DISCHARGING : OCTANS_PWR_FULL;
+    out->valid = 1;
+    return 1;
+}
+
+/* Caller has claimed all three collections before device rules run. Only
+ * the FF1C battery endpoint may receive a single interrupt OUT. */
+int octans_proto_query_rainy75(const octans_hid_info_t *info, octans_proto_reading_t *out) {
+    if (!info || !out || info->vid != 0x320F || info->pid != 0x5088 ||
+        info->interface_num != 2 || info->usage_page != 0xFF1C || info->usage != 0x92 ||
+        info->input_len != 64 || info->output_len != 64 || info->feature_len ||
+        info->is_system_exclusive || info->is_bluetooth) return 0;
+    octans_hid_dev_t dev;
+    if (octans_hid_open(info->path, 1, 1, &dev) < 0) return 0;
+    int ok = 0;
+    if (dev.can_read && dev.can_write && dev.input_len == 64 && dev.output_len == 64) {
+        uint8_t req[64], resp[64];
+        octans_proto_build_rainy75(req);
+        octans_reading_init(out);
+        if (!octans_hid_write_output_intr_only(&dev, req, sizeof(req))) {
+            for (int i = 0; i < 2; ++i) {
+                int n = octans_hid_read_input(&dev, resp, sizeof(resp), 200);
+                if (n < 0) break;
+                if (octans_proto_parse_rainy75(resp, (size_t)n, out)) {
+                    out->vid = info->vid;
+                    out->pid = info->pid;
+                    out->conn = OCTANS_CONN_DONGLE_24G;
+                    out->kind = OCTANS_DEV_KEYBOARD;
+                    wcscpy(out->brand, L"WOB");
+                    wcscpy(out->name, L"WOB Rainy75");
+                    snprintf(out->stable_id, sizeof(out->stable_id), "%04x:%s", info->vid, info->group_key);
+                    strcpy(out->source_tag, "rainy75");
+                    ok = 1;
+                    break;
+                }
+            }
+        }
+    }
+    octans_hid_close(&dev);
+    return ok;
+}
+
 int octans_proto_skip_generic_iface(const octans_hid_info_t *info) {
+    /* #153: this is an audio control interface. A generic headset probe
+     * produces 1% even with the headset off and masks valid Bluetooth data. */
+    if (info->vid == 0x36F9u && info->pid == 0xF002u && !info->is_bluetooth &&
+        info->interface_num == 0 && info->usage_page == 0xFF90u && info->usage == 1u &&
+        info->input_len == 64u && info->output_len == 64u && !info->feature_len &&
+        _wcsicmp(info->product, L"XIBERIA K06S Wireless") == 0) return 1;
     /* Keep the F87ProV2D receiver on its official block read after a timeout. */
     return octans_proto_skip_generic(info->vid, info->pid) || is_eweadn_x23se(info) ||
            is_eweadn_s9(info) || octans_proto_is_barracuda_dongle(info) ||
@@ -6029,8 +6192,9 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     if (pid == 0xFFFFu && !info->is_bluetooth && octans_proto_skip_generic_iface(info)) return 0;
     if (up != 0u && up != info->usage_page) return 0;
     if (u != 0u && u != info->usage) return 0;
-    /* A HUB 2.0.0 VT3 V2: FF00:000E/0001 are firmware-update only. */
-    if (info->vid == 0x24AEu && (info->pid == 0x1462u || info->pid == 0x4662u) &&
+    /* A HUB 2.0.0 VT3 V2 and VT7 V2: FF00:000E/0001 are firmware-update only. */
+    if (info->vid == 0x24AEu && (info->pid == 0x1462u || info->pid == 0x4662u ||
+                                info->pid == 0x1460u || info->pid == 0x4660u) &&
         (info->usage_page != 0xFF00u || info->usage != 0x0002u)) return 0;
     /* HyperX Cloud Flight: only the 20-byte vendor status collection (Usage 0x0303) may
      * claim this row. The 2-byte FFC0:0001 power/mute node and the 64-byte FF00:0001
@@ -6122,6 +6286,9 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
          info->output_len < 64u || info->feature_len != 0u ||
          (_wcsicmp(info->product, L"8BitDo Retro 87 Adapter X") != 0 &&
           _wcsicmp(info->product, L"8BitDo Retro 87 Keyboard X") != 0))) return 0;
+    if (e->variant == VAR_RAPOO_AESCO_BA &&
+        (info->is_bluetooth || info->is_system_exclusive || info->feature_len ||
+         info->input_len != 32u || info->output_len != 32u)) return 0;
     if (e->variant == VAR_INDEP_8BITDO_RETRO108 &&
         (info->is_bluetooth || info->is_system_exclusive || info->interface_num != 1 ||
          info->input_len != 33u || info->output_len != 33u || info->feature_len != 0u)) return 0;
@@ -6348,6 +6515,10 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     }
     if (e->variant == VAR_INDEP_LANGTU_20) {
         if (info->is_system_exclusive || info->usage_page < 0xFF00u) return 0;
+        if (strcmp(e->name, "LANGTU T88") == 0) {
+            return !info->is_bluetooth && info->input_len == 33u && info->output_len == 33u &&
+                   !info->feature_len && _wcsicmp(info->product, L"T88-2.4G") == 0;
+        }
         if (strcmp(e->brand, "GANSS") == 0) {
             if (strstr(e->name, "XS75T") != NULL) {
                 if (info->is_bluetooth || info->interface_num != 3 ||
@@ -6443,29 +6614,50 @@ int octans_proto_is_b87_feature(const uint8_t *buf, size_t len) {
            buf[2] == 0x02u && buf[3] == 0u && buf[5] == 0u && buf[6] == 0x7Cu && buf[7] == 0xEBu;
 }
 
-static int is_b87_receiver_interface(const octans_hid_info_t *info) {
+static int is_fa09_receiver_interface(const octans_hid_info_t *info) {
     return info->vid == 0x3554u && info->pid == 0xFA09u && !info->is_bluetooth &&
            info->interface_num == 1;
 }
 
-static int is_b87_receiver_collection(const octans_hid_info_t *info,
+static int is_fa09_receiver_collection(const octans_hid_info_t *info,
                                       const wchar_t *instance, size_t instance_len) {
     const wchar_t *candidate;
-    return is_b87_receiver_interface(info) &&
+    return is_fa09_receiver_interface(info) &&
            usb_hid_instance_prefix(info->path, &candidate) == instance_len &&
            _wcsnicmp(instance, candidate, instance_len) == 0;
 }
 
-void octans_proto_exclude_b87_receivers(const octans_hid_info_t *ifaces,
-                                        size_t count, uint8_t *excluded) {
-    memset(excluded, 0, count * sizeof(*excluded));
+static int fa09_control(const octans_hid_info_t *info) {
+    return info && is_fa09_receiver_interface(info) && !info->is_system_exclusive &&
+           info->usage_page == 0xFF02u && info->usage == 2u &&
+           info->input_len == 20u && info->output_len == 20u && !info->feature_len &&
+           _wcsicmp(info->product, L"2.4G Wireless Receiver") == 0 &&
+           (_wcsicmp(info->manufacturer, L"CX") == 0 || _wcsicmp(info->manufacturer, L"Compx") == 0);
+}
+
+int octans_proto_fa09_policy(const octans_hid_info_t *info, const uint8_t *feature, size_t len) {
+    if (!fa09_control(info) || !feature || len != 8u) return FA09_DEFAULT;
+    if (_wcsicmp(info->manufacturer, L"CX") == 0) {
+        /* #132: even one OUT flashes this K98 and replays held keys. The
+         * captured second byte echoes the most recent Feature command. */
+        if (octans_proto_is_b87_feature(feature, len) ||
+            (feature[0] == 6u && (feature[1] <= 1u || feature[1] == 0x4Au) &&
+             feature[2] == 2u && feature[3] == 0u && feature[4] == 0xE9u &&
+             feature[5] == 0u && feature[6] == 0xD6u && feature[7] == 0x54u)) return FA09_SKIP;
+    } else {
+        /* #145: exact MK6075PRO capture. Compx alone also matches X98PRO.
+         * Unverified revisions must keep their existing query path. */
+        static const uint8_t monka[] = {6, 0, 2, 0x64, 0x64, 0x64, 0xB5, 0x96};
+        if (memcmp(feature, monka, sizeof(monka)) == 0) return FA09_MONKA;
+    }
+    return FA09_DEFAULT;
+}
+
+void octans_proto_classify_fa09(const octans_hid_info_t *ifaces, size_t count, uint8_t *policy) {
+    memset(policy, 0, count * sizeof(*policy));
     for (size_t i = 0; i < count; ++i) {
         const octans_hid_info_t *control = &ifaces[i];
-        if (excluded[i] || !is_b87_receiver_interface(control) ||
-            control->usage_page != 0xFF02u || control->usage != 0x0002u ||
-            control->input_len != 20u || control->output_len != 20u || control->feature_len ||
-            _wcsicmp(control->manufacturer, L"CX") != 0 ||
-            _wcsicmp(control->product, L"2.4G Wireless Receiver") != 0) continue;
+        if (policy[i] || !fa09_control(control)) continue;
 
         const wchar_t *instance;
         size_t instance_len = usb_hid_instance_prefix(control->path, &instance);
@@ -6474,7 +6666,7 @@ void octans_proto_exclude_b87_receivers(const octans_hid_info_t *ifaces,
             const octans_hid_info_t *feature_iface = &ifaces[j];
             if (feature_iface->usage_page != 0xFF04u || feature_iface->usage != 0x0002u ||
                 feature_iface->feature_len != 8u || feature_iface->input_len || feature_iface->output_len ||
-                !is_b87_receiver_collection(feature_iface, instance, instance_len)) continue;
+                !is_fa09_receiver_collection(feature_iface, instance, instance_len)) continue;
 
             /* GetPSD flashes this keyboard. Only read the validated Feature collection. */
             octans_hid_dev_t dev;
@@ -6482,10 +6674,12 @@ void octans_proto_exclude_b87_receivers(const octans_hid_info_t *ifaces,
             uint8_t feature[8];
             int n = octans_hid_get_feature(&dev, 0x06u, feature, sizeof(feature));
             octans_hid_close(&dev);
-            if (n != (int)sizeof(feature) || !octans_proto_is_b87_feature(feature, sizeof(feature))) continue;
-
+            if (n != (int)sizeof(feature)) continue;
+            int action = octans_proto_fa09_policy(control, feature, sizeof(feature));
+            if (action == FA09_DEFAULT) continue;
             for (size_t k = 0; k < count; ++k) {
-                if (is_b87_receiver_collection(&ifaces[k], instance, instance_len)) excluded[k] = 1;
+                if (is_fa09_receiver_collection(&ifaces[k], instance, instance_len))
+                    policy[k] = k == i ? (uint8_t)action : FA09_SKIP;
             }
             break;
         }
@@ -6552,6 +6746,13 @@ static void init_reading_from_entry(const proto_entry_t *e,
             copy_ascii_to_wide(r->name, 64, e->name);
         }
         snprintf(r->stable_id, sizeof(r->stable_id), "%04x:%s", info->vid, info->group_key);
+    }
+    /* #172 includes a working original Rainy 75 wired capture. Keep its
+     * existing transport and stable ID, and pair it with the 5088 card. */
+    if (info->vid == 0x320F && info->pid == 0x5055 && e->variant == VAR_KB_ATK_EVISION &&
+        !_wcsicmp(info->manufacturer, L"RDR") && !_wcsicmp(info->product, L"Rainy 75")) {
+        wcscpy(r->brand, L"WOB");
+        wcscpy(r->name, L"WOB Rainy75");
     }
     snprintf(r->source_tag, sizeof(r->source_tag), "fam_%d_%d", (int)e->family, (int)e->variant);
 }
@@ -7827,6 +8028,164 @@ int octans_proto_poll_bytech_w8k(const proto_entry_t *e,
     return latest->valid ? 1 : 0;
 }
 
+static int by_fa09_active_query(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
+    uint8_t req[20], resp[20];
+    octans_proto_build_mchose_by_wireless(req);
+    if (hid_write_intr_or_out(dev, req, sizeof(req)) != 0) return 0;
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        int n = octans_hid_read_input(dev, resp, sizeof(resp), 200u);
+        if (n < 0) return 0;
+        if (n == 20 && (octans_proto_parse_mchose_by(resp, (size_t)n, 0, out) ||
+                        octans_proto_parse_mchose_by_event(resp, (size_t)n, out))) return 1;
+    }
+    return 0;
+}
+
+/* WOBHub 2.0.14 uses BE 65 for receiver connectivity and BE BB for
+ * battery events. An offline notification supersedes earlier queued levels. */
+int octans_proto_wob_event(const uint8_t *buf, size_t n, octans_proto_reading_t *out) {
+    if (!buf || !out || !n) return 0;
+    if (!buf[0]) { ++buf; --n; }
+    if (n >= 5 && buf[0] == 0xBE && buf[1] == 0x65 && buf[2] == 5 && buf[4] == 0xED) {
+        if (!buf[3]) { out->valid = 0; return -1; }
+        if (buf[3] == 1) return 2;
+    }
+    return octans_proto_parse_wob_rainy75v2(buf, n, out);
+}
+
+static int wob_query(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
+    static const uint8_t enc[] = {
+        OCTANS_ENC8(0xBE, 140), OCTANS_ENC8(0xBB, 141),
+        OCTANS_ENC8(0x04, 142), OCTANS_ENC8(0xED, 143)
+    };
+    uint8_t req[260] = {0}, resp[260];
+    if (dev->output_len > sizeof(req)) return 0;
+    octans_dec_bytes(req + 1, enc, sizeof(enc), 140u);
+    if (hid_write_intr_or_out(dev, req, dev->output_len)) return 0;
+    for (int a = 0; a < 4; ++a) {
+        int n = octans_hid_read_input(dev, resp, sizeof(resp), 200u);
+        if (n < 0) break;
+        int ev = octans_proto_wob_event(resp, (size_t)n, out);
+        if (ev == 1 || ev < 0) return ev == 1;
+    }
+    return 0;
+}
+
+int octans_proto_poll_wob(const proto_entry_t *e, const octans_hid_info_t *info,
+                          octans_hid_dev_t *dev, octans_proto_reading_t *out) {
+    if (!dev->can_read && octans_hid_open(info->path, 1, 1, dev) < 0) return 0;
+    if (!dev->can_read || dev->input_len != 257 || dev->output_len != 257) {
+        octans_hid_close(dev);
+        return 0;
+    }
+    init_reading_from_entry(e, info, out);
+    uint8_t resp[257];
+    int offline = 0;
+    for (int i = 0; i < 32; ++i) {
+        int n = octans_hid_read_input(dev, resp, sizeof(resp), 2u);
+        if (n < 0) { octans_hid_close(dev); return 0; }
+        if (!n) break;
+        int ev = octans_proto_wob_event(resp, (size_t)n, out);
+        if (ev) offline = ev < 0;
+    }
+    if (offline || out->valid) return out->valid;
+    if (dev->can_write && wob_query(dev, out)) return 1;
+    if (!dev->can_write) octans_hid_close(dev);
+    return 0;
+}
+
+int octans_proto_poll_by_fa09(const proto_entry_t *e,
+                              const octans_hid_info_t *info,
+                              octans_hid_dev_t *dev,
+                              octans_proto_reading_t *latest,
+                              int *initialized,
+                              int manual) {
+    if (!e || !info || !dev || !latest || !initialized) return 0;
+    int was_closed = !dev->can_read;
+    if (was_closed || !dev->can_write) {
+        if (!was_closed) octans_hid_close(dev);
+        if (octans_hid_open(info->path, 1, 1, dev) < 0 || !dev->can_read ||
+            dev->input_len != 20u || dev->output_len != 20u) {
+            octans_hid_close(dev);
+            return 0;
+        }
+        if (was_closed) *initialized = 0;
+    }
+    if (!*initialized) {
+        init_reading_from_entry(e, info, latest);
+    }
+    latest->drop_when_missing = 1;
+
+    octans_proto_reading_t fresh;
+    octans_reading_init(&fresh);
+    if (!*initialized || manual) {
+        int updated = 0;
+        if (dev->can_write) {
+            octans_hid_drain(dev, 8);
+            if (by_fa09_active_query(dev, &fresh)) {
+                apply_fresh_reading_battery(latest, &fresh);
+                latest->cached_reading = 0u;
+                updated = 1;
+            }
+        }
+        if (!updated && latest->valid) {
+            latest->cached_reading = 1u;
+        }
+        *initialized = 1;
+        return latest->valid ? 1 : 0;
+    }
+
+    /* Background tick: passive-listen 13 0A events with zero unsolicited writes so
+     * keyboards can enter their hardware sleep timer undisturbed (matching OemDrv.exe). */
+    uint8_t resp[64];
+    int updated = 0;
+    int woke_needs_query = 0;
+    for (int rd = 0; rd < 16; ++rd) {
+        int n = octans_hid_read_input(dev, resp, sizeof(resp), 5u);
+        if (n < 0) {
+            octans_hid_close(dev);
+            *initialized = 0;
+            latest->valid = 0;
+            return 0;
+        }
+        if (n == 0) break;
+
+        int connected = 0;
+        if (octans_proto_parse_mchose_by_online_event(resp, (size_t)n, &connected)) {
+            if (!connected) {
+                woke_needs_query = 0;
+                if (latest->valid && latest->power_state != OCTANS_PWR_SLEEPING) {
+                    latest->power_state = OCTANS_PWR_SLEEPING;
+                    updated = 1;
+                }
+            } else {
+                if (latest->valid && latest->power_state == OCTANS_PWR_SLEEPING) {
+                    woke_needs_query = 1;
+                    latest->power_state = OCTANS_PWR_DISCHARGING;
+                    updated = 1;
+                } else if (!latest->valid) {
+                    woke_needs_query = 1;
+                }
+            }
+            continue;
+        }
+
+        if (octans_proto_parse_mchose_by_event(resp, (size_t)n, &fresh) ||
+            octans_proto_parse_mchose_by(resp, (size_t)n, 0, &fresh)) {
+            apply_fresh_reading_battery(latest, &fresh);
+            updated = 1;
+            woke_needs_query = 0;
+        }
+    }
+    if (woke_needs_query && dev->can_write &&
+        by_fa09_active_query(dev, &fresh)) {
+        apply_fresh_reading_battery(latest, &fresh);
+        updated = 1;
+    }
+    latest->cached_reading = updated ? 0u : 1u;
+    return latest->valid ? 1 : 0;
+}
+
 static int finalmouse_query(octans_hid_dev_t *dev, size_t olen, uint8_t cmd, int tries, uint32_t tms,
                             octans_proto_reading_t *out) {
     uint8_t req[128], resp[128];
@@ -8952,21 +9311,7 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                 }
             }
         } else if (e->variant == VAR_KB_WOB_RAINY75V2 && dev.output_len >= 6u && dev.can_read) {
-            static const uint8_t enc_r75[4] = {
-                OCTANS_ENC8(0xBE, 140), OCTANS_ENC8(0xBB, 141),
-                OCTANS_ENC8(0x04, 142), OCTANS_ENC8(0xED, 143)
-            };
-            uint8_t wreq[260], wresp[260];
-            size_t olen = (dev.output_len <= sizeof(wreq)) ? dev.output_len : 257u;
-            memset(wreq, 0, olen);
-            wreq[0] = 0x00u;
-            octans_dec_bytes(wreq + 1, enc_r75, sizeof(enc_r75), 140u);
-            if (hid_write_intr_or_out(&dev, wreq, olen) == 0) {
-                for (int a = 0; a < 4; ++a) {
-                    int n = octans_hid_read_input(&dev, wresp, sizeof(wresp), 200u);
-                    if (n >= 6 && octans_proto_parse_wob_rainy75v2(wresp, (size_t)n, out)) { ok = 1; break; }
-                }
-            }
+            ok = wob_query(&dev, out);
         } else if (e->variant == VAR_KB_WOB_ZEN65 && dev.output_len >= 32u && dev.can_read) {
             static const uint8_t enc_z65[5] = {
                 OCTANS_ENC8(0xAA, 145), OCTANS_ENC8(0x30, 146),
@@ -8986,8 +9331,11 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                 comm[off + 1u] = 0x10u;
                 comm[off + 4u] = 0x18u;
                 if (hid_write_intr_or_out(&dev, comm, olen) == 0) {
-                    (void)octans_hid_read_input(&dev, resp, sizeof(resp), 150u);
-                    ok = hid_query_out_parse(&dev, req, olen, 4, 220u, 10, octans_proto_parse_wob_zen65, out);
+                    /* #146: a late Aurora80 reply can cross the session-open ACK. */
+                    int n = octans_hid_read_input(&dev, resp, sizeof(resp), 150u);
+                    if (info->vid == 0x36B0u && info->pid == 0x3002u && n >= 10)
+                        ok = octans_proto_parse_wob_zen65(resp, (size_t)n, out);
+                    if (!ok) ok = hid_query_out_parse(&dev, req, olen, 4, 220u, 10, octans_proto_parse_wob_zen65, out);
                     comm[off + 1u] = 0x11u;
                     (void)hid_write_intr_or_out(&dev, comm, olen);
                 }
@@ -10143,12 +10491,14 @@ static int run_feature_or_output_live(const proto_entry_t *e,
         } else if (e->variant == VAR_INDEP_LANGTU_20 && dev.output_len >= 33u && dev.can_read) {
             size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 33u;
             req[0] = 0x00u; req[1] = 0x20u; req[2] = 0x01u; req[32] = 0x21u;
-            if ((strcmp(e->brand, "GANSS") == 0 && strstr(e->name, "XS75T") != NULL &&
+            if (strcmp(e->name, "LANGTU T88") == 0 ||
+                (strcmp(e->brand, "GANSS") == 0 && strstr(e->name, "XS75T") != NULL &&
                  dev.input_len == 33u && dev.output_len == 33u && !dev.feature_len) ||
                 (info->vid == 0x05ACu && info->pid == 0x024Fu && info->interface_num == 3 &&
                  info->usage_page == 0xFF60u && info->usage == 0x0061u && !info->is_bluetooth &&
                  dev.input_len == 33u && dev.output_len == 33u && !dev.feature_len &&
                  (_wcsicmp(info->product, L"VK 75 Wireless Receiver") == 0 ||
+                  _wcsicmp(info->product, L"VK99Pro Wireless Receiver") == 0 ||
                   _wcsicmp(info->product, L"2.4G Dongle") == 0))) {
                 /* VK75 Beta 1.0.1.0 runs a 0x02 device-open handshake (0x45e050) before querying 0x20. */
                 uint8_t hs[33] = {0};

@@ -9,6 +9,26 @@
 
 #include <string.h>
 
+/* Installed before worker creation, removed only after it joins. */
+static HANDLE stop_event;
+
+void octans_hid_set_stop_event(void *event) { stop_event = event; }
+
+int octans_hid_paused(void) {
+    return stop_event && WaitForSingleObject(stop_event, 0) == WAIT_OBJECT_0;
+}
+
+uint32_t octans_hid_wait(void *completion, uint32_t timeout) {
+    if (!completion) {
+        if (stop_event) return WaitForSingleObject(stop_event, timeout);
+        Sleep(timeout);
+        return WAIT_TIMEOUT;
+    }
+    if (!stop_event) return WaitForSingleObject(completion, timeout);
+    HANDLE events[] = {completion, stop_event};
+    return WaitForMultipleObjects(2, events, FALSE, timeout);
+}
+
 int octans_hid_open(const wchar_t *path, int want_write, int want_read, octans_hid_dev_t *out) {
     if (!path || !out) return -1;
     memset(out, 0, sizeof(*out));
@@ -16,6 +36,7 @@ int octans_hid_open(const wchar_t *path, int want_write, int want_read, octans_h
     out->h_out = INVALID_HANDLE_VALUE;
     out->h_read = INVALID_HANDLE_VALUE;
 
+    if (octans_hid_paused()) return -1;
     DWORD access = want_write ? (GENERIC_READ | GENERIC_WRITE) : 0;
     HANDLE hw = CreateFileW(path,
                             access,
@@ -26,7 +47,7 @@ int octans_hid_open(const wchar_t *path, int want_write, int want_read, octans_h
                             NULL);
     if (hw != INVALID_HANDLE_VALUE) {
         out->can_write = want_write ? 1 : 0;
-    } else if (want_write) {
+    } else if (want_write && !octans_hid_paused()) {
         /* Fallback to zero-access handle for Feature/caps reads on restricted nodes. */
         hw = CreateFileW(path,
                          0,
@@ -56,7 +77,7 @@ int octans_hid_open(const wchar_t *path, int want_write, int want_read, octans_h
         out->preparsed = preparsed;
     }
 
-    if (out->can_write && out->output_len > 0) {
+    if (out->can_write && out->output_len > 0 && !octans_hid_paused()) {
         HANDLE ho = CreateFileW(path,
                                 GENERIC_WRITE,
                                 FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -75,7 +96,7 @@ int octans_hid_open(const wchar_t *path, int want_write, int want_read, octans_h
         }
     }
 
-    if (want_read && out->input_len > 0) {
+    if (want_read && out->input_len > 0 && !octans_hid_paused()) {
         HANDLE hr = CreateFileW(path,
                                 GENERIC_READ,
                                 FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -135,7 +156,7 @@ int octans_hid_get_feature(octans_hid_dev_t *dev, uint8_t report_id, uint8_t *bu
     if (!dev || dev->h_write == INVALID_HANDLE_VALUE || !buf || len == 0) return -1;
     memset(buf, 0, len);
     buf[0] = report_id;
-    if (!HidD_GetFeature(dev->h_write, buf, (ULONG)len)) {
+    if (octans_hid_paused() || !HidD_GetFeature(dev->h_write, buf, (ULONG)len)) {
         dev->last_error = (int)GetLastError();
         return -1;
     }
@@ -146,7 +167,7 @@ int octans_hid_get_input_report(octans_hid_dev_t *dev, uint8_t report_id, uint8_
     if (!dev || dev->h_write == INVALID_HANDLE_VALUE || !buf || len == 0) return -1;
     memset(buf, 0, len);
     buf[0] = report_id;
-    if (!HidD_GetInputReport(dev->h_write, buf, (ULONG)len)) {
+    if (octans_hid_paused() || !HidD_GetInputReport(dev->h_write, buf, (ULONG)len)) {
         dev->last_error = (int)GetLastError();
         return -1;
     }
@@ -161,7 +182,7 @@ int octans_hid_set_feature(octans_hid_dev_t *dev, const uint8_t *buf, size_t len
     uint8_t tmp[1024];
     if (len > sizeof(tmp)) return -1;
     memcpy(tmp, buf, len);
-    if (!HidD_SetFeature(dev->h_write, tmp, (ULONG)len)) {
+    if (octans_hid_paused() || !HidD_SetFeature(dev->h_write, tmp, (ULONG)len)) {
         dev->last_error = (int)GetLastError();
         return -1;
     }
@@ -172,6 +193,7 @@ static int hid_write_overlapped(octans_hid_dev_t *dev, const uint8_t *buf, size_
     if (!dev || dev->h_out == INVALID_HANDLE_VALUE || !dev->h_out_event || !buf || len == 0) {
         return -1;
     }
+    if (octans_hid_paused()) return -1;
     ResetEvent(dev->h_out_event);
     OVERLAPPED ov;
     memset(&ov, 0, sizeof(ov));
@@ -186,7 +208,7 @@ static int hid_write_overlapped(octans_hid_dev_t *dev, const uint8_t *buf, size_
         dev->last_error = (int)err;
         return -1;
     }
-    DWORD rc = WaitForSingleObject(dev->h_out_event, timeout_ms > 0 ? timeout_ms : 250u);
+    DWORD rc = octans_hid_wait(dev->h_out_event, timeout_ms > 0 ? timeout_ms : 250u);
     if (rc == WAIT_OBJECT_0) {
         if (GetOverlappedResult(dev->h_out, &ov, &written, FALSE)) {
             return 0;
@@ -212,9 +234,9 @@ static int hid_write_output_impl(octans_hid_dev_t *dev, const uint8_t *buf, size
 
     if (intr_first) {
         if (hid_write_overlapped(dev, tmp, len, 250u) == 0) return 0;
-        if (HidD_SetOutputReport(dev->h_write, tmp, (ULONG)len)) return 0;
+        if (!octans_hid_paused() && HidD_SetOutputReport(dev->h_write, tmp, (ULONG)len)) return 0;
     } else {
-        if (HidD_SetOutputReport(dev->h_write, tmp, (ULONG)len)) return 0;
+        if (!octans_hid_paused() && HidD_SetOutputReport(dev->h_write, tmp, (ULONG)len)) return 0;
         if (hid_write_overlapped(dev, tmp, len, 250u) == 0) return 0;
     }
     dev->last_error = (int)GetLastError();
@@ -247,6 +269,7 @@ int octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *buf, size_t cap, uint3
     size_t read_len = dev->input_len > 0 ? dev->input_len : cap;
     if (read_len > cap) read_len = cap;
 
+    if (octans_hid_paused()) return -1;
     ResetEvent(dev->h_event);
     OVERLAPPED ov;
     memset(&ov, 0, sizeof(ov));
@@ -263,7 +286,7 @@ int octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *buf, size_t cap, uint3
         return -1;
     }
 
-    DWORD wait_rc = WaitForSingleObject(dev->h_event, timeout_ms > 0 ? timeout_ms : 1);
+    DWORD wait_rc = octans_hid_wait(dev->h_event, timeout_ms > 0 ? timeout_ms : 1);
     if (wait_rc == WAIT_OBJECT_0) {
         if (GetOverlappedResult(dev->h_read, &ov, &bytes_read, FALSE)) {
             return (int)bytes_read;

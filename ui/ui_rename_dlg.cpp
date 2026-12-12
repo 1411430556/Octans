@@ -327,6 +327,10 @@ static LRESULT CALLBACK RenameSheetProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             }
             return 0;
 
+        case WM_PRINTCLIENT:
+            if (st && wp) RenderRenameSheetToDC(*st, reinterpret_cast<HDC>(wp));
+            return 0;
+
         case WM_PAINT: {
             PAINTSTRUCT ps = {};
             HDC hdc = BeginPaint(hwnd, &ps);
@@ -496,7 +500,7 @@ bool ShowRenameAliasDialog(
         SetWindowLongPtrW(st.btn_save, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(ob));
     }
 
-    ShowWindow(hwnd, SW_SHOW);
+    FadePopup(hwnd, true);
     SetForegroundWindow(hwnd);
     InvalidateRect(hwnd, nullptr, FALSE);
     UpdateWindow(hwnd);
@@ -514,6 +518,7 @@ bool ShowRenameAliasDialog(
         DispatchMessageW(&msg);
     }
 
+    FadePopup(hwnd, false);
     st.rt.Reset();
     st.fmt_sub.Reset();
     st.fmt_title.Reset();

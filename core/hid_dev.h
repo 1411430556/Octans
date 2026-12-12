@@ -8,6 +8,13 @@
 extern "C" {
 #endif
 
+/* The desktop worker owns I/O. Its control window can interrupt waits without
+ * closing a handle on another thread. CLI processes leave this disabled. */
+void octans_hid_set_stop_event(void *event);
+int octans_hid_paused(void);
+/* Wait for a handle, or just delay if NULL. Suspend interrupts both. */
+uint32_t octans_hid_wait(void *handle, uint32_t timeout_ms);
+
 /**
  * Dual-handle Windows HID session.
  * Maintains separate control/write handle and OVERLAPPED read handle to prevent

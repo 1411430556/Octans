@@ -8,6 +8,7 @@
 #include <string.h>
 #include <wchar.h>
 #include "sony_h9.h"
+#include "../core/hid_dev.h"
 
 /* Sony vendor events carry an 8-bit sum from the vendor ID through the payload.
  * Search across unrelated messages, including a partial frame at either end. */
@@ -53,7 +54,7 @@ static int exchange(HANDLE port, uint8_t command, uint8_t id, octans_proto_readi
     uint8_t request[] = {1, 0, 0xfc, 8, 0x96, 0xc3, command, id, 1, 1, 0, 0};
     request[11] = octans_crc_sum_range(request, 4, 10);
     DWORD sent;
-    if (!WriteFile(port, request, sizeof(request), &sent, NULL) || sent != sizeof(request)) return -1;
+    if (octans_hid_paused() || !WriteFile(port, request, sizeof(request), &sent, NULL) || sent != sizeof(request)) return -1;
     uint8_t buf[128];
     size_t used = 0;
     ULONGLONG deadline = GetTickCount64() + 600;

@@ -6,9 +6,8 @@
 namespace octans_ui {
 
 /* Show the native borderless Settings window (General toggles + Interface Language).
- * Returns true if the caller menu and flyout panel should also dismiss (e.g. switching
- * from taskbar capsule back to tray-only mode so no stale window remains on another screen). */
-bool ShowSettingsDialog(HWND owner);
+ * Returns true when the calling menu should also close. */
+bool ShowSettingsDialog(HWND owner, const char *device_id = nullptr);
 
 /* Monitor captured when the user opens a ticket, or null if none is pending. */
 HMONITOR ConsumePendingFeedbackMonitor();

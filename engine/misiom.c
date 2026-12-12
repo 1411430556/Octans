@@ -14,6 +14,7 @@
 #include <wchar.h>
 
 #include "misiom.h"
+#include "../core/hid_dev.h"
 
 #define OCTANS_MISIOM_IOCTL 0x002214D3u
 
@@ -281,6 +282,7 @@ static void collect_candidates(const GUID *guid,
 }
 
 static int query_misiom_path(const octans_misiom_device_t *dev, const wchar_t *path, octans_proto_reading_t *out) {
+    if (octans_hid_paused()) return 0;
     HANDLE h = CreateFileW(
         path,
         GENERIC_READ | GENERIC_WRITE,
@@ -297,7 +299,7 @@ static int query_misiom_path(const octans_misiom_device_t *dev, const wchar_t *p
     octans_misiom_build_request(0x87u, 1, req);
 
     int ok = 0;
-    for (int attempt = 0; attempt < 2; ++attempt) {
+    for (int attempt = 0; attempt < 2 && !octans_hid_paused(); ++attempt) {
         memset(resp, 0, sizeof(resp));
         DWORD returned = 0;
         if (!DeviceIoControl(h, OCTANS_MISIOM_IOCTL, req, sizeof(req), resp, sizeof(resp), &returned, NULL)) {

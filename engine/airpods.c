@@ -6,6 +6,7 @@
 #include <devpropdef.h>
 
 #include "airpods.h"
+#include "../core/hid_dev.h"
 #include "../core/bluetooth.h"
 
 #include <stdio.h>
@@ -465,6 +466,7 @@ size_t octans_airpods_poll(octans_proto_reading_t *out, size_t max_count, uint64
     for (size_t i = 0; i < unit_count; ++i) {
         if (units[i].connected) ++connected_units;
     }
+    if (octans_hid_paused()) return 0;
     if (connected_units == 0u) {
         /* Nothing live-connected: keep the Bluetooth radio idle. */
         if (octans_ble_active()) octans_ble_stop();
@@ -485,7 +487,7 @@ size_t octans_airpods_poll(octans_proto_reading_t *out, size_t max_count, uint64
         for (int i = 0; i < 14; ++i) {
             octans_ble_apple_adv_t probe[8];
             if (octans_ble_snapshot(probe, 8) > 0u) break;
-            Sleep(150);
+            if (octans_hid_wait(NULL, 150) != WAIT_TIMEOUT) return 0;
         }
     }
 

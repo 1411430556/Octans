@@ -44,6 +44,8 @@ struct AboutState {
     float logical_h = 264.0f;
 
     AboutPhase phase = ABOUT_IDLE;
+    AboutPhase painted_phase = ABOUT_IDLE;
+    float expansion = 0, reveal = 1;
     int dl_percent = 0;
     float anim_dl_pct = 0.0f;
     float pulse_t = 0.0f;
@@ -125,6 +127,7 @@ static int HitTestAboutBtn(const AboutState &st, float x_dip, float y_dip) {
 }
 
 static bool NeedsAboutAnim(const AboutState &st) {
+    if (st.reveal < 1 || st.expansion != (st.phase == ABOUT_AVAILABLE ? 1.f : 0.f)) return true;
     if (IsPhaseAnimated(st.phase)) return true;
     for (int i = 0; i < 3; ++i) {
         float h_target = (st.hover_btn == (i + 1)) ? 1.0f : 0.0f;
@@ -150,18 +153,16 @@ static void EnsureAboutAnimTimer(AboutState &st) {
 
 static void UpdateAboutLayoutForPhase(AboutState &st, bool reposition_window) {
     bool wide = (st.phase == ABOUT_AVAILABLE);
-    st.logical_w = wide ? 412.0f : 376.0f;
-    st.logical_h = wide ? 352.0f : 264.0f;
-
-    st.card_rc = wide
-        ? MakeRect(20.0f, 102.0f, st.logical_w - 20.0f, 284.0f)
-        : MakeRect(20.0f, 102.0f, st.logical_w - 20.0f, 196.0f);
+    if (!reposition_window) st.expansion = wide ? 1.f : 0.f;
+    st.logical_w = 376 + 36 * st.expansion;
+    st.logical_h = 264 + 88 * st.expansion;
+    st.card_rc = MakeRect(20, 102, st.logical_w - 20, st.logical_h - 68);
     st.notes_rc = wide
         ? MakeRect(st.card_rc.left + 16.0f, st.card_rc.top + 50.0f,
                    st.card_rc.right - 14.0f, st.card_rc.bottom - 10.0f)
         : MakeRect(0.0f, 0.0f, 0.0f, 0.0f);
 
-    float btn_y = wide ? 298.0f : 210.0f;
+    float btn_y = st.logical_h - 54;
     st.sec_btn_rc   = MakeRect(20.0f, btn_y, 132.0f, btn_y + 34.0f);
     st.pri_btn_rc   = MakeRect(142.0f, btn_y, st.logical_w - 20.0f, btn_y + 34.0f);
     st.close_btn_rc = MakeRect(st.logical_w - 38.0f, 10.0f, st.logical_w - 10.0f, 38.0f);
@@ -881,6 +882,12 @@ static void RenderAboutToDC(AboutState &st, HDC target_dc, const RECT *override_
             rt->DrawLine(MakePt(st.card_rc.left + 12.0f, st.card_rc.top + 1.5f),
                          MakePt(st.card_rc.right - 12.0f, st.card_rc.top + 1.5f), b.Get(), 1.0f);
 
+            if (st.painted_phase != st.phase) {
+                st.painted_phase = st.phase;
+                st.reveal = 0;
+                EnsureAboutAnimTimer(st);
+            }
+            rt->PushAxisAlignedClip(st.card_rc, D2D1_ANTIALIAS_MODE_ALIASED);
             /* Card contents per update phase */
             if (st.phase == ABOUT_CHECKING || st.phase == ABOUT_VERIFYING) {
                 DrawCenteredHeadlineWithIcon(
@@ -1008,6 +1015,11 @@ static void RenderAboutToDC(AboutState &st, HDC target_dc, const RECT *override_
                              b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
 
+            if (st.reveal < 1) {
+                b->SetColor(HexColor(st.is_dark ? 0x2C2C31 : 0xFDFDFE, 1 - st.reveal));
+                rt->FillRoundedRectangle(crr, b.Get());
+            }
+            rt->PopAxisAlignedClip();
             /* Direct2D crisp footer buttons */
             DrawSecondaryButtonD2D(st, rt, b.Get());
             DrawPrimaryButtonD2D(st, rt, b.Get());
@@ -1138,6 +1150,13 @@ static LRESULT CALLBACK AboutSheetProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 st->qpc_last = now;
                 dt = ClampF(dt, 0.001f, 0.05f);
 
+                st->reveal = ClampF(st->reveal + dt * 7, 0, 1);
+                float goal = st->phase == ABOUT_AVAILABLE ? 1.f : 0.f;
+                if (st->expansion != goal) {
+                    st->expansion = LerpF(st->expansion, goal, 1 - expf(-dt * 20));
+                    if (fabsf(st->expansion - goal) < 0.004f) st->expansion = goal;
+                    UpdateAboutLayoutForPhase(*st, true);
+                }
                 if (IsPhaseAnimated(st->phase)) {
                     st->pulse_t += dt;
                 }
@@ -1347,6 +1366,9 @@ static LRESULT CALLBACK AboutSheetProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             }
             break;
 
+        case WM_PRINTCLIENT:
+            if (st) RenderAboutToDC(*st, reinterpret_cast<HDC>(wp));
+            return 0;
         case WM_PAINT: {
             PAINTSTRUCT ps = {};
             HDC hdc = BeginPaint(hwnd, &ps);
@@ -1469,7 +1491,7 @@ bool ShowAboutDialog(HWND owner, bool is_dark, const UpdateInfo *prefetched_upda
     DWORD corner = 2;
     DwmSetWindowAttribute(hwnd, 33, &corner, sizeof(corner));
 
-    ShowWindow(hwnd, SW_SHOW);
+    FadePopup(hwnd, true);
     SetForegroundWindow(hwnd);
     SetActiveWindow(hwnd);
     RepaintAbout(st);
@@ -1493,6 +1515,7 @@ bool ShowAboutDialog(HWND owner, bool is_dark, const UpdateInfo *prefetched_upda
         quit_wp = msg.wParam;
     }
 
+    FadePopup(hwnd, false);
     InterlockedExchange(&st.cancel_flag, 1);
     if (st.anim_running) {
         KillTimer(hwnd, TIMER_ABOUT_ANIM);

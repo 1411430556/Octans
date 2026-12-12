@@ -1,9 +1,9 @@
 {
-  "version": "2.1.7",
-  "notes": "Octans v2.1.7 新增任务栏位置调节、电量轮询间隔和设置里的「工单」入口，支持动感指尖天剑 Pro 2.4G 电量显示。修复全屏时电量胶囊遮挡、左移及右键后消失的问题，减少珂芝 K98 和因科特 G24 的重复查询。",
-  "sha256": "276C17B93D9BFD6DCA04AD42ED8883D6C57291E2C7F8E5F9FDAD458E95FA51EE",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.7/Octans-Setup-v2.1.7.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.7/Octans-Setup-v2.1.7.exe",
+  "version": "2.1.8",
+  "notes": "Octans v2.1.8 在电脑睡眠时暂停设备扫描，调整 Rainy75 一代、珂芝 K98 和 HI75 的查询，降低异常输入和闪灯风险。新增 VGN V98 Pro V4、雷柏 aesco A83 Air、狼途 T88 等设备适配。任务栏支持四种位置预设，Nebula 图标可以固定为白色。",
+  "sha256": "EB7B767C52E4B46AB66DC43961DF556481447AE101C178305198AEA50F3EA323",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.8/Octans-Setup-v2.1.8.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.8/Octans-Setup-v2.1.8.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }

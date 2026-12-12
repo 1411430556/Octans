@@ -182,6 +182,10 @@ void octans_proto_build_mchose_g7max(uint8_t report_id, uint8_t out64[64]);
 int octans_proto_parse_mchose_g7max(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_mchose_by_wireless(uint8_t out20[20]);
 int octans_proto_parse_mchose_by(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out);
+int octans_proto_parse_mchose_by_event(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_mchose_by_online_event(const uint8_t *buf, size_t len, int *out_connected);
+enum { FA09_DEFAULT, FA09_SKIP, FA09_MONKA };
+int octans_proto_fa09_policy(const octans_hid_info_t *info, const uint8_t *feature, size_t len);
 int octans_proto_is_b87_feature(const uint8_t *buf, size_t len);
 void octans_proto_build_leobog_20b(uint8_t out20[20]);
 int octans_proto_parse_leobog_20b(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
@@ -211,6 +215,15 @@ int octans_proto_poll_bytech_w8k(const proto_entry_t *e,
                                  octans_proto_reading_t *latest,
                                  int *initialized,
                                  int manual);
+int octans_proto_wob_event(const uint8_t *buf, size_t n, octans_proto_reading_t *out);
+int octans_proto_poll_wob(const proto_entry_t *e, const octans_hid_info_t *info,
+                          octans_hid_dev_t *dev, octans_proto_reading_t *out);
+int octans_proto_poll_by_fa09(const proto_entry_t *e,
+                              const octans_hid_info_t *info,
+                              octans_hid_dev_t *dev,
+                              octans_proto_reading_t *latest,
+                              int *initialized,
+                              int manual);
 void octans_proto_build_darmoshark_nordic(int wireless, uint8_t out64[64]);
 int octans_proto_parse_darmoshark_nordic(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_darmoshark_telink(uint8_t opcode, uint8_t out21[21]);
@@ -464,13 +477,20 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
 
 /** Exact USB IDs whose vendor protocol is incompatible with generic probes. */
 int octans_proto_skip_generic(uint16_t vid, uint16_t pid);
+void octans_proto_build_rainy75(uint8_t req[64]);
+int octans_proto_parse_rainy75(const uint8_t *p, size_t len, octans_proto_reading_t *out);
+int octans_proto_query_rainy75(const octans_hid_info_t *info, octans_proto_reading_t *out);
+int octans_proto_no_power_group(const octans_hid_info_t *info,
+                                 const octans_hid_info_t *all, size_t count);
+enum { RAINY_OTHER, RAINY_HOLD, RAINY_QUERY };
+int octans_proto_rainy75_guard(const octans_hid_info_t *info,
+                               const octans_hid_info_t *all, size_t count);
 int octans_proto_skip_generic_iface(const octans_hid_info_t *info);
 int octans_proto_should_mute_failed_wired_258a(const octans_hid_info_t *info,
                                                const octans_hid_info_t *ifaces,
                                                size_t iface_count);
 int octans_proto_is_barracuda_dongle(const octans_hid_info_t *info);
-void octans_proto_exclude_b87_receivers(const octans_hid_info_t *ifaces,
-                                        size_t count, uint8_t *excluded);
+void octans_proto_classify_fa09(const octans_hid_info_t *ifaces, size_t count, uint8_t *policy);
 int octans_proto_is_cx_fa09_receiver(const octans_hid_info_t *info);
 int octans_proto_cx_fa09_uses_interrupt_write(const octans_hid_info_t *info);
 

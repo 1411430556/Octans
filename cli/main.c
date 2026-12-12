@@ -98,8 +98,7 @@ static void print_devices_table(const octans_device_view_t *views, size_t count)
 
         char batt_str[16];
         if (v->battery_percent >= 0) {
-            snprintf(batt_str, sizeof(batt_str), "%s%d%%",
-                     v->is_estimated ? "~" : "", (int)v->battery_percent);
+            snprintf(batt_str, sizeof(batt_str), "%d%%", (int)v->battery_percent);
         } else {
             snprintf(batt_str, sizeof(batt_str), "--");
         }
@@ -183,7 +182,7 @@ static int run_discover(int debug_mode) {
     octans_hid_info_t ifaces[OCTANS_MAX_HID_IFACES];
     size_t n = octans_hid_enumerate(ifaces, OCTANS_MAX_HID_IFACES);
     uint8_t excluded[OCTANS_MAX_HID_IFACES];
-    octans_proto_exclude_b87_receivers(ifaces, n, excluded);
+    octans_proto_classify_fa09(ifaces, n, excluded);
     int group_hit[OCTANS_MAX_HID_IFACES];
     memset(group_hit, 0, sizeof(group_hit));
 
@@ -249,6 +248,8 @@ static int run_test_rule(const char *path_u8) {
 
     octans_hid_info_t ifaces[OCTANS_MAX_HID_IFACES];
     size_t n = octans_hid_enumerate(ifaces, OCTANS_MAX_HID_IFACES);
+    uint8_t policy[OCTANS_MAX_HID_IFACES];
+    octans_proto_classify_fa09(ifaces, n, policy);
     int any_ok = 0;
 
     for (size_t u = 0; u < rcount; ++u) {
@@ -256,7 +257,9 @@ static int run_test_rule(const char *path_u8) {
         int ok_this = 0;
         int saw_raw = 0;
         for (size_t i = 0; i < n; ++i) {
-            if (!octans_user_rule_matches_iface(&rules[u], &ifaces[i])) continue;
+            if (policy[i] == FA09_SKIP || octans_proto_no_power_group(&ifaces[i], ifaces, n) ||
+                octans_proto_rainy75_guard(&ifaces[i], ifaces, n) ||
+                !octans_user_rule_matches_iface(&rules[u], &ifaces[i])) continue;
             matched = 1;
             octans_proto_reading_t r;
             uint8_t raw[128];

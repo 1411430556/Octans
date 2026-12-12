@@ -248,15 +248,15 @@ int octans_engine_collect_diagnostics(octans_engine_t *eng,
     octans_tb_init(&tb, body, body_cap, NULL);
 
     HANDLE mutex = CreateMutexW(NULL, FALSE, L"Local\\OctansHidPollMutex");
-    DWORD lock = mutex ? WaitForSingleObject(mutex, 5000u) : WAIT_FAILED;
+    DWORD lock = mutex ? octans_hid_wait(mutex, 5000u) : WAIT_FAILED;
     int lock_ok = lock == WAIT_OBJECT_0 || lock == WAIT_ABANDONED;
 
     octans_hid_info_t ifaces[OCTANS_MAX_HID_IFACES];
     size_t n = octans_hid_enumerate(ifaces, OCTANS_MAX_HID_IFACES);
     octans_bt_battery_t bts[OCTANS_MAX_BT_DEVICES];
-    size_t bt_n = octans_bt_enumerate(bts, OCTANS_MAX_BT_DEVICES);
+    size_t bt_n = octans_hid_paused() ? 0 : octans_bt_enumerate(bts, OCTANS_MAX_BT_DEVICES);
     octans_xinput_battery_t xdev[OCTANS_MAX_XINPUT_SLOTS];
-    size_t x_n = octans_xinput_enumerate(xdev, OCTANS_MAX_XINPUT_SLOTS);
+    size_t x_n = octans_hid_paused() ? 0 : octans_xinput_enumerate(xdev, OCTANS_MAX_XINPUT_SLOTS);
     octans_device_view_t views[OCTANS_MAX_DEVICES];
     size_t loaded_rules = 0;
     int cache_ready = octans_diag_cache_ready(eng, &loaded_rules);
@@ -545,8 +545,8 @@ int octans_engine_collect_diagnostics(octans_engine_t *eng,
         octans_tb_printf(&tb, "[ble]\nlisten_ms=%d passive=1", listen_ms);
         if (!listen_ms && !watcher_active) {
             octans_tb_printf(&tb, " skipped=time_budget\n");
-        } else if (watcher_active || octans_ble_start() == 0) {
-            if (listen_ms > 0) Sleep((DWORD)listen_ms);
+        } else if (!octans_hid_paused() && (watcher_active || octans_ble_start() == 0)) {
+            if (listen_ms > 0) octans_hid_wait(NULL, (DWORD)listen_ms);
             octans_ble_apple_adv_t adv[16];
             size_t an = octans_ble_snapshot(adv, 16);
             octans_tb_printf(&tb, " total=%u apple=%u count=%zu\n",

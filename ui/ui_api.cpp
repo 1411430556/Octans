@@ -95,11 +95,117 @@ static void GetUiIniPath(wchar_t out_dir[MAX_PATH], wchar_t out_ini[MAX_PATH]) {
     }
 }
 
+static constexpr void CopyDisplayFields(DisplayPrefs &dst, const DisplayPrefs &src, unsigned mask) {
+    if (mask & DISP_MODE) dst.display_mode = src.display_mode;
+    if (mask & DISP_SCREEN) {
+        for (size_t i = 0; i < CCHDEVICENAME; ++i) dst.taskbar_display[i] = src.taskbar_display[i];
+    }
+    if (mask & DISP_POSITION) {
+        dst.capsule_anchor = src.capsule_anchor;
+        dst.capsule_position = src.capsule_position;
+    }
+    if (mask & DISP_NUMBERS) dst.capsule_numbers = src.capsule_numbers;
+    if (mask & DISP_BOLD) dst.capsule_bold = src.capsule_bold;
+    if (mask & DISP_BACKGROUND) dst.capsule_background = src.capsule_background;
+    if (mask & DISP_ROUNDNESS) dst.capsule_roundness = src.capsule_roundness;
+}
+
+static constexpr bool CheckDisplayOverrides() {
+    DisplayPrefs local, global;
+    local.display_mode = DISPLAY_MODE_TASKBAR_ONLY;
+    local.capsule_anchor = ANCHOR_CUSTOM;
+    local.capsule_position = 345678;
+    local.capsule_bold = true;
+    local.capsule_numbers = false;
+    local.taskbar_display[0] = L'B';
+    global.capsule_roundness = 25;
+    // A global bold change removes only the weight override.
+    unsigned fields = DISP_MODE | DISP_POSITION | DISP_BOLD | DISP_NUMBERS | DISP_SCREEN;
+    DisplayPrefs effective = global;
+    CopyDisplayFields(effective, local, fields & ~DISP_BOLD);
+    return effective.display_mode == DISPLAY_MODE_TASKBAR_ONLY && effective.taskbar_display[0] == L'B' &&
+           effective.capsule_position == 345678 && effective.capsule_anchor == ANCHOR_CUSTOM &&
+           !effective.capsule_bold && !effective.capsule_numbers && effective.capsule_roundness == 25 &&
+           global.display_mode == DISPLAY_MODE_TRAY_ONLY && global.capsule_numbers;
+}
+static_assert(CheckDisplayOverrides());
+
+static DeviceDisplay *FindDisplay(const char *id, bool create = false) {
+    if (!id || !*id) return nullptr;
+    DeviceDisplay *empty = nullptr;
+    for (auto &entry : g_state.displays) {
+        if (entry.mask && !strcmp(entry.id, id)) return &entry;
+        if (!entry.mask && !empty) empty = &entry;
+    }
+    if (!create || !empty) return nullptr;
+    *empty = {};
+    strncpy(empty->id, id, sizeof(empty->id) - 1);
+    return empty;
+}
+
+DisplayPrefs DisplayFor(const char *id) {
+    DisplayPrefs p = g_state;
+    if (auto *entry = FindDisplay(id)) CopyDisplayFields(p, entry->prefs, entry->mask);
+    if (p.display_mode != DISPLAY_MODE_TRAY_ONLY) EnsureDefaultTaskbarDisplay(p.taskbar_display);
+    return p;
+}
+
+// Store only explicit overrides. The device ID, not the transient slot, owns the row.
+static void StoreDisplay(const DeviceDisplay &entry) {
+    if (g_state.demo_hooks.on_action) return;
+    wchar_t dir[MAX_PATH] = {}, ini[MAX_PATH] = {}, key[64] = {}, value[160] = {};
+    GetUiIniPath(dir, ini);
+    if (dir[0]) CreateDirectoryW(dir, nullptr);
+    if (!MultiByteToWideChar(CP_UTF8, 0, entry.id, -1, key, 64)) return;
+    const auto &p = entry.prefs;
+    _snwprintf(value, 159, L"%u,%d,%d,%d,%d,%d,%d,%d,%ls", entry.mask,
+        static_cast<int>(p.display_mode), p.capsule_anchor, p.capsule_position, p.capsule_numbers,
+        p.capsule_bold, p.capsule_background, p.capsule_roundness, p.taskbar_display);
+    WritePrivateProfileStringW(L"DeviceDisplay", key, entry.mask ? value : nullptr, ini);
+}
+
+static void LoadDeviceDisplays(const wchar_t *ini) {
+    for (auto &entry : g_state.displays) entry = {};
+    wchar_t rows[4096] = {};
+    GetPrivateProfileSectionW(L"DeviceDisplay", rows, ARRAYSIZE(rows), ini);
+    for (wchar_t *row = rows, *next; *row; row = next) {
+        next = row + wcslen(row) + 1;
+        wchar_t *data = wcschr(row, L'=');
+        if (!data) continue;
+        *data++ = 0;
+        char id[64] = {};
+        if (!WideCharToMultiByte(CP_UTF8, 0, row, -1, id, sizeof(id), nullptr, nullptr)) continue;
+        int v[8] = {};
+        bool valid = true;
+        for (int &n : v) {
+            wchar_t *end = nullptr;
+            n = wcstol(data, &end, 10);
+            if (end == data || *end != L',' || n < 0) { valid = false; break; }
+            data = end + 1;
+        }
+        if (!valid || !v[0] || v[0] > static_cast<int>(DISP_ALL) || v[1] > 2 || v[3] > kPositionScale ||
+            v[7] > 100 || wcslen(data) >= CCHDEVICENAME) continue;
+        auto *entry = FindDisplay(id, true);
+        if (!entry) continue;
+        entry->mask = v[0];
+        auto &p = entry->prefs;
+        p.display_mode = static_cast<BatteryDisplayMode>(v[1]);
+        p.capsule_anchor = v[2] <= ANCHOR_LAST ? static_cast<CapsuleAnchor>(v[2]) : ANCHOR_AUTO;
+        p.capsule_position = v[3];
+        p.capsule_numbers = v[4] != 0;
+        p.capsule_bold = v[5] != 0;
+        p.capsule_background = v[6] != 0;
+        p.capsule_roundness = v[7];
+        wcscpy(p.taskbar_display, data);
+    }
+}
+
 static void LoadUiConfig() {
     wchar_t dir[MAX_PATH] = {};
     wchar_t ini[MAX_PATH] = {};
     GetUiIniPath(dir, ini);
 
+    LoadDeviceDisplays(ini);
     int poll_interval_seconds = static_cast<int>(GetPrivateProfileIntW(L"General", L"PollIntervalSeconds", 15, ini));
     if (poll_interval_seconds < 15) poll_interval_seconds = 15;
     if (poll_interval_seconds > 300) poll_interval_seconds = 300;
@@ -127,10 +233,21 @@ static void LoadUiConfig() {
     GetPrivateProfileStringW(L"UI", L"TaskbarDisplay", L"", g_state.taskbar_display, CCHDEVICENAME, ini);
     int raw_disp_mode = static_cast<int>(GetPrivateProfileIntW(L"UI", L"DisplayMode", -1, ini));
     g_state.display_mode = ResolveDisplayModeConfig(raw_disp_mode, g_state.taskbar_display[0] != L'\0');
-    g_state.capsule_fixed_pos = (GetPrivateProfileIntW(L"UI", L"CapsuleFixedPos", 0, ini) != 0);
-    g_state.capsule_fixed_pct = static_cast<int>(GetPrivateProfileIntW(L"UI", L"CapsuleFixedPct", 100, ini));
-    if (g_state.capsule_fixed_pct < 0) g_state.capsule_fixed_pct = 0;
-    if (g_state.capsule_fixed_pct > 100) g_state.capsule_fixed_pct = 100;
+    const UINT legacy_anchor = GetPrivateProfileIntW(L"UI", L"CapsuleFixedPos", 0, ini) ? ANCHOR_CUSTOM : ANCHOR_AUTO;
+    const UINT anchor = GetPrivateProfileIntW(L"UI", L"CapsuleAnchor", legacy_anchor, ini);
+    g_state.capsule_anchor = anchor <= ANCHOR_LAST ? static_cast<CapsuleAnchor>(anchor) : ANCHOR_AUTO;
+    g_state.nebula_white = GetPrivateProfileIntW(L"UI", L"NebulaWhite", 0, ini) != 0;
+    g_state.nebula_ink_step = g_state.nebula_white ? 4 : 0;
+    const int legacy = static_cast<int>(GetPrivateProfileIntW(L"UI", L"CapsuleFixedPct", 100, ini));
+    const int fallback = legacy < 0 ? 0 : legacy > 100 ? kPositionScale : legacy * (kPositionScale / 100);
+    g_state.capsule_position = static_cast<int>(GetPrivateProfileIntW(L"UI", L"CapsulePosition", fallback, ini));
+    g_state.capsule_numbers = GetPrivateProfileIntW(L"UI", L"CapsuleNumbers", 1, ini) != 0;
+    g_state.capsule_bold = GetPrivateProfileIntW(L"UI", L"CapsuleBold", 0, ini) != 0;
+    g_state.capsule_background = GetPrivateProfileIntW(L"UI", L"CapsuleBackground", 1, ini) != 0;
+    const int roundness = static_cast<int>(GetPrivateProfileIntW(L"UI", L"CapsuleRoundness", 100, ini));
+    g_state.capsule_roundness = roundness < 0 ? 0 : roundness > 100 ? 100 : roundness;
+    if (g_state.capsule_position < 0) g_state.capsule_position = 0;
+    if (g_state.capsule_position > kPositionScale) g_state.capsule_position = kPositionScale;
     if (g_state.display_mode != DISPLAY_MODE_TRAY_ONLY && !g_state.taskbar_display[0]) {
         EnsureDefaultTaskbarDisplay(g_state.taskbar_display);
     }
@@ -353,9 +470,17 @@ static void SaveUiConfig() {
     WritePrivateProfileStringW(L"UI", L"ThemeMode", buf, ini);
     _snwprintf(buf, 31, L"%d", static_cast<int>(g_state.display_mode));
     WritePrivateProfileStringW(L"UI", L"DisplayMode", buf, ini);
-    WritePrivateProfileStringW(L"UI", L"CapsuleFixedPos", g_state.capsule_fixed_pos ? L"1" : L"0", ini);
-    _snwprintf(buf, 31, L"%d", g_state.capsule_fixed_pct);
-    WritePrivateProfileStringW(L"UI", L"CapsuleFixedPct", buf, ini);
+    WritePrivateProfileStringW(L"UI", L"CapsuleFixedPos", g_state.capsule_anchor == ANCHOR_CUSTOM ? L"1" : L"0", ini);
+    _snwprintf(buf, 31, L"%d", static_cast<int>(g_state.capsule_anchor));
+    WritePrivateProfileStringW(L"UI", L"CapsuleAnchor", buf, ini);
+    WritePrivateProfileStringW(L"UI", L"NebulaWhite", g_state.nebula_white ? L"1" : L"0", ini);
+    _snwprintf(buf, 31, L"%d", g_state.capsule_position);
+    WritePrivateProfileStringW(L"UI", L"CapsulePosition", buf, ini);
+    WritePrivateProfileStringW(L"UI", L"CapsuleNumbers", g_state.capsule_numbers ? L"1" : L"0", ini);
+    WritePrivateProfileStringW(L"UI", L"CapsuleBold", g_state.capsule_bold ? L"1" : L"0", ini);
+    WritePrivateProfileStringW(L"UI", L"CapsuleBackground", g_state.capsule_background ? L"1" : L"0", ini);
+    _snwprintf(buf, 31, L"%d", g_state.capsule_roundness);
+    WritePrivateProfileStringW(L"UI", L"CapsuleRoundness", buf, ini);
     WritePrivateProfileStringW(L"UI", L"TaskbarDisplay", g_state.taskbar_display, ini);
     WritePrivateProfileStringW(L"UI", L"Language", GetLanguageCode(g_state.language), ini);
     _snwprintf(buf, 31, L"%llu", static_cast<unsigned long long>(g_state.last_update_check_sec));
@@ -771,6 +896,10 @@ void ActionTriggerFullScan() {
 void ActionRemoveDevice(const char *device_id) {
     if (!device_id || !device_id[0]) return;
 
+    if (auto *entry = FindDisplay(device_id)) {
+        entry->mask = 0;
+        StoreDisplay(*entry);
+    }
     /* Record in hidden list so routine background polls do not resurrect it until full scan */
     if (!IsDeviceHidden(g_state, device_id) && g_state.hidden_count < MAX_DEVICES) {
         strncpy(g_state.hidden_ids[g_state.hidden_count], device_id, 63);
@@ -896,44 +1025,14 @@ void ActionSetDeviceStyle(const char *device_id, int style_or_reset) {
             g_state.style_overrides[g_state.style_override_count].style = 0;
         }
     } else {
-        size_t slot = (found >= 0)
-            ? static_cast<size_t>(found)
-            : ((g_state.style_override_count < MAX_DEVICES) ? g_state.style_override_count++ : 0);
+        if (found < 0 && g_state.style_override_count >= MAX_DEVICES) return;
+        size_t slot = found >= 0 ? static_cast<size_t>(found) : g_state.style_override_count++;
         strncpy(g_state.style_overrides[slot].id, device_id, 63);
         g_state.style_overrides[slot].id[63] = '\0';
         g_state.style_overrides[slot].style = static_cast<uint8_t>(style_or_reset);
     }
 
-    bool promoted_to_global = false;
-    if (style_or_reset >= 0 && style_or_reset <= 3 && g_state.device_count > 0) {
-        TrayStyle target = static_cast<TrayStyle>(style_or_reset);
-        bool all_match = true;
-        for (size_t i = 0; i < g_state.device_count && i < MAX_DEVICES; ++i) {
-            if (GetEffectiveDeviceStyle(g_state, g_state.devices[i].id) != target) {
-                all_match = false;
-                break;
-            }
-        }
-        if (all_match) {
-            promoted_to_global = true;
-            g_state.tray_style = target;
-            g_state.style_override_count = 0;
-            for (size_t i = 0; i < MAX_DEVICES; ++i) {
-                g_state.style_overrides[i].id[0] = '\0';
-                g_state.style_overrides[i].style = 0;
-            }
-            if (g_state.demo_hooks.on_action == nullptr) {
-                wchar_t dir[MAX_PATH] = {};
-                wchar_t ini[MAX_PATH] = {};
-                GetUiIniPath(dir, ini);
-                if (dir[0]) CreateDirectoryW(dir, nullptr);
-                WritePrivateProfileStringW(L"DeviceStyles", nullptr, nullptr, ini);
-            }
-            SaveUiConfig();
-        }
-    }
-
-    if (!promoted_to_global && g_state.demo_hooks.on_action == nullptr) {
+    if (g_state.demo_hooks.on_action == nullptr) {
         wchar_t dir[MAX_PATH] = {};
         wchar_t ini[MAX_PATH] = {};
         GetUiIniPath(dir, ini);
@@ -977,9 +1076,8 @@ void ActionSetDeviceScale(const char *device_id, float scale_or_reset) {
         }
     } else {
         float clamped = ClampF(scale_or_reset, 0.0f, kMaxTrayScale);
-        size_t slot = (found >= 0)
-            ? static_cast<size_t>(found)
-            : ((g_state.scale_override_count < MAX_DEVICES) ? g_state.scale_override_count++ : 0);
+        if (found < 0 && g_state.scale_override_count >= MAX_DEVICES) return;
+        size_t slot = found >= 0 ? static_cast<size_t>(found) : g_state.scale_override_count++;
         strncpy(g_state.scale_overrides[slot].id, device_id, 63);
         g_state.scale_overrides[slot].id[63] = '\0';
         g_state.scale_overrides[slot].scale = clamped;
@@ -1345,41 +1443,63 @@ void ActionSetThemeMode(ThemeMode mode) {
     }
 }
 
-void ActionSetDisplayMode(BatteryDisplayMode mode) {
-    if (static_cast<uint8_t>(mode) > static_cast<uint8_t>(DISPLAY_MODE_BOTH)) {
-        mode = DISPLAY_MODE_TRAY_ONLY;
-    }
-    bool display_filled = false;
-    if (mode != DISPLAY_MODE_TRAY_ONLY && !g_state.taskbar_display[0]) {
-        EnsureDefaultTaskbarDisplay(g_state.taskbar_display);
-        display_filled = true;
-    }
-    if (g_state.display_mode == mode && !display_filled) return;
-    g_state.display_mode = mode;
-    SaveUiConfig();
-    TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
+static void SyncDisplay() {
+    TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count,
+                g_state.tray_style, g_state.tray_scale);
 }
 
-void ActionSetTaskbarDisplay(const wchar_t *display) {
-    if (!display || !display[0]) {
-        ActionSetDisplayMode(DISPLAY_MODE_TRAY_ONLY);
-        return;
-    }
-    if (wcscmp(g_state.taskbar_display, display) == 0) return;
-    wcsncpy(g_state.taskbar_display, display, CCHDEVICENAME - 1);
-    g_state.taskbar_display[CCHDEVICENAME - 1] = L'\0';
+void SetNebulaWhite(bool white) {
+    if (g_state.nebula_white == white) return;
+    g_state.nebula_white = white;
     SaveUiConfig();
-    TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
 }
 
-void ActionSetCapsuleFixedPos(bool enabled, int pct) {
-    if (pct < 0) pct = 0;
-    if (pct > 100) pct = 100;
-    if (g_state.capsule_fixed_pos == enabled && g_state.capsule_fixed_pct == pct) return;
-    g_state.capsule_fixed_pos = enabled;
-    g_state.capsule_fixed_pct = pct;
-    SaveUiConfig();
-    PreviewTaskbarPosition(-1);
+// Bound the number of Explorer icon updates independently of the display frame rate.
+void PreviewNebulaInk(float amount) {
+    int step = static_cast<int>(roundf(ClampF(amount, 0.f, 1.f) * 4));
+    if (g_state.nebula_ink_step == step) return;
+    g_state.nebula_ink_step = step;
+    for (size_t i = 0; i < g_state.pinned_count; ++i) {
+        if (GetEffectiveDeviceStyle(g_state, g_state.pinned_ids[i]) == TRAY_STYLE_NEBULA) {
+            SyncDisplay();
+            break;
+        }
+    }
+}
+
+void ResetDeviceDisplay(const char *id) {
+    if (auto *entry = FindDisplay(id)) {
+        if (entry->mask & DISP_POSITION) SetTaskbarPositionTarget(nullptr);
+        entry->mask = 0;
+        StoreDisplay(*entry);
+        SyncDisplay();
+    }
+}
+
+void ApplyDisplay(const char *id, const DisplayPrefs &prefs, unsigned fields) {
+    if (id && *id) {
+        auto *entry = FindDisplay(id, true);
+        if (!entry) return;
+        if (fields & DISP_POSITION) SetTaskbarPositionTarget(id);
+        entry->mask |= fields;
+        CopyDisplayFields(entry->prefs, prefs, fields);
+        StoreDisplay(*entry);
+        if (!IsDevicePinned(g_state, id)) {
+            ActionTogglePinDevice(id);
+            return;
+        }
+    } else {
+        if (fields & DISP_POSITION) SetTaskbarPositionTarget(nullptr);
+        CopyDisplayFields(g_state, prefs, fields);
+        if (g_state.display_mode != DISPLAY_MODE_TRAY_ONLY) EnsureDefaultTaskbarDisplay(g_state.taskbar_display);
+        for (auto &entry : g_state.displays) {
+            if (!(entry.mask & fields)) continue;
+            entry.mask &= ~fields;
+            StoreDisplay(entry);
+        }
+        SaveUiConfig();
+    }
+    SyncDisplay();
 }
 
 void ActionSetLanguage(UiLanguage lang) {
@@ -1432,6 +1552,7 @@ void ActionRequestQuit() {
 void ActionSetDemoHooks(const DemoMenuHooks *hooks) {
     if (hooks) {
         g_state.demo_hooks = *hooks;
+        for (auto &entry : g_state.displays) entry = {};
         g_state.is_scanning = false;
         g_state.scan_phase = SCAN_IDLE;
         g_state.initial_scan_done = true;
@@ -1524,7 +1645,7 @@ void ActionTaskbarRightClick(int screen_x, int screen_y, const char *device_id) 
 }
 
 void ActionTaskbarAvailabilityChanged() {
-    if (g_state.host_hwnd && g_state.display_mode != DISPLAY_MODE_TRAY_ONLY) {
+    if (g_state.host_hwnd) {
         PostMessageW(g_state.host_hwnd, WM_APP_TASKBAR_STATE_CHANGED, 0, 0);
     }
 }
@@ -1624,6 +1745,16 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_APP_TRAY_CALLBACK: {
             UINT ev = LOWORD(lp);
             UINT clicked_uid = HIWORD(lp);
+            if (ev == WM_MOUSEMOVE || ev == NIN_POPUPOPEN) {
+                WatchTrayPress(clicked_uid);
+                return 0;
+            }
+            if (ev == WM_LBUTTONDOWN) {
+                int idx = TrayFindDeviceIndexForUid(clicked_uid);
+                if (idx >= 0) ArmDeviceDrag(g_state.devices[idx].id, true);
+                return 0;
+            }
+            if (ev == NIN_SELECT && ConsumeDeviceDragClick(true)) return 0;
             /* NOTIFYICON_VERSION_4 emits both WM_LBUTTONUP and NIN_SELECT on one click;
              * handle only the canonical v4 NIN_SELECT / NIN_KEYSELECT to avoid instant open+close. */
             if (ev == NIN_SELECT || ev == NIN_KEYSELECT) {
@@ -1750,7 +1881,7 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     g_state.is_dark = dark;
                     PanelOnThemeChanged(dark);
                 }
-            } else if (wp != SPI_SETWORKAREA || g_state.display_mode == DISPLAY_MODE_TRAY_ONLY || !g_state.taskbar_display[0]) {
+            } else if (wp != SPI_SETWORKAREA || !IsTaskbarBatteryActive()) {
                 return 0;
             }
             TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);

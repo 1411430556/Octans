@@ -12,7 +12,9 @@ void PanelShutdown();
 void PanelShow(int anchor_x, int anchor_y, bool toggle_if_visible = false);
 
 /* Dismiss floating panel with smooth exit transition. */
-void PanelHide();
+void PanelHide(bool shared_clock = false);
+// Settings owns the common dismissal clock while the whole stack fades.
+void PanelDismissFrame(float progress);
 
 /* True if panel is currently visible (and not dismissing). */
 bool PanelIsVisible();
