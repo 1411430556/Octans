@@ -753,7 +753,7 @@ static HICON RenderTrayIcon(
                 D2D1_COLOR_F glyph_ink = IsDeviceMuted(*dev)
                     ? (tb_dark ? HexColor(0xAEAEB2, 0.68f) : HexColor(0x78808D, 0.72f))
                     : (tb_dark ? HexColor(0xF2F4F8, 0.94f) : HexColor(0x464E5C, 0.90f));
-                const float white = 0.25f * GetState().nebula_ink_step;
+                const float white = 0.25f * NebulaInkStep(dev->id);
                 glyph_ink.r = LerpF(glyph_ink.r, 1.f, white);
                 glyph_ink.g = LerpF(glyph_ink.g, 1.f, white);
                 glyph_ink.b = LerpF(glyph_ink.b, 1.f, white);
@@ -970,7 +970,7 @@ static bool EnsureTraySlotIcon(
     int k_style = static_cast<int>(style);
     int k_size  = static_cast<int>(roundf(ClampF(tray_scale, 0.0f, kMaxTrayScale) * 100.0f));
     int k_dark  = tb_dark ? 1 : 0;
-    if (style == TRAY_STYLE_NEBULA && dev) k_dark += 2 * GetState().nebula_ink_step;
+    if (style == TRAY_STYLE_NEBULA && dev) k_dark += 2 * NebulaInkStep(dev->id);
 
     bool icon_dirty = (!slot.hicon ||
                        slot.sig_kind != k_kind || slot.sig_pct != k_pct ||
@@ -1233,13 +1233,17 @@ void TraySyncAll(
     TaskbarBatteryView taskbar_items[MAX_DEVICES] = {};
     BatteryDisplayMode modes[MAX_DEVICES] = {};
     bool dirty[MAX_DEVICES] = {};
+    bool device_dark[MAX_DEVICES] = {};
+    const bool system_dark = st.theme_mode == THEME_MODE_SYSTEM ? tb_dark : SystemTaskbarDarkMode();
     size_t on_bar = 0;
     for (size_t s = 0; s < matched_count; ++s) {
         const auto &dev = devices[matched[s]];
         BuildPinnedDeviceTooltip(tips[s], 128, dev);
+        const auto prefs = DisplayFor(dev.id);
+        modes[s] = prefs.display_mode;
+        device_dark[s] = prefs.theme_mode == THEME_MODE_SYSTEM ? system_dark : prefs.theme_mode == THEME_MODE_DARK;
         dirty[s] = EnsureTraySlotIcon(s, dev.id, &dev, GetEffectiveDeviceStyle(st, dev.id),
-                                      GetEffectiveDeviceScale(st, dev.id), icon_px, tb_dark);
-        modes[s] = DisplayFor(dev.id).display_mode;
+                                      GetEffectiveDeviceScale(st, dev.id), icon_px, device_dark[s]);
         if (modes[s] != DISPLAY_MODE_TRAY_ONLY)
             taskbar_items[on_bar++] = {g_tray.slots[s].hicon, &dev, tips[s]};
     }
@@ -1254,7 +1258,7 @@ void TraySyncAll(
             DetachTraySlotFromShell(s);
         } else {
             UpsertTraySlot(s, dev.id, &dev, tips[s], GetEffectiveDeviceStyle(st, dev.id),
-                           GetEffectiveDeviceScale(st, dev.id), icon_px, tb_dark, dirty[s]);
+                           GetEffectiveDeviceScale(st, dev.id), icon_px, device_dark[s], dirty[s]);
         }
     }
 }

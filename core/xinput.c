@@ -55,6 +55,10 @@ int octans_xinput_map_battery(uint8_t type, uint8_t level, int *out_pct, int *ou
 }
 
 size_t octans_xinput_enumerate(octans_xinput_battery_t *out, size_t max_count) {
+    return octans_xinput_enumerate_except(out, max_count, 0);
+}
+
+size_t octans_xinput_enumerate_except(octans_xinput_battery_t *out, size_t max_count, unsigned skip_slots) {
     if (!out || max_count == 0) return 0;
 
     HMODULE mod = LoadLibraryW(L"xinput1_4.dll");
@@ -74,6 +78,7 @@ size_t octans_xinput_enumerate(octans_xinput_battery_t *out, size_t max_count) {
 
     size_t count = 0;
     for (DWORD slot = 0; slot < OCTANS_MAX_XINPUT_SLOTS && count < max_count; ++slot) {
+        if (skip_slots & (1u << slot)) continue;
         octans_xinput_batt_info_t bi;
         memset(&bi, 0, sizeof(bi));
         if (u.fn(slot, OCTANS_XINPUT_BATTERY_DEVTYPE_GAMEPAD, &bi) != ERROR_SUCCESS) {

@@ -7,6 +7,8 @@
 #include "frame.h"
 #include "../core/hid_enum.h"
 
+#include "merge.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -88,7 +90,8 @@ octans_device_kind_t octans_hidpp_map_kind(uint8_t dev_type);
  * Poll all Logitech HID++ devices in `ifaces[0..iface_count-1]`.
  * Appends discovered device readings to `out[0..max_out-1]`; returns count appended.
  */
-size_t octans_hidpp_poll_all(const octans_hid_info_t *ifaces,
+size_t octans_hidpp_poll_all(const octans_merge_state_t *schedule,
+                             const octans_hid_info_t *ifaces,
                              size_t iface_count,
                              octans_proto_reading_t *out,
                              size_t max_out);

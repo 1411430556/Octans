@@ -96,6 +96,10 @@ static void GetUiIniPath(wchar_t out_dir[MAX_PATH], wchar_t out_ini[MAX_PATH]) {
 }
 
 static constexpr void CopyDisplayFields(DisplayPrefs &dst, const DisplayPrefs &src, unsigned mask) {
+    if (mask & DISP_TRANSPARENCY) dst.capsule_transparency = src.capsule_transparency;
+    if (mask & DISP_THEME) dst.theme_mode = src.theme_mode;
+    if (mask & DISP_INK) dst.nebula_white = src.nebula_white;
+    if (mask & DISP_POLL) dst.poll_interval_seconds = src.poll_interval_seconds;
     if (mask & DISP_MODE) dst.display_mode = src.display_mode;
     if (mask & DISP_SCREEN) {
         for (size_t i = 0; i < CCHDEVICENAME; ++i) dst.taskbar_display[i] = src.taskbar_display[i];
@@ -150,6 +154,25 @@ DisplayPrefs DisplayFor(const char *id) {
     return p;
 }
 
+bool HasCustomField(unsigned field) {
+    for (const auto &entry : g_state.displays) if (entry.mask & field) return true;
+    return false;
+}
+
+bool DeviceDark(const char *id) {
+    const auto *entry = FindDisplay(id);
+    if (!entry || !(entry->mask & DISP_THEME)) return g_state.is_dark;
+    const auto mode = entry->prefs.theme_mode;
+    return mode == THEME_MODE_SYSTEM ? g_state.system_dark : mode == THEME_MODE_DARK;
+}
+
+int NebulaInkStep(const char *id) {
+    if (g_state.nebula_ink_step >= 0 && (!g_state.ink_preview_id[0] || !strcmp(g_state.ink_preview_id, id)))
+        return g_state.nebula_ink_step;
+    const auto *entry = FindDisplay(id);
+    return (entry && (entry->mask & DISP_INK) ? entry->prefs.nebula_white : g_state.nebula_white) ? 4 : 0;
+}
+
 // Store only explicit overrides. The device ID, not the transient slot, owns the row.
 static void StoreDisplay(const DeviceDisplay &entry) {
     if (g_state.demo_hooks.on_action) return;
@@ -158,10 +181,11 @@ static void StoreDisplay(const DeviceDisplay &entry) {
     if (dir[0]) CreateDirectoryW(dir, nullptr);
     if (!MultiByteToWideChar(CP_UTF8, 0, entry.id, -1, key, 64)) return;
     const auto &p = entry.prefs;
-    _snwprintf(value, 159, L"%u,%d,%d,%d,%d,%d,%d,%d,%ls", entry.mask,
+    const unsigned display_mask = entry.mask & DISP_ALL;
+    _snwprintf(value, 159, L"%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%ls", display_mask,
         static_cast<int>(p.display_mode), p.capsule_anchor, p.capsule_position, p.capsule_numbers,
-        p.capsule_bold, p.capsule_background, p.capsule_roundness, p.taskbar_display);
-    WritePrivateProfileStringW(L"DeviceDisplay", key, entry.mask ? value : nullptr, ini);
+        p.capsule_bold, p.capsule_background, p.capsule_roundness, p.capsule_transparency, p.theme_mode, p.nebula_white, p.taskbar_display);
+    WritePrivateProfileStringW(L"DeviceDisplay", key, display_mask ? value : nullptr, ini);
 }
 
 static void LoadDeviceDisplays(const wchar_t *ini) {
@@ -175,15 +199,19 @@ static void LoadDeviceDisplays(const wchar_t *ini) {
         *data++ = 0;
         char id[64] = {};
         if (!WideCharToMultiByte(CP_UTF8, 0, row, -1, id, sizeof(id), nullptr, nullptr)) continue;
-        int v[8] = {};
+        // v2.1.8 stored eight integers followed by the Windows display name.
+        int v[11] = {};
         bool valid = true;
+        size_t fields = 0;
         for (int &n : v) {
+            if (fields == 8 && !wcschr(data, L',')) break;
+            ++fields;
             wchar_t *end = nullptr;
             n = wcstol(data, &end, 10);
             if (end == data || *end != L',' || n < 0) { valid = false; break; }
             data = end + 1;
         }
-        if (!valid || !v[0] || v[0] > static_cast<int>(DISP_ALL) || v[1] > 2 || v[3] > kPositionScale ||
+        if (!valid || v[8] > 100 || v[9] > 2 || v[10] > 1 || !v[0] || v[0] > static_cast<int>(DISP_ALL) || v[1] > 2 || v[3] > kPositionScale ||
             v[7] > 100 || wcslen(data) >= CCHDEVICENAME) continue;
         auto *entry = FindDisplay(id, true);
         if (!entry) continue;
@@ -196,7 +224,24 @@ static void LoadDeviceDisplays(const wchar_t *ini) {
         p.capsule_bold = v[5] != 0;
         p.capsule_background = v[6] != 0;
         p.capsule_roundness = v[7];
+        p.capsule_transparency = v[8];
+        p.theme_mode = static_cast<ThemeMode>(v[9]);
+        p.nebula_white = v[10] != 0;
         wcscpy(p.taskbar_display, data);
+    }
+    GetPrivateProfileSectionW(L"DevicePoll", rows, ARRAYSIZE(rows), ini);
+    for (wchar_t *row = rows, *next; *row; row = next) {
+        next = row + wcslen(row) + 1;
+        wchar_t *value = wcschr(row, L'=');
+        if (!value) continue;
+        *value++ = 0;
+        int seconds = _wtoi(value);
+        char id[64] = {};
+        if (seconds < 15 || seconds > 300 || !WideCharToMultiByte(CP_UTF8, 0, row, -1, id, 64, nullptr, nullptr)) continue;
+        if (auto *entry = FindDisplay(id, true)) {
+            entry->mask |= DISP_POLL;
+            entry->prefs.poll_interval_seconds = seconds;
+        }
     }
 }
 
@@ -227,7 +272,7 @@ static void LoadUiConfig() {
     GetPrivateProfileStringW(L"UI", L"PanelPosY", L"0", pos_w, 32, ini);
     g_state.custom_panel_y = _wtoi(pos_w);
 
-    g_state.auto_check_updates = (GetPrivateProfileIntW(L"UI", L"AutoCheckUpdates", 0, ini) != 0);
+    g_state.auto_check_updates = (GetPrivateProfileIntW(L"UI", L"AutoCheckUpdates", 1, ini) != 0);
     g_state.theme_mode = ResolveThemeModeConfig(static_cast<int>(GetPrivateProfileIntW(L"UI", L"ThemeMode", 0, ini)));
     g_state.is_dark = ResolveEffectiveDarkMode(g_state.theme_mode);
     GetPrivateProfileStringW(L"UI", L"TaskbarDisplay", L"", g_state.taskbar_display, CCHDEVICENAME, ini);
@@ -237,7 +282,10 @@ static void LoadUiConfig() {
     const UINT anchor = GetPrivateProfileIntW(L"UI", L"CapsuleAnchor", legacy_anchor, ini);
     g_state.capsule_anchor = anchor <= ANCHOR_LAST ? static_cast<CapsuleAnchor>(anchor) : ANCHOR_AUTO;
     g_state.nebula_white = GetPrivateProfileIntW(L"UI", L"NebulaWhite", 0, ini) != 0;
-    g_state.nebula_ink_step = g_state.nebula_white ? 4 : 0;
+    g_state.nebula_ink_step = -1;
+    g_state.system_dark = DetectSystemDarkMode();
+    UINT transparency = GetPrivateProfileIntW(L"UI", L"CapsuleTransparency", 0, ini);
+    g_state.capsule_transparency = transparency <= 100 ? static_cast<int>(transparency) : 0;
     const int legacy = static_cast<int>(GetPrivateProfileIntW(L"UI", L"CapsuleFixedPct", 100, ini));
     const int fallback = legacy < 0 ? 0 : legacy > 100 ? kPositionScale : legacy * (kPositionScale / 100);
     g_state.capsule_position = static_cast<int>(GetPrivateProfileIntW(L"UI", L"CapsulePosition", fallback, ini));
@@ -481,6 +529,8 @@ static void SaveUiConfig() {
     WritePrivateProfileStringW(L"UI", L"CapsuleBackground", g_state.capsule_background ? L"1" : L"0", ini);
     _snwprintf(buf, 31, L"%d", g_state.capsule_roundness);
     WritePrivateProfileStringW(L"UI", L"CapsuleRoundness", buf, ini);
+    _snwprintf(buf, 31, L"%d", g_state.capsule_transparency);
+    WritePrivateProfileStringW(L"UI", L"CapsuleTransparency", buf, ini);
     WritePrivateProfileStringW(L"UI", L"TaskbarDisplay", g_state.taskbar_display, ini);
     WritePrivateProfileStringW(L"UI", L"Language", GetLanguageCode(g_state.language), ini);
     _snwprintf(buf, 31, L"%llu", static_cast<unsigned long long>(g_state.last_update_check_sec));
@@ -806,6 +856,7 @@ static void CommitDeviceSnapshotNow(const octans_device_view_t *devices, size_t 
     g_state.refresh_pending = false;
 
     FilterAndStoreDevices(devices, count);
+    if (g_state.active_settings_hwnd) PostMessageW(g_state.active_settings_hwnd, WM_APP_SETTINGS_CONTENT, 0, 0);
     PanelOnDevicesChanged(g_state.devices, g_state.device_count);
     TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
     if (g_state.active_menu_hwnd && IsWindow(g_state.active_menu_hwnd)) {
@@ -897,6 +948,13 @@ void ActionRemoveDevice(const char *device_id) {
     if (!device_id || !device_id[0]) return;
 
     if (auto *entry = FindDisplay(device_id)) {
+        if ((entry->mask & DISP_POLL) && !g_state.demo_hooks.on_action) {
+            wchar_t dir[MAX_PATH] = {}, ini[MAX_PATH] = {}, key[64] = {};
+            GetUiIniPath(dir, ini);
+            if (MultiByteToWideChar(CP_UTF8, 0, device_id, -1, key, 64))
+                WritePrivateProfileStringW(L"DevicePoll", key, nullptr, ini);
+            if (g_state.request_background_refresh) g_state.request_background_refresh(g_state.backend_ctx);
+        }
         entry->mask = 0;
         StoreDisplay(*entry);
     }
@@ -1050,6 +1108,7 @@ void ActionSetDeviceStyle(const char *device_id, int style_or_reset) {
         }
     }
 
+    if (g_state.active_settings_hwnd) PostMessageW(g_state.active_settings_hwnd, WM_APP_SETTINGS_CONTENT, 0, 0);
     PanelOnStyleChanged();
     TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
 }
@@ -1341,14 +1400,6 @@ void ActionSavePanelPosition(int x, int y) {
     SaveUiConfig();
 }
 
-void ActionResetPanelPosition() {
-    if (!g_state.has_custom_panel_pos) return;
-    g_state.has_custom_panel_pos = false;
-    g_state.custom_panel_x = 0;
-    g_state.custom_panel_y = 0;
-    SaveUiConfig();
-}
-
 static DWORD WINAPI BgUpdateWorkerProc(LPVOID param) {
     (void)param;
     UpdateInfo info = {};
@@ -1399,24 +1450,29 @@ void ActionToggleAutoCheckUpdates() {
     }
 }
 
-void ActionSetPollIntervalSeconds(int seconds) {
-    if (seconds < 15) seconds = 15;
-    if (seconds > 300) seconds = 300;
-    if (g_state.poll_interval_seconds == seconds) return;
-
-    wchar_t dir[MAX_PATH] = {};
-    wchar_t ini[MAX_PATH] = {};
-    wchar_t value[16] = {};
+void ActionSetPollIntervalSeconds(int seconds, const char *id) {
+    if (seconds < 15 || seconds > 300) return;
+    wchar_t dir[MAX_PATH] = {}, ini[MAX_PATH] = {}, key[64] = {}, value[16] = {};
     GetUiIniPath(dir, ini);
     if (dir[0]) CreateDirectoryW(dir, nullptr);
     _snwprintf(value, ARRAYSIZE(value) - 1, L"%d", seconds);
-    if (!WritePrivateProfileStringW(L"General", L"PollIntervalSeconds", value, ini)) return;
-    g_state.poll_interval_seconds = seconds;
-    if (g_state.request_background_refresh) {
-        g_state.request_background_refresh(g_state.backend_ctx);
-    } else if (g_state.ops.request_refresh) {
-        g_state.ops.request_refresh(g_state.backend_ctx);
+    const bool demo = g_state.demo_hooks.on_action != nullptr;
+    if (id && *id) {
+        auto *entry = FindDisplay(id, true);
+        if (!entry || ((entry->mask & DISP_POLL) && entry->prefs.poll_interval_seconds == seconds)) return;
+        if (!MultiByteToWideChar(CP_UTF8, 0, id, -1, key, 64)) return;
+        if (!demo && !WritePrivateProfileStringW(L"DevicePoll", key, value, ini)) return;
+        entry->mask |= DISP_POLL;
+        entry->prefs.poll_interval_seconds = seconds;
+    } else {
+        const bool custom = HasCustomField(DISP_POLL);
+        if (!custom && g_state.poll_interval_seconds == seconds) return;
+        if (!demo && !WritePrivateProfileStringW(L"General", L"PollIntervalSeconds", value, ini)) return;
+        g_state.poll_interval_seconds = seconds;
+        if (custom && (demo || WritePrivateProfileStringW(L"DevicePoll", nullptr, nullptr, ini)))
+            for (auto &entry : g_state.displays) entry.mask &= ~DISP_POLL;
     }
+    if (g_state.request_background_refresh) g_state.request_background_refresh(g_state.backend_ctx);
 }
 
 void ActionSetThemeMode(ThemeMode mode) {
@@ -1448,32 +1504,13 @@ static void SyncDisplay() {
                 g_state.tray_style, g_state.tray_scale);
 }
 
-void SetNebulaWhite(bool white) {
-    if (g_state.nebula_white == white) return;
-    g_state.nebula_white = white;
-    SaveUiConfig();
-}
-
-// Bound the number of Explorer icon updates independently of the display frame rate.
-void PreviewNebulaInk(float amount) {
-    int step = static_cast<int>(roundf(ClampF(amount, 0.f, 1.f) * 4));
+// Quantize the animated icon to five levels and stop previewing at rest.
+void PreviewNebulaInk(const char *id, float amount) {
+    const int step = amount < 0 ? -1 : static_cast<int>(roundf(ClampF(amount, 0.f, 1.f) * 4));
     if (g_state.nebula_ink_step == step) return;
     g_state.nebula_ink_step = step;
-    for (size_t i = 0; i < g_state.pinned_count; ++i) {
-        if (GetEffectiveDeviceStyle(g_state, g_state.pinned_ids[i]) == TRAY_STYLE_NEBULA) {
-            SyncDisplay();
-            break;
-        }
-    }
-}
-
-void ResetDeviceDisplay(const char *id) {
-    if (auto *entry = FindDisplay(id)) {
-        if (entry->mask & DISP_POSITION) SetTaskbarPositionTarget(nullptr);
-        entry->mask = 0;
-        StoreDisplay(*entry);
-        SyncDisplay();
-    }
+    strcpy(g_state.ink_preview_id, id);
+    SyncDisplay();
 }
 
 void ApplyDisplay(const char *id, const DisplayPrefs &prefs, unsigned fields) {
@@ -1484,7 +1521,7 @@ void ApplyDisplay(const char *id, const DisplayPrefs &prefs, unsigned fields) {
         entry->mask |= fields;
         CopyDisplayFields(entry->prefs, prefs, fields);
         StoreDisplay(*entry);
-        if (!IsDevicePinned(g_state, id)) {
+        if ((fields & DISP_MODE) && !IsDevicePinned(g_state, id)) {
             ActionTogglePinDevice(id);
             return;
         }
@@ -1498,6 +1535,16 @@ void ApplyDisplay(const char *id, const DisplayPrefs &prefs, unsigned fields) {
             StoreDisplay(entry);
         }
         SaveUiConfig();
+    }
+    if (fields & DISP_THEME) {
+        g_state.system_dark = DetectSystemDarkMode();
+        g_state.is_dark = ResolveEffectiveDarkMode(g_state.theme_mode);
+        PanelOnThemeChanged(g_state.is_dark);
+        if (g_state.active_menu_hwnd) {
+            BOOL dark = DeviceDark(id);
+            DwmSetWindowAttribute(g_state.active_menu_hwnd, 20, &dark, sizeof(dark));
+            InvalidateRect(g_state.active_menu_hwnd, nullptr, FALSE);
+        }
     }
     SyncDisplay();
 }
@@ -1876,8 +1923,9 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_SETTINGCHANGE: {
             if (lp && wcscmp(reinterpret_cast<const wchar_t *>(lp), L"ImmersiveColorSet") == 0) {
+                g_state.system_dark = DetectSystemDarkMode();
                 if (g_state.theme_mode == THEME_MODE_SYSTEM) {
-                    bool dark = DetectSystemDarkMode();
+                    bool dark = g_state.system_dark;
                     g_state.is_dark = dark;
                     PanelOnThemeChanged(dark);
                 }
@@ -1939,7 +1987,7 @@ extern "C" int octans_ui_init_with_background_refresh(const octans_backend_ops_t
     st.has_custom_panel_pos = false;
     st.custom_panel_x = 0;
     st.custom_panel_y = 0;
-    st.auto_check_updates = false;
+    st.auto_check_updates = true;
     st.last_update_check_sec = 0;
     st.update_available = false;
     st.update_check_running = false;

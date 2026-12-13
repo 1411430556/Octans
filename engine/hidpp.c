@@ -799,7 +799,8 @@ static int hidpp_query_slot(hidpp_channel_t *ch,
     return 1;
 }
 
-size_t octans_hidpp_poll_all(const octans_hid_info_t *ifaces,
+size_t octans_hidpp_poll_all(const octans_merge_state_t *schedule,
+                             const octans_hid_info_t *ifaces,
                              size_t iface_count,
                              octans_proto_reading_t *out,
                              size_t max_out) {
@@ -831,7 +832,8 @@ size_t octans_hidpp_poll_all(const octans_hid_info_t *ifaces,
             }
         }
 
-        if (!long_if) continue;
+        if (!long_if || octans_merge_deferred(schedule, long_if->group_key, 0)) continue;
+        const size_t group_start = count;
 
         hidpp_channel_t ch;
         memset(&ch, 0, sizeof(ch));
@@ -853,8 +855,10 @@ size_t octans_hidpp_poll_all(const octans_hid_info_t *ifaces,
 
         if (is_rx) {
             for (uint8_t slot = 1; slot <= 6 && count < max_out; ++slot) {
+                if (octans_merge_deferred(schedule, long_if->group_key, slot)) continue;
                 octans_proto_reading_t r;
                 if (hidpp_query_slot(&ch, long_if, slot, 1, 0, &r)) {
+                    r.poll_channel = slot;
                     out[count++] = r;
                     ++added_this_group;
                 }
@@ -912,7 +916,9 @@ size_t octans_hidpp_poll_all(const octans_hid_info_t *ifaces,
             /* Fallback: unknown Logitech dongle PID — probe receiver slots 1..6 */
             if (added_this_group == 0 && !is_hs) {
                 for (uint8_t slot = 1; slot <= 6 && count < max_out; ++slot) {
+                    if (octans_merge_deferred(schedule, long_if->group_key, slot)) continue;
                     if (hidpp_query_slot(&ch, long_if, slot, 1, 0, &r)) {
+                        r.poll_channel = slot;
                         out[count++] = r;
                         ++added_this_group;
                     }
@@ -920,6 +926,8 @@ size_t octans_hidpp_poll_all(const octans_hid_info_t *ifaces,
             }
         }
 
+        for (size_t k = group_start; k < count; ++k)
+            memcpy(out[k].poll_group, long_if->group_key, sizeof(out[k].poll_group));
         if (ch.has_short) octans_hid_close(&ch.short_dev);
         octans_hid_close(&ch.long_dev);
     }

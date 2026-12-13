@@ -17,7 +17,7 @@
   ·
   <a href="README_EN.md">English</a>
   ·
-  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.8/Octans-Setup-v2.1.8.exe"><b>国内高速下载</b></a>
+  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.9/Octans-Setup-v2.1.9.exe"><b>国内高速下载</b></a>
   ·
   <a href="https://github.com/s0ng1v/Octans/releases/latest"><b>GitHub Releases</b></a>
   ·
@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.8/Octans-Setup-v2.1.8.exe"><img alt="Download v2.1.8" src="https://img.shields.io/badge/download-v2.1.8-E05D44"></a>
+  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.9/Octans-Setup-v2.1.9.exe"><img alt="Download v2.1.9" src="https://img.shields.io/badge/download-v2.1.9-E05D44"></a>
   <a href="https://github.com/s0ng1v/Octans/releases"><img alt="Total Downloads" src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/s0ng1v/Octans/badges/downloads-en.json"></a>
   <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-007EC6"></a>
   <img alt="Platform Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%2F11-007EC6">
@@ -50,27 +50,27 @@
 ## 功能亮点
 
 - **任务栏右下角一眼看电量**：点击面板中任意设备卡片，即可将其直接固定到 Windows 系统托盘或直接在任务栏渲染电量胶囊（支持多台外设同屏、多显示器选择与纯任务栏独立模式）。
-- **常驻性能消耗极低**：静默驻留托盘时 0% CPU、< 5 MB 内存，不加载任何显卡 3D 驱动或浏览器内核，闲置自动释放面板内存，全程零遥测（自动检查更新默认关闭，开启后每日最多查询一次公开版本号）。
+- **常驻性能消耗极低**：静默驻留托盘时 0% CPU、< 5 MB 内存，不加载任何显卡 3D 驱动或浏览器内核，闲置自动释放面板内存，全程零遥测（新安装默认开启自动检查更新，每日最多查询一次公开版本号，升级保留原有选择）。
 - **即装即用**：支持 **110+ 主流品牌**的 2.4G 无线鼠标、键盘、耳机与手柄，自动监听 USB 2.4G 接收器热插拔与电脑休眠唤醒，无需运行驱动程序。
 
 
 
 ## 下载与安装
 
-推荐直接下载安装程序 **`Octans-Setup-v2.1.8.exe`**，双击一键完成安装（自动配置开机静默启动并支持 Windows 系统标准卸载）：
+推荐直接下载安装程序 **`Octans-Setup-v2.1.9.exe`**，双击一键完成安装（自动配置开机静默启动并支持 Windows 系统标准卸载）：
 
 | 下载通道 | 说明 | 地址 |
 |---|---|---|
-| **国内高速下载（推荐）** | AtomGit 官方 CDN 免登录直下，国内网络流畅 | [直接下载 Octans-Setup-v2.1.8.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.8/Octans-Setup-v2.1.8.exe) · [全部版本](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
-| **GitHub 官方发布** | 全球主发布页与完整版本归档 | [直接下载 Octans-Setup-v2.1.8.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.8/Octans-Setup-v2.1.8.exe) · [Releases 页面](https://github.com/s0ng1v/Octans/releases/latest) |
+| **国内高速下载（推荐）** | AtomGit 官方 CDN 免登录直下，国内网络流畅 | [直接下载 Octans-Setup-v2.1.9.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.9/Octans-Setup-v2.1.9.exe) · [全部版本](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
+| **GitHub 官方发布** | 全球主发布页与完整版本归档 | [直接下载 Octans-Setup-v2.1.9.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.9/Octans-Setup-v2.1.9.exe) · [Releases 页面](https://github.com/s0ng1v/Octans/releases/latest) |
 
-安装包 **2.51 MiB**（2,627,217 字节），主程序 **760 KiB**，CLI **283.5 KiB**。
+安装包 **2.51 MiB**（2,632,256 字节），主程序 **769.5 KiB**，CLI **285 KiB**。
 
 > **使用提示**：
 > 1. 首次安装运行后，若任务栏图标被系统折叠进右下角 `^` 箭头内，直接将其拖出到任务栏即可永久常驻显示。
-> 2. 右键面板中的任意设备卡片或任务栏图标，可一键固定到任务栏、内联重命名、开启低电量警告阈值、切换**设备图标**（鼠标 / 键盘 / 耳机 / 入耳 / 手柄 / 触控笔 / 音箱），并单独或全局调节托盘样式与大小。
-> 3. 点击菜单底部的**设置**可调节开机自启动、外观主题（自动 / 浅色 / 深色）、托盘/任务栏显示模式（含指定显示器）、自动检查更新与界面语言（6 种语言）；也可随时从「关于 Octans → 检查更新」手动更新，安装前自动校验 SHA-256。
-> 4. 在**设置**中可调整电量轮询间隔（默认 15 秒）。启用任务栏显示后，在「任务栏位置」中选择最左侧、最右侧、图标左侧或图标右侧，也可以选择「自定义」后拖动定位。「Nebula 图标颜色」可跟随主题或固定为白色。
+> 2. 右键设备卡片、托盘图标或任务栏胶囊，可重命名或切换主题、图标、样式和大小。在「设备设置」中调整低电量警告、电量轮询间隔（默认 15 秒）和显示位置。
+> 3. 点击面板右上角「…」→「全局设置」管理自启、更新检查和界面语言。重新选择全局主题或轮询间隔时，所有设备仅同步这一项。也可在「关于 Octans」中手动检查更新，安装前自动校验 SHA-256。
+> 4. 任务栏胶囊可放在两端或应用图标两侧，也可自定义位置、背景透明度、圆角和电量数字。使用 Nebula 样式时，图标颜色可跟随主题或固定为白色。
 > 5. 在**设置 → 工单**中可申请适配新设备、反馈 Bug 或提出建议。按提示在 GitHub 确认并提交，如需附上诊断，请将复制的内容粘贴到工单中。
 > 6. 如需单独采集诊断，先连好外设，在 Windows 开始菜单打开「Octans 设备诊断 (Diagnostics)」，也可双击安装目录的 `Octans-Diagnostics.cmd`。记事本打开后，按 Ctrl+A、Ctrl+C，再回到 Issue 按 Ctrl+V。
 
@@ -110,7 +110,7 @@
 ### 技术实现与极致轻量设计
 
 - **纯原生零依赖**：后端协议引擎采用纯 C11，界面采用 Win32 + Direct2D / DirectWrite 轻量软件渲染（彻底避免常驻加载 D3D11 / GPU 驱动模块，同时对非输入窗口解绑 IME 防止输入法 DLL 注入）；无 Electron / Chromium / WebView2 / .NET / `libstdc++` 运行时依赖。
-- **超小体积**：桌面主程序 `Octans.exe` 仅约 **760 KiB**，独立命令行工具 `octans-cli.exe` 仅约 **283.5 KiB**。
+- **超小体积**：桌面主程序 `Octans.exe` 仅约 **769.5 KiB**，独立命令行工具 `octans-cli.exe` 仅约 **285 KiB**。
 - **按需释放与零静态网络导入**：面板关闭后自动释放离屏缓冲并触发工作集回收；PE 导入表零网络 DLL 静态依赖，仅在检查或下载更新时按需动态加载 `winhttp.dll` 与 `bcrypt.dll` 并在完成后立即卸载。
 
 ### 目录结构
@@ -124,7 +124,7 @@ cli/        独立无头命令行工具（支持 list --json、test-rule、probe
 include/    后端与 UI 稳定 C ABI 头文件与版本定义
 assets/     Octans 品牌视觉资产与多分辨率图标
 installer/  Inno Setup 安装脚本与一键打包脚本
-tests/      协议解析、混淆表匹配、多端去重与 ABI 单元测试（5460 项断言）
+tests/      协议解析、混淆表匹配、多端去重与 ABI 单元测试（5472 项断言）
 ```
 
 ### 从源码构建
@@ -132,10 +132,10 @@ tests/      协议解析、混淆表匹配、多端去重与 ABI 单元测试（
 需要 Windows 10/11 与 LLVM-MinGW (UCRT) 工具链（打包安装程序需 Inno Setup 6）：
 
 ```powershell
-# 一键编译命令行工具、运行 5460 项单元测试断言并构建 build\Octans.exe
+# 一键编译命令行工具、运行 5472 项单元测试断言并构建 build\Octans.exe
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-# 一键构建并打包为 Windows 安装程序（输出 dist\Octans-Setup-v2.1.8.exe）
+# 一键构建并打包为 Windows 安装程序（输出 dist\Octans-Setup-v2.1.9.exe）
 powershell -ExecutionPolicy Bypass -File .\installer\package.ps1
 
 # 单独编译并预览无硬件 UI Demo

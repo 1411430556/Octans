@@ -18,6 +18,11 @@ typedef struct octans_device_slot {
     int drop_when_missing;
     int has_vendor_identity;
     int missed_basilisk;
+    int poll_deferred;
+    uint64_t poll_due_ms;
+    /* A single card may represent both the receiver and charging cable. */
+    char poll_group[2][64];
+    uint16_t poll_channel[2];
     octans_device_view_t view;
     uint64_t last_seen_ms;
     uint64_t last_valid_ms;
@@ -37,6 +42,9 @@ typedef struct octans_merge_state {
     octans_saved_alias_t saved_aliases[OCTANS_MAX_DEVICES];
     size_t saved_alias_count;
 } octans_merge_state_t;
+
+/** A nonzero channel identifies a shared receiver slot or OMNI collection. */
+int octans_merge_deferred(const octans_merge_state_t *m, const char *group, unsigned channel);
 
 /** Initialize merge state. */
 void octans_merge_init(octans_merge_state_t *m);

@@ -1,5 +1,4 @@
 #include "ui_glyphs.h"
-#include "ui_brand.h"
 
 namespace octans_ui {
 
@@ -861,7 +860,7 @@ void DrawScanRadarIcon(
     }
 }
 
-void DrawCelestialScanAnim(
+void DrawScanField(
     ID2D1Factory *factory,
     ID2D1RenderTarget *rt,
     ID2D1StrokeStyle *round_cap_style,
@@ -1038,10 +1037,6 @@ void DrawCelestialScanAnim(
             }
         }
     }
-
-    /* Centered gently breathing Octans Logo */
-    float logo_r = base_radius * (1.0f + (variant == 1 ? 0.022f * sinf(elapsed_sec * 2.2f) : 0.025f * sinf(elapsed_sec * 2.4f)));
-    DrawOctansLogo(factory, rt, cx, cy, logo_r, is_dark, false, 1.0f, alpha);
 }
 
 void DrawScanCompleteAnim(

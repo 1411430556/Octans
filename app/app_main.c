@@ -380,6 +380,7 @@ static DWORD WINAPI backend_worker_proc(LPVOID param) {
     }
     if (InterlockedCompareExchange(&app->quit_flag, 0, 0)) return 0;
 
+    octans_engine_reload_intervals(app->eng, GetTickCount64());
     /* Initial discovery + telemetry poll */
     if (!octans_hid_paused()) octans_engine_poll_background(app->eng, 1);
 
@@ -397,6 +398,7 @@ static DWORD WINAPI backend_worker_proc(LPVOID param) {
     }
 
     octans_poll_schedule_init(&app->poll_sched, GetTickCount64(), app->poll_sched.interval_ms);
+    app->poll_sched.next_poll_ms = octans_engine_next_poll(app->eng, app->poll_sched.next_poll_ms);
     while (!InterlockedCompareExchange(&app->quit_flag, 0, 0)) {
         const uint64_t now_ms = GetTickCount64();
         const DWORD normal_wait_ms = octans_poll_schedule_wait_ms(&app->poll_sched, now_ms);
@@ -418,7 +420,12 @@ static DWORD WINAPI backend_worker_proc(LPVOID param) {
         LONG requests = InterlockedExchange(&app->rescan_requests, 0);
         if (requests || GetTickCount64() >= app->poll_sched.next_poll_ms) {
             uint32_t interval_ms = get_configured_poll_interval_ms();
-            if (octans_poll_schedule_set_interval(&app->poll_sched, GetTickCount64(), interval_ms)) {
+            uint64_t changed_at = GetTickCount64();
+            if ((requests || reload) && octans_engine_reload_intervals(app->eng, changed_at)) {
+                app->poll_sched.next_poll_ms = octans_engine_next_poll(app->eng, changed_at + interval_ms);
+                requests &= ~RESCAN_UI;
+            }
+            if (octans_poll_schedule_set_interval(&app->poll_sched, changed_at, interval_ms)) {
                 octans_engine_set_poll_interval_ms(app->eng, interval_ms);
                 /* Saving the interval wakes this thread to reschedule only.
                  * Never consume a simultaneous hotplug or manual request. */
@@ -426,12 +433,12 @@ static DWORD WINAPI backend_worker_proc(LPVOID param) {
             }
         }
         if (GetTickCount64() >= app->poll_sched.next_poll_ms || requests || reload) {
-            if (requests & RESCAN_MANUAL) {
-                octans_engine_poll(app->eng, 1);
-            } else {
-                octans_engine_poll_background(app->eng, requests || reload);
-            }
+            int rc = (requests & RESCAN_MANUAL) ? octans_engine_poll(app->eng, 1)
+                                                : octans_engine_poll_background(app->eng, requests || reload);
             octans_poll_schedule_mark_polled(&app->poll_sched, GetTickCount64());
+            /* Never spin on an expired device deadline after a timeout or suspend. */
+            if (rc == OCTANS_OK)
+                app->poll_sched.next_poll_ms = octans_engine_next_poll(app->eng, app->poll_sched.next_poll_ms);
         } else if (wait_rc == WAIT_TIMEOUT) {
             octans_engine_service_barracuda(app->eng);
         }

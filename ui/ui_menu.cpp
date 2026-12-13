@@ -41,9 +41,9 @@ enum HitZone : int {
     HIT_NONE = 0,
     HIT_SCAN_DEVICES,
     HIT_RENAME_DEVICE,
-    HIT_ALERT_TOGGLE,
-    HIT_ALERT_MINUS,
-    HIT_ALERT_PLUS,
+    HIT_THEME_AUTO,
+    HIT_THEME_LIGHT,
+    HIT_THEME_DARK,
     HIT_KIND_0,
     HIT_KIND_1,
     HIT_KIND_2,
@@ -79,7 +79,6 @@ struct MenuState {
     bool has_scan_devices = false;
     bool has_dev_card = false;
     bool has_rename = false;
-    bool has_alert = false;
     bool has_kind_picker = false;
     bool has_style_size = false;
     bool style_size_per_device = false;
@@ -109,14 +108,15 @@ struct MenuState {
     HFONT edit_font = nullptr;
     HBRUSH edit_brush = nullptr;
 
-    /* Smooth animations (4-way segmented pill slide + low battery switch) */
+    /* Smooth animations (theme and display style selectors) */
     bool anim_active = false;
     LARGE_INTEGER qpc_freq = {};
     LARGE_INTEGER qpc_last = {};
     float seg_pos = 0.0f;         /* 0.0 = Octans, 1.0 = Nebula, 2.0 = Pulsar, 3.0 = Quasar */
     float seg_target = 0.0f;
-    float alert_pos = 0.0f;       /* 0.0 = Off, 1.0 = On */
-    float alert_target = 0.0f;
+    ThemeSelector theme;
+    bool theme_focus = false;
+    float theme_blend = 0;
     float rename_t = 0.0f;        /* 0.0 = Idle display, 1.0 = Inline edit active */
     float rename_target = 0.0f;
 
@@ -127,11 +127,6 @@ struct MenuState {
     D2D1_RECT_F rc_rename_box = {};
     D2D1_RECT_F rc_rename_btn = {};
     float div_rename_y = 0.0f;
-    D2D1_RECT_F rc_alert = {};
-    D2D1_RECT_F rc_alert_switch = {};
-    D2D1_RECT_F rc_alert_step = {};
-    D2D1_RECT_F rc_alert_minus = {};
-    D2D1_RECT_F rc_alert_plus = {};
     float div_kind_y = 0.0f;
     float kind_label_y = 0.0f;
     D2D1_RECT_F rc_kind[kKindChoiceCount] = {};
@@ -219,7 +214,7 @@ static void BeginInlineRename(MenuState &m) {
     float scale = static_cast<float>(m.dpi) / 96.0f;
     auto sc = [scale](float dp) { return static_cast<int>(roundf(dp * scale)); };
 
-    m.edit_brush = CreateSolidBrush(st.is_dark ? RGB(46, 46, 51) : RGB(255, 255, 255));
+    m.edit_brush = CreateSolidBrush(DeviceDark(m.device_id) ? RGB(46, 46, 51) : RGB(255, 255, 255));
     m.edit_font = CreateFontW(
         -sc(12.5f), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
@@ -403,7 +398,6 @@ static void LayoutMenu(MenuState &m) {
         m.has_scan_devices      = false;
         m.has_dev_card          = valid_dev;
         m.has_rename            = valid_dev;
-        m.has_alert             = valid_dev;
         m.has_kind_picker       = valid_dev;
         m.has_style_size        = valid_dev;
         m.style_size_per_device = valid_dev;
@@ -415,7 +409,6 @@ static void LayoutMenu(MenuState &m) {
         m.has_scan_devices      = (st.demo_hooks.on_action == nullptr);
         m.has_dev_card          = false;
         m.has_rename            = false;
-        m.has_alert             = false;
         m.has_kind_picker       = false;
         m.has_style_size        = true;
         m.style_size_per_device = false;
@@ -427,7 +420,6 @@ static void LayoutMenu(MenuState &m) {
         m.has_scan_devices      = false;
         m.has_dev_card          = true;
         m.has_rename            = true;
-        m.has_alert             = true;
         m.has_kind_picker       = true;
         m.has_style_size        = true;
         m.style_size_per_device = true;
@@ -439,7 +431,6 @@ static void LayoutMenu(MenuState &m) {
         m.has_scan_devices      = (st.demo_hooks.on_action == nullptr);
         m.has_dev_card          = false;
         m.has_rename            = false;
-        m.has_alert             = false;
         m.has_kind_picker       = false;
         m.has_style_size        = false;
         m.style_size_per_device = false;
@@ -493,25 +484,10 @@ static void LayoutMenu(MenuState &m) {
         m.div_rename_y = 0.0f;
     }
 
-    if (m.has_alert) {
-        m.rc_alert = MakeRect(row_l, y, row_r, y + row_h);
-        float sw_r = m.rc_alert.right - 8.0f;
-        float sw_l = sw_r - 34.0f;
-        float cy = (m.rc_alert.top + m.rc_alert.bottom) * 0.5f;
-        m.rc_alert_switch = MakeRect(sw_l - 1.5f, cy - 11.0f, sw_r + 1.5f, cy + 11.0f);
-        float step_r = sw_l - 6.0f;
-        float step_l = step_r - 62.0f;
-        m.rc_alert_step  = MakeRect(step_l, cy - 11.0f, step_r, cy + 11.0f);
-        m.rc_alert_minus = MakeRect(step_l, cy - 11.0f, step_l + 18.0f, cy + 11.0f);
-        m.rc_alert_plus  = MakeRect(step_r - 18.0f, cy - 11.0f, step_r, cy + 11.0f);
-        y += row_h + 2.0f;
+    if (m.style_size_per_device) {
+        m.theme.Layout(MakeRect(inner_l, y + 20, inner_r, y + 48));
+        y += 50;
         has_content_above = true;
-    } else {
-        m.rc_alert = {};
-        m.rc_alert_switch = {};
-        m.rc_alert_step = {};
-        m.rc_alert_minus = {};
-        m.rc_alert_plus = {};
     }
 
     if (m.has_kind_picker) {
@@ -784,8 +760,10 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
     HGDIOBJ old_bmp = SelectObject(mem_dc, bmp);
 
     const UiState &st = GetState();
-    ThemePalette pal = GetThemePalette(st.is_dark);
-    bool dk = st.is_dark;
+    bool dk = DeviceDark(m.device_id);
+    if (!m.anim_active) m.theme_blend = dk ? 1.f : 0.f;
+    const float tb = m.theme_blend;
+    ThemePalette pal = LerpThemePalette(GetThemePalette(false), GetThemePalette(true), tb);
     ID2D1DCRenderTarget *rt = m.rt.Get();
 
     if (SUCCEEDED(rt->BindDC(mem_dc, &crc))) {
@@ -795,7 +773,7 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
         ApplyCrispTextRenderingParams(m.dwrite.Get(), rt);
 
         D2D1_COLOR_F bg_col = m.has_dev_card
-            ? (dk ? HexColor(0x1C1C20, 1.0f) : HexColor(0xF3F4F7, 1.0f))
+            ? LerpColor(HexColor(0xF3F4F7, 1), HexColor(0x1C1C20, 1), tb)
             : (dk ? HexColor(0x222226, 1.0f) : HexColor(0xF9F9FB, 1.0f));
         D2D1_COLOR_F row_hov = dk ? MakeColor(1, 1, 1, 0.09f) : MakeColor(0, 0, 0, 0.055f);
         D2D1_COLOR_F div_col = dk ? MakeColor(1, 1, 1, 0.09f) : MakeColor(0, 0, 0, 0.07f);
@@ -854,7 +832,7 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
                     b->SetColor(MakeColor(0, 0, 0, 0.036f));
                     rt->FillRoundedRectangle(MakeRoundedRect(csh, 10.0f, 10.0f), b.Get());
                 }
-                b->SetColor(dk ? MakeColor(1, 1, 1, 0.055f) : HexColor(0xFFFFFF, 1.0f));
+                b->SetColor(LerpColor(HexColor(0xFFFFFF, 1), HexColor(0x29292C, 1), tb));
                 rt->FillRoundedRectangle(MakeRoundedRect(m.rc_dev_card, 10.0f, 10.0f), b.Get());
                 b->SetColor(dk ? MakeColor(1, 1, 1, 0.095f) : MakeColor(0, 0, 0, 0.070f));
                 rt->DrawRoundedRectangle(
@@ -864,23 +842,6 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
                     b.Get(), 1.0f
                 );
             }
-
-            auto draw_switch = [&](const D2D1_RECT_F &r, float pos) {
-                float ap = ClampF(pos, 0.0f, 1.0f);
-                float sw_w = 34.0f, sw_h = 19.0f;
-                float sw_r = r.right - 8.0f;
-                float sw_l = sw_r - sw_w;
-                float sw_cy = (r.top + r.bottom) * 0.5f;
-                D2D1_RECT_F sw_rc = MakeRect(sw_l, sw_cy - sw_h * 0.5f, sw_r, sw_cy + sw_h * 0.5f);
-                D2D1_COLOR_F off_col = dk ? MakeColor(1, 1, 1, 0.18f) : MakeColor(0, 0, 0, 0.16f);
-                b->SetColor(LerpColor(off_col, accent, ap));
-                rt->FillRoundedRectangle(MakeRoundedRect(sw_rc, sw_h * 0.5f, sw_h * 0.5f), b.Get());
-
-                float knob_r = 7.2f;
-                float knob_cx = LerpF(sw_l + knob_r + 2.3f, sw_r - knob_r - 2.3f, ap);
-                b->SetColor(HexColor(0xFFFFFF, 0.99f));
-                rt->FillEllipse(MakeEllipse(knob_cx, sw_cy, knob_r, knob_r), b.Get());
-            };
 
             /* 2. Inline editable Device Name + Rename / Confirm button */
             if (m.has_rename && m.device_index >= 0 && static_cast<size_t>(m.device_index) < st.device_count) {
@@ -959,59 +920,15 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
                 }
             }
 
-            /* 3-alert. Per-device Low Battery Warning (full row hover & click toggle + inline - 10% + stepper) */
-            if (m.has_alert && m.device_index >= 0 && static_cast<size_t>(m.device_index) < st.device_count) {
-                const octans_device_view_t &dev = st.devices[m.device_index];
-                bool alert_en = IsDeviceAlertEnabled(st, dev.id);
-                int alert_thr = GetDeviceAlertThreshold(st, dev.id);
-
-                draw_row_bg(m.rc_alert, HIT_ALERT_TOGGLE);
-
-                /* Minimalist warning badge icon (! inside circle) */
-                float acx = m.rc_alert.left + 16.0f;
-                float acy = (m.rc_alert.top + m.rc_alert.bottom) * 0.5f;
-                b->SetColor(alert_en ? accent : pal.text_secondary);
-                rt->DrawEllipse(MakeEllipse(acx, acy, 5.2f, 5.2f), b.Get(), 1.25f);
-                rt->DrawLine(MakePt(acx, acy - 2.6f), MakePt(acx, acy + 0.6f), b.Get(), 1.35f, m.round_stroke.Get());
-                rt->FillEllipse(MakeEllipse(acx, acy + 2.5f, 0.85f, 0.85f), b.Get());
-
-                b->SetColor(pal.text_primary);
-                const wchar_t *al_lbl = Tr(STR_LOW_BAT_ALERT);
-                rt->DrawText(al_lbl, static_cast<UINT32>(wcslen(al_lbl)), m.fmt_item.Get(),
-                             MakeRect(m.rc_alert.left + 32.0f, m.rc_alert.top, m.rc_alert_step.left - 4.0f, m.rc_alert.bottom), b.Get());
-
-                /* Compact - 10% + stepper pill */
-                float step_alpha = alert_en ? 1.0f : 0.35f;
-                b->SetColor(dk ? MakeColor(1, 1, 1, 0.08f * step_alpha) : MakeColor(0, 0, 0, 0.06f * step_alpha));
-                rt->FillRoundedRectangle(MakeRoundedRect(m.rc_alert_step, 6.0f, 6.0f), b.Get());
-
-                if (alert_en && m.hover_zone == HIT_ALERT_MINUS && alert_thr > 5) {
-                    b->SetColor(row_hov);
-                    rt->FillRoundedRectangle(MakeRoundedRect(m.rc_alert_minus, 5.0f, 5.0f), b.Get());
-                } else if (alert_en && m.hover_zone == HIT_ALERT_PLUS && alert_thr < 30) {
-                    b->SetColor(row_hov);
-                    rt->FillRoundedRectangle(MakeRoundedRect(m.rc_alert_plus, 5.0f, 5.0f), b.Get());
-                }
-
-                D2D1_COLOR_F minus_col = (alert_en && alert_thr > 5) ? pal.text_primary : pal.text_muted;
-                D2D1_COLOR_F plus_col  = (alert_en && alert_thr < 30) ? pal.text_primary : pal.text_muted;
-                minus_col.a *= step_alpha;
-                plus_col.a  *= step_alpha;
-                b->SetColor(minus_col);
-                rt->DrawText(L"\u2212", 1, m.fmt_seg.Get(), m.rc_alert_minus, b.Get());
-                b->SetColor(plus_col);
-                rt->DrawText(L"+", 1, m.fmt_seg.Get(), m.rc_alert_plus, b.Get());
-
-                wchar_t tbuf[12] = {};
-                _snwprintf(tbuf, 11, L"%d%%", alert_thr);
-                D2D1_COLOR_F pct_col = alert_en ? pal.text_primary : pal.text_muted;
-                pct_col.a *= step_alpha;
-                b->SetColor(pct_col);
-                rt->DrawText(tbuf, static_cast<UINT32>(wcslen(tbuf)), m.fmt_seg.Get(),
-                             MakeRect(m.rc_alert_step.left + 15.0f, m.rc_alert_step.top, m.rc_alert_step.right - 15.0f, m.rc_alert_step.bottom),
-                             b.Get());
-
-                draw_switch(m.rc_alert, m.alert_pos);
+            if (m.style_size_per_device) {
+                const auto &r = m.theme.track;
+                const auto *title = Tr(STR_THEME_MODE);
+                b->SetColor(pal.text_secondary);
+                rt->DrawText(title, static_cast<UINT32>(wcslen(title)), m.fmt_small.Get(),
+                             MakeRect(r.left + 2, r.top - 20, r.right, r.top - 2), b.Get());
+                m.theme.Draw(rt, b.Get(), m.d2d_factory.Get(), m.round_stroke.Get(), m.dwrite.Get(),
+                             m.fmt_small.Get(), tb, m.hover_zone - HIT_THEME_AUTO,
+                             m.theme_focus ? static_cast<int>(m.theme.target) : -1, false);
             }
 
             /* 3a. Inline Device Icon Picker (7 crisp glyphs, no redundant reset label) */
@@ -1085,7 +1002,7 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
                     MakeRoundedRect(MakeRect(pill_rc.left, pill_rc.top + 0.8f, pill_rc.right, pill_rc.bottom + 0.8f), 7.0f, 7.0f),
                     b.Get()
                 );
-                b->SetColor(dk ? HexColor(0x3A3A40, 1.0f) : HexColor(0xFFFFFF, 1.0f));
+                b->SetColor(LerpColor(HexColor(0xFFFFFF, 1), HexColor(0x3A3A40, 1), tb));
                 rt->FillRoundedRectangle(MakeRoundedRect(pill_rc, 7.0f, 7.0f), b.Get());
                 b->SetColor(dk ? MakeColor(1, 1, 1, 0.12f) : MakeColor(0, 0, 0, 0.07f));
                 rt->DrawRoundedRectangle(MakeRoundedRect(pill_rc, 7.0f, 7.0f), b.Get(), 0.8f);
@@ -1314,7 +1231,9 @@ static void StepMenuAnim(MenuState &m) {
         }
     };
     step_val(m.seg_pos, m.seg_target);
-    step_val(m.alert_pos, m.alert_target);
+    step_val(m.theme.pos, m.theme.target);
+    step_val(m.theme.press, 0.f);
+    step_val(m.theme_blend, DeviceDark(m.device_id) ? 1.f : 0.f);
 
     float k_rn = 1.0f - expf(-dt * 28.0f);
     if (fabsf(m.rename_t - m.rename_target) > 0.006f) {
@@ -1330,19 +1249,22 @@ static void StepMenuAnim(MenuState &m) {
     }
 }
 
-static int HitTestMenu(const MenuState &m, float dx, float dy) {
-    const UiState &st = GetState();
-    bool valid_dev = (m.device_index >= 0 && static_cast<size_t>(m.device_index) < st.device_count);
+static void SelectDeviceTheme(MenuState &m, int index) {
+    if (!m.device_id[0]) return;
+    auto prefs = DisplayFor(m.device_id);
+    prefs.theme_mode = static_cast<ThemeMode>(index);
+    m.theme.target = static_cast<float>(index);
+    m.theme.press = 1.f;
+    StartMenuAnim(m);
+    ApplyDisplay(m.device_id, prefs, DISP_THEME);
+}
 
+static int HitTestMenu(const MenuState &m, float dx, float dy) {
     if (m.has_scan_devices && PtInR(m.rc_scan_devices, dx, dy)) return HIT_SCAN_DEVICES;
     if (m.has_rename && PtInR(m.rc_rename_btn, dx, dy)) return HIT_RENAME_DEVICE;
-    if (m.has_alert && PtInR(m.rc_alert, dx, dy)) {
-        if (valid_dev && IsDeviceAlertEnabled(st, st.devices[m.device_index].id)) {
-            if (PtInR(m.rc_alert_minus, dx, dy)) return HIT_ALERT_MINUS;
-            if (PtInR(m.rc_alert_plus, dx, dy)) return HIT_ALERT_PLUS;
-            if (PtInR(m.rc_alert_step, dx, dy)) return HIT_NONE;
-        }
-        return HIT_ALERT_TOGGLE;
+    if (m.style_size_per_device) {
+        const int index = m.theme.Hit(dx, dy);
+        if (index >= 0) return HIT_THEME_AUTO + index;
     }
     if (m.has_kind_picker) {
         for (int i = 0; i < kKindChoiceCount; ++i) {
@@ -1551,7 +1473,7 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case WM_CTLCOLOREDIT:
             if (m && reinterpret_cast<HWND>(lp) == m->edit_hwnd) {
                 HDC hdc = reinterpret_cast<HDC>(wp);
-                bool dk = GetState().is_dark;
+                bool dk = DeviceDark(m->device_id);
                 SetBkColor(hdc, dk ? RGB(46, 46, 51) : RGB(255, 255, 255));
                 SetTextColor(hdc, dk ? RGB(245, 245, 247) : RGB(28, 28, 30));
                 return reinterpret_cast<LRESULT>(m->edit_brush);
@@ -1565,6 +1487,7 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             break;
         case WM_LBUTTONDOWN:
             if (m) {
+                m->theme_focus = false;
                 if (GetForegroundWindow() != hwnd) {
                     SetForegroundWindow(hwnd);
                     SetActiveWindow(hwnd);
@@ -1624,34 +1547,11 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                             BeginInlineRename(*m);
                         }
                         break;
-                    case HIT_ALERT_TOGGLE: {
-                        const UiState &st = GetState();
-                        if (m->device_index >= 0 && static_cast<size_t>(m->device_index) < st.device_count) {
-                            const char *did = m->device_id;
-                            bool next_en = !IsDeviceAlertEnabled(st, did);
-                            int thr = GetDeviceAlertThreshold(st, did);
-                            ActionSetDeviceAlert(did, next_en, thr);
-                            m->alert_target = next_en ? 1.0f : 0.0f;
-                            StartMenuAnim(*m);
-                        }
+                    case HIT_THEME_AUTO:
+                    case HIT_THEME_LIGHT:
+                    case HIT_THEME_DARK:
+                        SelectDeviceTheme(*m, hz - HIT_THEME_AUTO);
                         break;
-                    }
-                    case HIT_ALERT_MINUS:
-                    case HIT_ALERT_PLUS: {
-                        const UiState &st = GetState();
-                        if (m->device_index >= 0 && static_cast<size_t>(m->device_index) < st.device_count) {
-                            const char *did = m->device_id;
-                            int cur = GetDeviceAlertThreshold(st, did);
-                            int next = (hz == HIT_ALERT_MINUS)
-                                ? (((cur - 1) / 5) * 5)
-                                : (((cur / 5) + 1) * 5);
-                            if (next < 5) next = 5;
-                            if (next > 30) next = 30;
-                            ActionSetDeviceAlert(did, true, next);
-                            RepaintMenu(*m);
-                        }
-                        break;
-                    }
                     case HIT_KIND_0:
                     case HIT_KIND_1:
                     case HIT_KIND_2:
@@ -1723,7 +1623,7 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                         break;
                     case HIT_DEMO_THEME: {
                         ActionRunDemoAction(3);
-                        BOOL dk = GetState().is_dark ? TRUE : FALSE;
+                        BOOL dk = DeviceDark(m->device_id) ? TRUE : FALSE;
                         DwmSetWindowAttribute(hwnd, 20, &dk, sizeof(dk));
                         RepaintMenu(*m);
                         break;
@@ -1769,6 +1669,17 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
 
         case WM_KEYDOWN:
+            if (m && m->style_size_per_device && !m->is_editing_name) {
+                if (wp == VK_TAB) {
+                    m->theme_focus = !m->theme_focus;
+                    RepaintMenu(*m);
+                    return 0;
+                }
+                if (m->theme_focus && (wp == VK_LEFT || wp == VK_RIGHT)) {
+                    SelectDeviceTheme(*m, (static_cast<int>(m->theme.target) + (wp == VK_RIGHT ? 1 : 2)) % 3);
+                    return 0;
+                }
+            }
             if (m && wp == VK_ESCAPE) {
                 DismissMenu(*m, false);
                 return 0;
@@ -1870,8 +1781,8 @@ void ShowApplePopoverMenu(HWND owner, int screen_x, int screen_y, int device_ind
         strcpy(m.device_id, st.devices[device_index].id);
     }
     m.seg_pos = m.seg_target = static_cast<float>(static_cast<int>(init_style));
-    bool alert_on = valid_dev ? IsDeviceAlertEnabled(st, st.devices[device_index].id) : false;
-    m.alert_pos = m.alert_target = alert_on ? 1.0f : 0.0f;
+    if (m.device_id[0]) m.theme.pos = m.theme.target = static_cast<float>(DisplayFor(m.device_id).theme_mode);
+    m.theme_blend = DeviceDark(m.device_id) ? 1.f : 0.f;
     LayoutMenu(m);
 
     if (m.logical_h < 24.0f) return;
@@ -1921,7 +1832,7 @@ void ShowApplePopoverMenu(HWND owner, int screen_x, int screen_y, int device_ind
     GetState().active_menu_hwnd = hwnd;
     DisableWindowIme(hwnd);
 
-    BOOL dark_val = GetState().is_dark ? TRUE : FALSE;
+    BOOL dark_val = DeviceDark(m.device_id) ? TRUE : FALSE;
     DwmSetWindowAttribute(hwnd, 20, &dark_val, sizeof(dark_val));
     SetPopupCorners(hwnd, px_w, px_h, m.dpi, mode == MENU_MODE_TRAY ||
                     y + px_h + MulDiv(64, m.dpi, 96) > safe.bottom);

@@ -1298,6 +1298,48 @@ static void test_merge_json_and_abi(void) {
     ASSERT_TRUE(sizeof(octans_device_view_t) > 100);
 }
 
+static void test_independent_polling(void) {
+    octans_merge_state_t m;
+    octans_merge_init(&m);
+    octans_proto_reading_t a[2];
+    for (int i = 0; i < 2; ++i) {
+        octans_reading_init(&a[i]);
+        a[i].valid = 1;
+        a[i].vid = 0x046D;
+        a[i].pid = 0xC548;
+        a[i].kind = i ? OCTANS_DEV_KEYBOARD : OCTANS_DEV_MOUSE;
+        a[i].conn = OCTANS_CONN_DONGLE_24G;
+        a[i].power_state = OCTANS_PWR_DISCHARGING;
+        a[i].battery_percent = 70;
+        a[i].drop_when_missing = 1;
+        a[i].poll_channel = (uint16_t)(1 + i);
+        strcpy(a[i].poll_group, "shared");
+        strcpy(a[i].stable_id, i ? "hidpp:87654321" : "hidpp:12345678");
+        wcscpy(a[i].name, i ? L"keyboard" : L"mouse");
+    }
+    octans_merge_apply(&m, a, 2, 1000);
+    ASSERT_TRUE(m.slots[1].in_use);
+    m.slots[0].poll_deferred = 1;
+    ASSERT_TRUE(octans_merge_deferred(&m, "shared", 1));
+    ASSERT_TRUE(!octans_merge_deferred(&m, "shared", 2));
+    ASSERT_TRUE(!octans_merge_deferred(&m, "other", 1));
+    a[1].battery_percent = 60;
+    octans_merge_apply(&m, a + 1, 1, 16000);
+    ASSERT_TRUE(m.slots[0].in_use);
+    ASSERT_EQ_INT(1000, (int)m.slots[0].last_seen_ms);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, m.slots[0].view.power_state);
+    ASSERT_EQ_INT(60, m.slots[1].view.battery_percent);
+    a[0].battery_percent = 55;
+    octans_merge_apply(&m, a, 2, 31000);
+    ASSERT_EQ_INT(70, m.slots[0].view.battery_percent);
+    m.slots[0].poll_deferred = 0;
+    octans_merge_apply(&m, a, 2, 61000);
+    ASSERT_EQ_INT(55, m.slots[0].view.battery_percent);
+    ASSERT_EQ_INT(61000, (int)m.slots[0].last_seen_ms);
+    octans_merge_apply(&m, a + 1, 1, 121000);
+    ASSERT_TRUE(!m.slots[0].in_use);
+}
+
 static void test_poll_interval_config(void) {
     ASSERT_EQ_INT((int)OCTANS_MIN_POLL_INTERVAL_MS, (int)octans_normalize_poll_interval_ms(0u));
     ASSERT_EQ_INT((int)OCTANS_MIN_POLL_INTERVAL_MS, (int)octans_normalize_poll_interval_ms(1000u));
@@ -11779,6 +11821,7 @@ int main(void) {
     test_monka_mk6075pro_24g();
     test_eweadn_smart875();
     test_poll_interval_config();
+    test_independent_polling();
     test_leadjoy_xeno_pro();
 
     printf("test_engine: %d/%d assertions passed\n",

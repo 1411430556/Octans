@@ -1,5 +1,5 @@
 ﻿#ifndef MyAppVersion
-  #define MyAppVersion "2.1.8"
+  #define MyAppVersion "2.1.9"
 #endif
 
 [Setup]
@@ -58,8 +58,8 @@ Name: "{autoprograms}\Octans\{cm:UninstallShortcut}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Octans"; Filename: "{app}\Octans.exe"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Octans"; ValueData: """{app}\Octans.exe"" --silent"; Flags: uninsdeletevalue; Tasks: autostart
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "Octans"; Flags: deletevalue; Tasks: not autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Octans"; ValueData: """{app}\Octans.exe"" --silent"; Flags: uninsdeletevalue; Check: ShouldAutostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "Octans"; Flags: deletevalue; Check: not ShouldAutostart
 
 [INI]
 Filename: "{userappdata}\Octans\config.ini"; Section: "General"; Key: "AutostartInitialized"; String: "1"
@@ -71,6 +71,38 @@ Filename: "{app}\Octans.exe"; Flags: nowait skipifnotsilent
 [Code]
 const
   WM_CLOSE_MSG = $0010;
+
+var
+  HadStartupPreference, WasStartupEnabled: Boolean;
+
+function HasStartupPreference(): Boolean;
+begin
+  Result := GetIniInt('General', 'AutostartInitialized', 0, 0, 1,
+                      ExpandConstant('{userappdata}\Octans\config.ini')) = 1;
+end;
+
+function StartupEnabled(): Boolean;
+begin
+  Result := RegValueExists(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Octans');
+end;
+
+procedure InitializeWizard();
+begin
+  { A user can change this in Octans after the previous installation. }
+  HadStartupPreference := HasStartupPreference();
+  WasStartupEnabled := StartupEnabled();
+  if HadStartupPreference then
+  begin
+    if WasStartupEnabled then WizardSelectTasks('autostart')
+    else WizardSelectTasks('!autostart');
+  end;
+end;
+
+function ShouldAutostart(): Boolean;
+begin
+  if WizardSilent() and HadStartupPreference then Result := WasStartupEnabled
+  else Result := WizardIsTaskSelected('autostart');
+end;
 
 procedure CloseRunningOctans();
 var

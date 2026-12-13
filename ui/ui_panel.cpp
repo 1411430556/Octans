@@ -90,13 +90,15 @@ struct PanelContext {
     float scan_overlay_t = 0.0f;
     int scan_anim_variant = 0; /* 0 = polar radar (Scheme 1), 1 = constellation lock-on (Scheme 4) */
     float refresh_tip_t = 0.0f;
+    float discover_hover = 0;
+    bool discover_pressed = false;
     float refresh_done_sec = 0.0f;
     bool refresh_done_active = false;
     float theme_blend = 0.0f;
     float theme_blend_target = 0.0f;
     float scan_locked_w = 0.0f;
     float scan_locked_grid_h = 0.0f;
-    bool was_in_scan = false;
+    bool scan_from_empty = false;
 
     /* Interaction & inertial scroll state */
     int hover_card = -1;
@@ -138,10 +140,20 @@ struct PanelContext {
     ComPtr<IDWriteTextFormat> fmt_name;
     ComPtr<IDWriteTextFormat> fmt_sublabel;
     ComPtr<IDWriteTextFormat> fmt_tooltip;
-    ComPtr<IDWriteTextFormat> fmt_empty;
 };
 
 static PanelContext g_panel;
+static constexpr float kScanButtonReady = .32f; // Halfway through the button fade-in.
+
+static D2D1_POINT_2F ScanCenter() {
+    const auto &r = g_panel.grid_hit_rc;
+    return MakePt((r.left + r.right) * .5f, (r.top + r.bottom) * .5f - 17.f);
+}
+
+static float ScanRamp(float t) {
+    t = ClampF(t, 0.f, 1.f);
+    return t * t * (3.f - 2.f * t);
+}
 
 static D2D1_COLOR_F LerpColor(const D2D1_COLOR_F &a, const D2D1_COLOR_F &b, float t) {
     t = ClampF(t, 0.0f, 1.0f);
@@ -235,7 +247,6 @@ static void ReleaseGraphicsResources() {
 
 static void ReleaseAllIdleResources() {
     ReleaseGraphicsResources();
-    g_panel.fmt_empty.Reset();
     g_panel.fmt_tooltip.Reset();
     g_panel.fmt_sublabel.Reset();
     g_panel.fmt_name.Reset();
@@ -288,7 +299,6 @@ static bool EnsureDirectWriteResources() {
     make_fmt(g_panel.fmt_name,     DWRITE_FONT_WEIGHT_REGULAR,   12.0f, DWRITE_TEXT_ALIGNMENT_CENTER,   true);
     make_fmt(g_panel.fmt_sublabel, DWRITE_FONT_WEIGHT_REGULAR,   10.2f, DWRITE_TEXT_ALIGNMENT_CENTER,   true);
     make_fmt(g_panel.fmt_tooltip,  DWRITE_FONT_WEIGHT_REGULAR,   10.5f, DWRITE_TEXT_ALIGNMENT_CENTER,   true);
-    make_fmt(g_panel.fmt_empty,    DWRITE_FONT_WEIGHT_REGULAR,   12.5f, DWRITE_TEXT_ALIGNMENT_CENTER,   false);
     return true;
 }
 
@@ -445,11 +455,12 @@ static void ComputeLayoutMetrics() {
         footer_top + kFooterH
     );
 
-    if (count == 0 && !st.is_scanning && !(st.demo_hooks.on_action != nullptr)) {
-        float cx = g_panel.logical_w * 0.5f;
-        float btn_w = 136.0f;
-        float btn_h = 28.0f;
-        float btn_top = grid_top + 92.0f;
+    // Keep the outgoing button drawable even if discovery immediately returns a device.
+    if ((count == 0 || g_panel.scan_from_empty) && !st.demo_hooks.on_action) {
+        const auto center = ScanCenter();
+        const float cx = center.x;
+        constexpr float btn_w = 136.f, btn_h = 32.f;
+        const float btn_top = center.y + 54.f;
         g_panel.discover_btn_rc = MakeRect(cx - btn_w * 0.5f, btn_top, cx + btn_w * 0.5f, btn_top + btn_h);
     } else {
         g_panel.discover_btn_rc = MakeRect(0.0f, 0.0f, 0.0f, 0.0f);
@@ -516,13 +527,13 @@ RECT ComputeMonitorSafeWorkRect(const MONITORINFO &mi) {
     return safe;
 }
 
-static void ComputeTargetPosition(int ax, int ay, bool force_taskbar_anchor = false) {
+static void ComputeTargetPosition(int ax, int ay) {
     g_panel.anchor_x = ax;
     g_panel.anchor_y = ay;
     g_panel.has_anchor = true;
 
     const UiState &st = GetState();
-    if (st.has_custom_panel_pos && !force_taskbar_anchor) {
+    if (st.has_custom_panel_pos) {
         POINT cpt = { st.custom_panel_x + 120, st.custom_panel_y + 120 };
         HMONITOR mon = MonitorFromPoint(cpt, MONITOR_DEFAULTTONEAREST);
         MONITORINFO mi = {};
@@ -1087,94 +1098,90 @@ static void RenderPanel(HDC paint_dc = nullptr) {
         ctx->PushAxisAlignedClip(g_panel.grid_clip_rc, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     }
 
-    float cards_vis = 1.0f - EaseOutCubic(ClampF(g_panel.scan_overlay_t, 0.0f, 1.0f));
+    const auto center = ScanCenter();
+    const bool empty_entry = g_panel.scan_from_empty && st.scan_phase == SCAN_ACTIVE;
+    const float progress = g_panel.scan_overlay_t;
+    const bool returning = st.scan_phase == SCAN_IDLE && g_panel.scan_done_sec > 0.f;
+    const bool to_empty = returning && st.device_count == 0;
+    const float back = returning ? 1.f - progress : 0.f;
+    // Share the ring's center and radius throughout the checkmark-to-logo dissolve.
+    const float logo_mix = to_empty ? ScanRamp(back / .72f) : 0.f;
+    const float done_text = 1.f - ScanRamp(back / .36f);
+    const float cards_vis = returning ? ScanRamp(back) : 1.f - EaseOutCubic(progress);
+    const float field = empty_entry ? ScanRamp((progress - .16f) / .84f) : 1.f - cards_vis;
 
-    if (st.device_count == 0) {
-        if (cards_vis > 0.01f) {
-            float empty_a = cards_vis;
-            float cx = (g_panel.grid_hit_rc.left + g_panel.grid_hit_rc.right) * 0.5f;
-            float cy = g_panel.grid_hit_rc.top + ((st.demo_hooks.on_action != nullptr) ? 40.0f : 33.0f);
-            DrawOctansLogo(
-                g_panel.d2d_factory.Get(),
-                ctx,
-                cx, cy,
-                19.0f,
-                blend_dark,
-                false,
-                g_panel.brand_anim_t,
-                content_alpha * empty_a
-            );
-
-            D2D1_RECT_F er = MakeRect(g_panel.grid_hit_rc.left, cy + 27.0f, g_panel.grid_hit_rc.right, cy + 47.0f);
-            set_col(pal.text_secondary, empty_a);
+    if (st.device_count == 0 || empty_entry) {
+        const float idle = empty_entry ? 1.f - ScanRamp(progress / .58f) : cards_vis;
+        const float logo_a = to_empty ? logo_mix : idle;
+        const float label_a = to_empty ? ScanRamp((back - .22f) / .56f) : idle;
+        const float button_a = to_empty ? ScanRamp((back - .36f) / .64f) : idle;
+        if (!empty_entry && logo_a > .001f) {
+            DrawOctansLogo(g_panel.d2d_factory.Get(), ctx, center.x, center.y, 18.5f, blend_dark,
+                           false, g_panel.brand_anim_t, content_alpha * logo_a);
+        }
+        if (label_a > .001f) {
+            const auto er = MakeRect(g_panel.grid_hit_rc.left, center.y + 26.f,
+                                     g_panel.grid_hit_rc.right, center.y + 46.f);
+            set_col(pal.text_secondary, label_a);
             const wchar_t *empty_txt = Tr(STR_EMPTY_NO_WIRELESS);
             ctx->DrawText(empty_txt, static_cast<UINT32>(wcslen(empty_txt)), g_panel.fmt_name.Get(), er, brush.Get());
+        }
+        if (!st.demo_hooks.on_action && button_a > .001f && g_panel.discover_btn_rc.right > g_panel.discover_btn_rc.left) {
+            auto br = g_panel.discover_btn_rc;
+            const float inset = 5.f * (1.f - button_a);
+            br.left += inset;
+            br.right -= inset;
+            br.top += inset * .35f;
+            br.bottom -= inset * .35f;
+            const float hover = g_panel.discover_hover;
+            const bool down = g_panel.discover_pressed && g_panel.hover_header_btn == 3;
+            const float radius = 8.f;
+            const auto base = LerpColor(HexColor(0xFFFFFF, .96f), HexColor(0x323237, 1), tb);
+            const auto over = LerpColor(HexColor(0xE8F8EE, 1), HexColor(0x243E32, 1), tb);
+            const auto pressed = LerpColor(HexColor(0xD5F1E0, 1), HexColor(0x1D3429, 1), tb);
+            const auto edge = LerpColor(MakeColor(0, 0, 0, .085f), MakeColor(1, 1, 1, .12f), tb);
+            const auto green = LerpColor(HexColor(0x22B857, 1), HexColor(0x52DC85, 1), tb);
+            if (!down && tb < 1) {
+                set_col(MakeColor(0, 0, 0, .035f * (1 - tb)), button_a);
+                ctx->FillRoundedRectangle(MakeRoundedRect(
+                    MakeRect(br.left, br.top + 1, br.right, br.bottom + 1), radius, radius), brush.Get());
+            }
+            set_col(down ? pressed : LerpColor(base, over, hover), button_a);
+            ctx->FillRoundedRectangle(MakeRoundedRect(br, radius, radius), brush.Get());
+            set_col(LerpColor(edge, MakeColor(green.r, green.g, green.b, .34f), hover), button_a);
+            ctx->DrawRoundedRectangle(MakeRoundedRect(
+                MakeRect(br.left + .5f, br.top + .5f, br.right - .5f, br.bottom - .5f),
+                radius - .5f, radius - .5f), brush.Get(), 1);
 
-            if (!(st.demo_hooks.on_action != nullptr) && g_panel.discover_btn_rc.right > g_panel.discover_btn_rc.left) {
-                bool hov = (g_panel.hover_header_btn == 3);
-                D2D1_RECT_F br = g_panel.discover_btn_rc;
-                D2D1_ROUNDED_RECT drr = MakeRoundedRect(br, 14.0f, 14.0f);
-
-                /* Refined Apple/Octans frosted tinted pill (light & airy, never heavy) */
-                D2D1_COLOR_F accent = LerpColor(HexColor(0x059669, 1.0f), HexColor(0x34D399, 1.0f), tb);
-                D2D1_COLOR_F bg = LerpColor(
-                    hov ? HexColor(0x10B981, 0.13f) : MakeColor(1.0f, 1.0f, 1.0f, 0.92f),
-                    hov ? HexColor(0x34D399, 0.18f) : MakeColor(1.0f, 1.0f, 1.0f, 0.085f),
-                    tb
-                );
-                D2D1_COLOR_F bd = LerpColor(
-                    hov ? HexColor(0x10B981, 0.45f) : MakeColor(0.0f, 0.0f, 0.0f, 0.09f),
-                    hov ? HexColor(0x34D399, 0.55f) : MakeColor(1.0f, 1.0f, 1.0f, 0.14f),
-                    tb
-                );
-                D2D1_COLOR_F fg = hov ? accent : pal.text_primary;
-
-                if (tb < 0.99f) {
-                    /* Soft ambient shadow under light pill */
-                    set_col(MakeColor(0.0f, 0.0f, 0.0f, 0.045f * (1.0f - tb)), empty_a);
-                    ctx->FillRoundedRectangle(
-                        MakeRoundedRect(MakeRect(br.left, br.top + 1.0f, br.right, br.bottom + 1.5f), 14.0f, 14.0f),
-                        brush.Get()
-                    );
+            // Center the visible glyphs, including their font-specific side bearings and baseline.
+            const float mid_x = (br.left + br.right) * .5f;
+            const float mid_y = (br.top + br.bottom) * .5f;
+            constexpr float icon_w = 14.f, gap = 6.f;
+            const float w = br.right - br.left;
+            const float text_limit = g_panel.discover_btn_rc.right - g_panel.discover_btn_rc.left - icon_w - gap - 16;
+            const float h = br.bottom - br.top;
+            const auto *text = Tr(STR_BTN_SCAN_DEVICES);
+            const auto len = static_cast<UINT32>(wcslen(text));
+            ComPtr<IDWriteTextLayout> layout;
+            DWRITE_OVERHANG_METRICS ext = {};
+            set_col(pal.text_primary, button_a);
+            if (g_panel.dwrite_factory && SUCCEEDED(g_panel.dwrite_factory->CreateTextLayout(
+                    text, len, g_panel.fmt_name.Get(), w, h, layout.Put()))) {
+                DWRITE_TEXT_METRICS metrics = {};
+                if (SUCCEEDED(layout->GetMetrics(&metrics)) && metrics.width > text_limit) {
+                    layout->SetFontSize(g_panel.fmt_name->GetFontSize() * text_limit / metrics.width, {0, len});
                 }
-
-                set_col(bg, empty_a);
-                ctx->FillRoundedRectangle(drr, brush.Get());
-
-                set_col(bd, empty_a);
-                ctx->DrawRoundedRectangle(
-                    MakeRoundedRect(MakeRect(br.left + 0.5f, br.top + 0.5f, br.right - 0.5f, br.bottom - 0.5f), 13.5f, 13.5f),
-                    brush.Get(), 1.0f
-                );
-
-                /* Optically centered radar icon + scan label across all languages */
-                float bcx = (br.left + br.right) * 0.5f;
-                float bcy = (br.top + br.bottom) * 0.5f;
-                const wchar_t *scan_txt = Tr(STR_BTN_SCAN_DEVICES);
-                UINT32 slen = static_cast<UINT32>(wcslen(scan_txt));
-                float text_w = 56.0f;
-                ComPtr<IDWriteTextLayout> slayout;
-                if (g_panel.dwrite_factory &&
-                    SUCCEEDED(g_panel.dwrite_factory->CreateTextLayout(scan_txt, slen, g_panel.fmt_name.Get(),
-                                                                       br.right - br.left - 24.0f, br.bottom - br.top, slayout.Put()))) {
-                    DWRITE_TEXT_METRICS stm = {};
-                    if (SUCCEEDED(slayout->GetMetrics(&stm))) {
-                        text_w = stm.widthIncludingTrailingWhitespace;
-                    }
-                    slayout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                }
-                float total_w = 11.0f + 6.0f + text_w;
-                float start_x = bcx - total_w * 0.5f;
-                set_col(hov ? accent : pal.text_secondary, empty_a);
-                DrawScanRadarIcon(g_panel.d2d_factory.Get(), ctx, brush.Get(), g_panel.round_stroke.Get(), start_x + 5.5f, bcy, 5.4f);
-
-                set_col(fg, empty_a * 0.94f);
-                if (slayout) {
-                    ctx->DrawTextLayout(MakePt(start_x + 17.0f, br.top), slayout.Get(), brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                } else {
-                    D2D1_RECT_F tr = MakeRect(start_x + 17.0f, br.top, br.right - 6.0f, br.bottom);
-                    ctx->DrawText(scan_txt, slen, g_panel.fmt_name.Get(), tr, brush.Get());
-                }
+            }
+            if (layout && SUCCEEDED(layout->GetOverhangMetrics(&ext))) {
+                const float ink_w = w + ext.left + ext.right;
+                const float left = mid_x - (ink_w + gap + icon_w) * .5f;
+                const float y = mid_y - (h + ext.bottom - ext.top) * .5f;
+                ctx->DrawTextLayout(MakePt(left + icon_w + gap + ext.left, y), layout.Get(), brush.Get());
+                set_col(LerpColor(pal.text_secondary, green, hover), button_a);
+                DrawScanRadarIcon(g_panel.d2d_factory.Get(), ctx, brush.Get(), g_panel.round_stroke.Get(),
+                                  left + icon_w * .5f, mid_y, 6.f);
+            } else {
+                ctx->DrawText(text, len, g_panel.fmt_name.Get(), br, brush.Get());
             }
         }
     } else if (cards_vis > 0.01f) {
@@ -1217,18 +1224,19 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                 brush->SetColor(c);
             };
 
+            const ThemePalette card_palette = DeviceDark(d.id) == st.is_dark ? pal : GetThemePalette(!st.is_dark);
             /* Card surface & border */
             D2D1_ROUNDED_RECT crr = MakeRoundedRect(cr, kCardRadius, kCardRadius);
-            set_card_col(LerpColor(pal.card_bg, pal.card_bg_hover, ht));
+            set_card_col(LerpColor(card_palette.card_bg, card_palette.card_bg_hover, ht));
             ctx->FillRoundedRectangle(crr, brush.Get());
 
             D2D1_RECT_F cbr = MakeRect(cr.left + 0.5f, cr.top + 0.5f, cr.right - 0.5f, cr.bottom - 0.5f);
-            set_card_col(is_pinned ? pal.card_border_pinned : pal.card_border);
+            set_card_col(is_pinned ? card_palette.card_border_pinned : card_palette.card_border);
             ctx->DrawRoundedRectangle(MakeRoundedRect(cbr, kCardRadius - 0.5f, kCardRadius - 0.5f), brush.Get(), is_pinned ? 1.35f : 1.0f);
 
             /* Multi-pin badge at top-right: always visible when pinned, subtle outline on hover */
             TrayStyle card_style = GetEffectiveDeviceStyle(st, d.id);
-            D2D1_COLOR_F accent = GetDeviceAccentColor(d, pal, card_style);
+            D2D1_COLOR_F accent = GetDeviceAccentColor(d, card_palette, card_style);
             if (is_pinned || ht > 0.04f) {
                 float px = cr.right - 14.0f;
                 float py = cr.top + 14.0f;
@@ -1236,7 +1244,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                     set_card_col(accent, 0.94f);
                     DrawPinIcon(g_panel.d2d_factory.Get(), ctx, brush.Get(), px, py, 5.2f, true);
                 } else {
-                    set_card_col(pal.text_muted, ht * 0.88f);
+                    set_card_col(card_palette.text_muted, ht * 0.88f);
                     DrawPinIcon(g_panel.d2d_factory.Get(), ctx, brush.Get(), px, py, 5.0f, false);
                 }
             }
@@ -1257,7 +1265,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
 
             if (card_style == TRAY_STYLE_OCTANS) {
                 /* Scheme 1 (Octans, Default): Translucent 3-stop gradient liquid silhouette + gentle dual-layer wave */
-                LiquidGradientColors lc = GetDeviceLiquidColors(d, pal);
+                LiquidGradientColors lc = GetDeviceLiquidColors(d, card_palette);
                 float ca = content_alpha * card_alpha;
                 float wave_t = IsDeviceMuted(d) ? -1.0f : (g_panel.liquid_wave_sec + static_cast<float>(i) * 0.85f);
 
@@ -1270,7 +1278,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                     54.0f,
                     frac,
                     lc.top, lc.mid, lc.bot, lc.wave_back,
-                    pal.kit_track, pal.kit_detail_ink,
+                    card_palette.kit_track, card_palette.kit_detail_ink,
                     wave_t,
                     ca
                 );
@@ -1279,7 +1287,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                     float bx = cx + 19.0f;
                     float by = ring_cy + 18.0f;
                     float br = 8.2f;
-                    set_card_col(pal.bolt_badge_bg);
+                    set_card_col(card_palette.bolt_badge_bg);
                     ctx->FillEllipse(MakeEllipse(bx, by, br, br), brush.Get());
                     set_card_col(accent);
                     DrawLightningBolt(g_panel.d2d_factory.Get(), ctx, brush.Get(), bx, by, 5.4f);
@@ -1288,7 +1296,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                 /* Scheme 3 (Pulsar): 12-Segment Precision Radial Dial + sleek outline icon */
                 ComPtr<ID2D1SolidColorBrush> act_b, trk_b;
                 D2D1_COLOR_F ac = accent;
-                D2D1_COLOR_F tc = pal.kit_track;
+                D2D1_COLOR_F tc = card_palette.kit_track;
                 ac.a *= (content_alpha * card_alpha);
                 tc.a *= (content_alpha * card_alpha);
                 ctx->CreateSolidColorBrush(ac, act_b.Put());
@@ -1307,7 +1315,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                     );
                 }
 
-                set_card_col(muted ? pal.glyph_muted : pal.glyph_active);
+                set_card_col(muted ? card_palette.glyph_muted : card_palette.glyph_active);
                 DrawDeviceGlyph(
                     g_panel.d2d_factory.Get(),
                     ctx,
@@ -1322,7 +1330,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                     float bx = cx;
                     float by = ring_cy + 23.0f;
                     float br = 7.8f;
-                    set_card_col(pal.bolt_badge_bg);
+                    set_card_col(card_palette.bolt_badge_bg);
                     ctx->FillEllipse(MakeEllipse(bx, by, br, br), brush.Get());
                     set_card_col(accent);
                     DrawLightningBolt(g_panel.d2d_factory.Get(), ctx, brush.Get(), bx, by, 5.2f);
@@ -1331,7 +1339,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                 /* Scheme 4 (Quasar): Minimalist symmetrical dual orbital wings rising bottom-up */
                 ComPtr<ID2D1SolidColorBrush> act_b, trk_b;
                 D2D1_COLOR_F ac = accent;
-                D2D1_COLOR_F tc = pal.kit_track;
+                D2D1_COLOR_F tc = card_palette.kit_track;
                 ac.a *= (content_alpha * card_alpha);
                 tc.a *= (content_alpha * card_alpha);
                 ctx->CreateSolidColorBrush(ac, act_b.Put());
@@ -1350,7 +1358,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                     );
                 }
 
-                set_card_col(muted ? pal.glyph_muted : pal.glyph_active);
+                set_card_col(muted ? card_palette.glyph_muted : card_palette.glyph_active);
                 DrawDeviceGlyph(
                     g_panel.d2d_factory.Get(),
                     ctx,
@@ -1367,7 +1375,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                 }
             } else {
                 /* Scheme 2 (Nebula): Classic Circular Battery Ring + sleek outline icon */
-                set_card_col(pal.ring_track);
+                set_card_col(card_palette.ring_track);
                 ctx->DrawEllipse(MakeEllipse(cx, ring_cy, ring_r, ring_r), brush.Get(), ring_stroke);
 
                 if (d.battery_percent >= 0 && frac > 0.005f) {
@@ -1385,7 +1393,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                     );
                 }
 
-                set_card_col(muted ? pal.glyph_muted : pal.glyph_active);
+                set_card_col(muted ? card_palette.glyph_muted : card_palette.glyph_active);
                 DrawDeviceGlyph(
                     g_panel.d2d_factory.Get(),
                     ctx,
@@ -1400,7 +1408,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                     float bx = cx;
                     float by = ring_cy + ring_r;
                     float br = 8.2f;
-                    set_card_col(pal.bolt_badge_bg);
+                    set_card_col(card_palette.bolt_badge_bg);
                     ctx->FillEllipse(MakeEllipse(bx, by, br, br), brush.Get());
                     set_card_col(accent);
                     DrawLightningBolt(g_panel.d2d_factory.Get(), ctx, brush.Get(), bx, by, 5.6f);
@@ -1415,13 +1423,13 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                 _snwprintf(pct_buf, 15, L"%d%%", static_cast<int>(roundf(g_panel.anims[i].display_pct)));
             }
             D2D1_RECT_F pct_rc = MakeRect(cr.left + 8.0f, cr.top + 76.0f, cr.right - 8.0f, cr.top + 101.0f);
-            set_card_col(muted ? pal.text_muted : pal.text_primary);
+            set_card_col(muted ? card_palette.text_muted : card_palette.text_primary);
             DrawTabularText(ctx, pct_buf, g_panel.fmt_percent.Get(), pct_rc, brush.Get());
 
             /* Single-line ellipsized device name */
             const wchar_t *name = d.name[0] ? d.name : Tr(STR_UNKNOWN_DEVICE);
             D2D1_RECT_F name_rc = MakeRect(cr.left + 10.0f, cr.top + 101.5f, cr.right - 10.0f, cr.top + 118.5f);
-            set_card_col(muted ? pal.text_secondary : pal.text_primary, muted ? 0.85f : 0.94f);
+            set_card_col(muted ? card_palette.text_secondary : card_palette.text_primary, muted ? 0.85f : 0.94f);
             ctx->DrawText(name, static_cast<UINT32>(wcslen(name)), g_panel.fmt_name.Get(), name_rc, brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 
             /* Refined semantic sub-label */
@@ -1430,7 +1438,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
             FormatSubLabel(d, sub_lbl, 48, &sem_kind);
             D2D1_RECT_F sub_lbl_rc = MakeRect(cr.left + 8.0f, cr.top + 118.5f, cr.right - 8.0f, cr.top + 133.5f);
             if (sem_kind == 1) {
-                set_card_col(pal.ring_low, 0.94f);
+                set_card_col(card_palette.ring_low, 0.94f);
             } else if (sem_kind == 2) {
                 if (d.power_state == OCTANS_PWR_CHARGING) {
                     set_card_col(LerpColor(HexColor(0x0EA5E9, 1.0f), HexColor(0x38BDF8, 1.0f), tb), 0.94f);
@@ -1438,9 +1446,9 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                     set_card_col(LerpColor(HexColor(0x1EB870, 1.0f), HexColor(0x34DE89, 1.0f), tb), 0.94f);
                 }
             } else if (sem_kind == 3) {
-                set_card_col(pal.text_muted);
+                set_card_col(card_palette.text_muted);
             } else {
-                set_card_col(pal.text_secondary);
+                set_card_col(card_palette.text_secondary);
             }
             ctx->DrawText(sub_lbl, static_cast<UINT32>(wcslen(sub_lbl)), g_panel.fmt_sublabel.Get(), sub_lbl_rc, brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 
@@ -1465,28 +1473,28 @@ static void RenderPanel(HDC paint_dc = nullptr) {
     }
 
     /* 3b. Clean Exclusive Scanning & Scan-Complete Stage (cards smoothly cross-fade out so zero overlap!) */
-    if (g_panel.scan_overlay_t > 0.01f) {
-        float ov_a = EaseOutCubic(ClampF(g_panel.scan_overlay_t, 0.0f, 1.0f));
+    if (progress > .01f || empty_entry) {
+        const float ov_a = empty_entry ? ScanRamp((progress - .55f) / .45f) : field;
         const D2D1_RECT_F &vr = g_panel.grid_hit_rc;
         float vr_h = vr.bottom - vr.top;
         bool compact_scan = (vr_h < 150.0f);
 
-        float vcx = (vr.left + vr.right) * 0.5f;
-        float vcy = (vr.top + vr.bottom) * 0.5f - (compact_scan ? 17.0f : 17.0f);
-        float msg_h = compact_scan ? 22.0f : 24.0f;
-
-        if (st.scan_phase == SCAN_COMPLETE || g_panel.scan_done_sec > 0.001f) {
-            float done_msg_top = vcy + (compact_scan ? 44.0f : 50.0f);
-            D2D1_RECT_F msg_rc = MakeRect(vr.left + 8.0f, done_msg_top, vr.right - 8.0f, done_msg_top + msg_h);
+        const float vcx = center.x, vcy = center.y;
+        const float msg_top = vcy + (compact_scan ? 50.f : 58.f);
+        const auto msg_rc = MakeRect(vr.left + 8, msg_top, vr.right - 8, msg_top + (compact_scan ? 22 : 24));
+        const float r = compact_scan ? 18.5f : 21.f;
+        const bool done = st.scan_phase == SCAN_COMPLETE || returning;
+        const float handoff = done ? ScanRamp(g_panel.scan_done_sec / .16f) : 0.f;
+        if (done) {
             DrawScanCompleteAnim(
                 g_panel.d2d_factory.Get(),
                 ctx,
                 g_panel.round_stroke.Get(),
                 vcx, vcy,
-                compact_scan ? 19.5f : 22.0f,
+                r,
                 blend_dark,
                 g_panel.scan_done_sec / 0.75f,
-                content_alpha * ov_a
+                content_alpha * (to_empty ? 1.f - logo_mix : ov_a)
             );
 
             wchar_t done_lbl[64] = {};
@@ -1496,23 +1504,20 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                 wcsncpy(done_lbl, Tr(STR_SCAN_DONE_EMPTY), 63);
             }
             done_lbl[63] = L'\0';
-            float rev = EaseOutCubic(ClampF(g_panel.scan_done_sec / 0.45f, 0.0f, 1.0f));
-            set_col(LerpColor(HexColor(0x059669, 0.98f), HexColor(0x34D399, 0.98f), tb), ov_a);
-            DrawProgressiveRevealText(ctx, done_lbl, g_panel.fmt_empty.Get(), msg_rc, brush.Get(), rev);
-        } else {
-            float scan_msg_top = vcy + (compact_scan ? 50.0f : 58.0f);
-            D2D1_RECT_F msg_rc = MakeRect(vr.left + 8.0f, scan_msg_top, vr.right - 8.0f, scan_msg_top + msg_h);
-            DrawCelestialScanAnim(
-                g_panel.d2d_factory.Get(),
-                ctx,
-                g_panel.round_stroke.Get(),
-                vcx, vcy,
-                compact_scan ? 18.5f : 21.0f,
-                blend_dark,
-                g_panel.scan_elapsed_sec,
-                content_alpha * ov_a,
-                g_panel.scan_anim_variant
-            );
+            const float rev = EaseOutCubic(ClampF((g_panel.scan_done_sec - .14f) / .38f, 0.f, 1.f));
+            set_col(LerpColor(HexColor(0x059669, .98f), HexColor(0x34D399, .98f), tb), ov_a * done_text);
+            DrawProgressiveRevealText(ctx, done_lbl, g_panel.fmt_name.Get(), msg_rc, brush.Get(), rev);
+        }
+        if (!done || (st.scan_phase == SCAN_COMPLETE && handoff < 1.f)) {
+            const float scan_a = 1.f - handoff;
+            const float scale_in = empty_entry ? LerpF(.68f, 1.f, field) : 1.f;
+            DrawScanField(g_panel.d2d_factory.Get(), ctx, g_panel.round_stroke.Get(), vcx, vcy,
+                          r * scale_in, blend_dark, g_panel.scan_elapsed_sec,
+                          content_alpha * field * scan_a, g_panel.scan_anim_variant);
+            const float breath = .024f * sinf(g_panel.scan_elapsed_sec * 2.3f) * field;
+            DrawOctansLogo(g_panel.d2d_factory.Get(), ctx, vcx, vcy, r * (1.f + breath),
+                           blend_dark, false, empty_entry ? g_panel.brand_anim_t : 1.f,
+                           content_alpha * (empty_entry ? 1.f : field) * scan_a);
 
             /* 5 rotating reassuring phrases: 0.72s left-to-right reveal + 3.00s steady hold + 0.38s fade */
             static const StrId kScanPhraseIds[5] = {
@@ -1530,7 +1535,7 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                 ? ClampF(1.0f - (local_t - 3.72f) / 0.38f, 0.0f, 1.0f)
                 : ClampF(0.35f + 0.65f * reveal_f, 0.0f, 1.0f);
 
-            set_col(pal.text_secondary, ov_a * fade_a * 0.96f);
+            set_col(pal.text_secondary, ov_a * fade_a * scan_a * 0.96f);
             DrawProgressiveRevealText(ctx, Tr(kScanPhraseIds[p_idx]), g_panel.fmt_name.Get(), msg_rc, brush.Get(), reveal_f);
         }
     }
@@ -1568,9 +1573,10 @@ static void RenderPanel(HDC paint_dc = nullptr) {
         } else {
             wchar_t idle_hint[96] = {};
             size_t active_pins = CountActivePinnedDevices(st);
+            const bool show_done = st.scan_phase == SCAN_COMPLETE || (returning && back < .36f);
             if (st.scan_phase == SCAN_ACTIVE) {
                 wcsncpy(idle_hint, Tr(STR_FOOTER_SCAN_ACTIVE), 95);
-            } else if (st.scan_phase == SCAN_COMPLETE) {
+            } else if (show_done) {
                 wcsncpy(idle_hint, Tr(STR_FOOTER_SCAN_COMPLETE), 95);
             } else if (st.device_count == 0) {
                 wcsncpy(idle_hint, Tr(STR_FOOTER_EMPTY), 95);
@@ -1580,8 +1586,13 @@ static void RenderPanel(HDC paint_dc = nullptr) {
                 wcsncpy(idle_hint, Tr(STR_FOOTER_PIN_HINT), 95);
             }
             idle_hint[95] = L'\0';
-            set_col(pal.text_muted, 1.0f - ClampF(g_panel.tooltip_t, 0.0f, 1.0f));
-            ctx->DrawText(idle_hint, static_cast<UINT32>(wcslen(idle_hint)), g_panel.fmt_tooltip.Get(), ftr, brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            const float footer_a = !returning ? 1.f : show_done ? done_text : ScanRamp((back - .36f) / .64f);
+            set_col(pal.text_muted, footer_a * (1.f - ClampF(g_panel.tooltip_t, 0.f, 1.f)));
+            const bool empty_hint = !show_done && st.device_count == 0 && st.scan_phase == SCAN_IDLE;
+            if (empty_hint) ftr = MakeRect(fr.left + 7, fr.top, fr.right - 7, fr.bottom);
+            ctx->DrawText(idle_hint, static_cast<UINT32>(wcslen(idle_hint)),
+                          empty_hint ? g_panel.fmt_sublabel.Get() : g_panel.fmt_tooltip.Get(),
+                          ftr, brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
     }
 
@@ -1755,6 +1766,14 @@ static void StepAnimations() {
         g_panel.tooltip_t = tip_target;
     }
 
+    const float scan_hover = g_panel.hover_header_btn == 3 ? 1.f : 0.f;
+    if (fabsf(g_panel.discover_hover - scan_hover) > .01f) {
+        g_panel.discover_hover = LerpF(g_panel.discover_hover, scan_hover, 1.f - expf(-dt * 26.f));
+        any_active = true;
+    } else {
+        g_panel.discover_hover = scan_hover;
+    }
+
     float ref_tip_target = (g_panel.hover_header_btn == 1) ? 1.0f : 0.0f;
     if (fabsf(g_panel.refresh_tip_t - ref_tip_target) > 0.01f) {
         g_panel.refresh_tip_t = LerpF(g_panel.refresh_tip_t, ref_tip_target, 1.0f - expf(-dt * 18.0f));
@@ -1766,11 +1785,20 @@ static void StepAnimations() {
     /* 5. Brand writing entrance, frosted scan overlay, completion bloom & smooth refresh feedback */
     float ov_target = (st.scan_phase != SCAN_IDLE) ? 1.0f : 0.0f;
     if (fabsf(g_panel.scan_overlay_t - ov_target) > 0.005f) {
-        float ov_speed = (ov_target > g_panel.scan_overlay_t) ? (1.0f / 0.24f) : (1.0f / 0.34f);
+        const float enter_sec = g_panel.scan_from_empty ? .34f : .24f;
+        const float exit_sec = st.device_count == 0 ? .44f : .34f;
+        const float ov_speed = ov_target > g_panel.scan_overlay_t ? 1.f / enter_sec : 1.f / exit_sec;
         if (ov_target > g_panel.scan_overlay_t) {
             g_panel.scan_overlay_t = ClampF(g_panel.scan_overlay_t + dt * ov_speed, 0.0f, 1.0f);
         } else {
-            g_panel.scan_overlay_t = ClampF(g_panel.scan_overlay_t - dt * ov_speed, 0.0f, 1.0f);
+            const float prev = g_panel.scan_overlay_t;
+            g_panel.scan_overlay_t = ClampF(prev - dt * ov_speed, 0.f, 1.f);
+            // A stationary pointer won't get a new mouse move when the button reappears.
+            if (st.device_count == 0 && prev >= kScanButtonReady && g_panel.scan_overlay_t < kScanButtonReady) {
+                POINT pt = {};
+                if (GetCursorPos(&pt) && WindowFromPoint(pt) == g_panel.hwnd && ScreenToClient(g_panel.hwnd, &pt))
+                    PostMessageW(g_panel.hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(pt.x, pt.y));
+            }
         }
         any_active = true;
     } else {
@@ -1880,7 +1908,7 @@ static void HitTestAt(float dip_x, float dip_y, int *out_card, int *out_header_b
         if (st.scan_phase != SCAN_IDLE) {
             return; /* Frosted scan overlay blocks card interaction while scanning */
         }
-        if (st.device_count == 0 && !(st.demo_hooks.on_action != nullptr) &&
+        if (st.device_count == 0 && !st.demo_hooks.on_action && g_panel.scan_overlay_t < kScanButtonReady &&
             PtInD2DRect(g_panel.discover_btn_rc, dip_x, dip_y)) {
             *out_header_btn = 3;
             return;
@@ -1935,7 +1963,12 @@ static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             int card = -1;
             int btn = 0;
             HitTestAt(dx, dy, &card, &btn);
-            if (card < 0 && btn == 0) {
+            if (btn == 3) {
+                g_panel.discover_pressed = true;
+                g_panel.hover_header_btn = 3;
+                SetCapture(hwnd);
+                StartAnimTimer();
+            } else if (card < 0 && btn == 0) {
                 g_panel.dragging = true;
                 g_panel.drag_moved = false;
                 GetCursorPos(&g_panel.drag_start_cursor);
@@ -2051,6 +2084,13 @@ static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             int btn = 0;
             HitTestAt(dx, dy, &card, &btn);
 
+            if (g_panel.discover_pressed) {
+                g_panel.discover_pressed = false;
+                if (GetCapture() == hwnd) ReleaseCapture();
+                if (btn == 3) ActionTriggerFullScan();
+                else StartAnimTimer();
+                return 0;
+            }
             if (btn == 1) {
                 ActionTriggerRefresh();
             } else if (btn == 2) {
@@ -2060,8 +2100,6 @@ static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 };
                 ClientToScreen(hwnd, &pt);
                 ActionShowContextMenu(pt.x, pt.y, -1, MENU_MODE_PANEL_GENERAL);
-            } else if (btn == 3) {
-                ActionTriggerFullScan();
             } else if (btn == 4) {
                 ActionShowAboutDialog();
             } else if (card >= 0) {
@@ -2119,6 +2157,10 @@ static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         }
 
         case WM_CAPTURECHANGED:
+            if (g_panel.discover_pressed) {
+                g_panel.discover_pressed = false;
+                StartAnimTimer();
+            }
             if (g_panel.dragging) {
                 bool moved = g_panel.drag_moved;
                 g_panel.dragging = false;
@@ -2254,7 +2296,6 @@ void PanelShow(int anchor_x, int anchor_y, bool toggle_if_visible) {
 
     ComputeLayoutMetrics();
     if (GetState().scan_phase != SCAN_IDLE) {
-        g_panel.was_in_scan = true;
         if (g_panel.scan_locked_grid_h <= 0.0f) {
             float cur_grid_h = g_panel.grid_hit_rc.bottom - g_panel.grid_hit_rc.top;
             if (g_panel.logical_w >= 200.0f && cur_grid_h >= kCardH) {
@@ -2306,6 +2347,8 @@ void PanelHide(bool shared_clock) {
         if (GetCapture() == g_panel.hwnd) ReleaseCapture();
     }
     if (!g_panel.want_visible && !IsWindowVisible(g_panel.hwnd)) return;
+    if (g_panel.discover_pressed && GetCapture() == g_panel.hwnd) ReleaseCapture();
+    g_panel.discover_hover = 0;
     g_panel.shared_exit_clock = shared_clock;
     g_panel.want_visible = false;
     g_panel.exiting_layered = true;
@@ -2398,7 +2441,7 @@ void PanelOnDevicesChanged(const octans_device_view_t *devices, size_t count) {
                 g_panel.anchor_y = anchor.y;
                 g_panel.has_anchor = true;
             }
-            ComputeTargetPosition(g_panel.anchor_x, g_panel.anchor_y, false);
+            ComputeTargetPosition(g_panel.anchor_x, g_panel.anchor_y);
             ApplyWindowBoundsAtomic();
         }
         StartAnimTimer();
@@ -2429,9 +2472,8 @@ void PanelOnStyleChanged() {
 
 void PanelOnScanStateChanged() {
     const UiState &st = GetState();
-    bool finished_scan = false;
     if (st.scan_phase == SCAN_ACTIVE) {
-        g_panel.was_in_scan = true;
+        g_panel.scan_from_empty = st.device_count == 0;
         float cur_grid_h = g_panel.grid_hit_rc.bottom - g_panel.grid_hit_rc.top;
         if (g_panel.logical_w >= 200.0f && cur_grid_h >= kCardH) {
             g_panel.scan_locked_w = g_panel.logical_w;
@@ -2444,11 +2486,9 @@ void PanelOnScanStateChanged() {
         g_panel.tooltip_card = -1;
         g_panel.hover_header_btn = 0;
     } else if (st.scan_phase == SCAN_COMPLETE) {
-        g_panel.was_in_scan = true;
         g_panel.scan_done_sec = 0.0f;
     } else {
-        finished_scan = g_panel.was_in_scan;
-        g_panel.was_in_scan = false;
+        g_panel.scan_from_empty = false;
         g_panel.scan_locked_w = 0.0f;
         g_panel.scan_locked_grid_h = 0.0f;
         if (st.device_count > 0) {
@@ -2461,24 +2501,11 @@ void PanelOnScanStateChanged() {
     float prev_w = g_panel.logical_w;
     float prev_h = g_panel.logical_h;
     ComputeLayoutMetrics();
-    if (finished_scan && st.scan_phase == SCAN_IDLE) {
-        bool was_vis = PanelIsVisible();
-        if (was_vis) {
-            ActionResetPanelPosition();
-        }
-        POINT anchor = (was_vis && g_panel.has_anchor)
-            ? POINT{ g_panel.anchor_x, g_panel.anchor_y }
-            : ResolvePanelTaskbarAnchor();
-        ComputeTargetPosition(anchor.x, anchor.y, true);
-        if (was_vis) {
-            g_panel.panel_t = 1.0f;
-            ApplyWindowBoundsAtomic();
-            StartAnimTimer();
-        }
-    } else if (PanelIsVisible()) {
+    // Keep the panel in place through the return animation. Only resize for a changed grid.
+    if (PanelIsVisible()) {
         if ((fabsf(prev_w - g_panel.logical_w) > 0.5f || fabsf(prev_h - g_panel.logical_h) > 0.5f) &&
             g_panel.has_anchor) {
-            ComputeTargetPosition(g_panel.anchor_x, g_panel.anchor_y, false);
+            ComputeTargetPosition(g_panel.anchor_x, g_panel.anchor_y);
             ApplyWindowBoundsAtomic();
         }
         StartAnimTimer();
@@ -2506,7 +2533,7 @@ void PanelOnUpdateStateChanged() {
     if (PanelIsVisible()) {
         if ((fabsf(prev_w - g_panel.logical_w) > 0.5f || fabsf(prev_h - g_panel.logical_h) > 0.5f) &&
             g_panel.has_anchor) {
-            ComputeTargetPosition(g_panel.anchor_x, g_panel.anchor_y, false);
+            ComputeTargetPosition(g_panel.anchor_x, g_panel.anchor_y);
             ApplyWindowBoundsAtomic();
             StartAnimTimer();
             return;

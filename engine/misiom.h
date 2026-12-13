@@ -3,6 +3,8 @@
 
 #include "frame.h"
 
+#include "merge.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -32,7 +34,7 @@ int octans_misiom_parse_battery(const uint8_t *buf, size_t len, octans_proto_rea
 void octans_misiom_format_stable_id(uint16_t vid, uint16_t pid, const wchar_t *path, char *out, size_t cap);
 
 /* Poll all attached Misiom wireless headsets via CM_Get_Device_Interface_ListW + DeviceIoControl. */
-size_t octans_misiom_poll_all(octans_proto_reading_t *out, size_t max_out);
+size_t octans_misiom_poll_all(const octans_merge_state_t *schedule, octans_proto_reading_t *out, size_t max_out);
 
 #ifdef __cplusplus
 }

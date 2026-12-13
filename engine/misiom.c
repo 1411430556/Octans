@@ -339,7 +339,7 @@ static int query_misiom_path(const octans_misiom_device_t *dev, const wchar_t *p
     return 1;
 }
 
-size_t octans_misiom_poll_all(octans_proto_reading_t *out, size_t max_out) {
+size_t octans_misiom_poll_all(const octans_merge_state_t *schedule, octans_proto_reading_t *out, size_t max_out) {
     if (!out || max_out == 0u) return 0u;
 
     misiom_group_t groups[16];
@@ -352,7 +352,12 @@ size_t octans_misiom_poll_all(octans_proto_reading_t *out, size_t max_out) {
     for (size_t i = 0; i < group_count && count < max_out; ++i) {
         octans_proto_reading_t r;
         for (size_t j = 0; j < groups[i].path_count; ++j) {
+            char key[64];
+            octans_misiom_format_stable_id(groups[i].dev->vid, groups[i].dev->pid,
+                                           groups[i].paths[j].path, key, sizeof(key));
+            if (octans_merge_deferred(schedule, key, 0)) break;
             if (query_misiom_path(groups[i].dev, groups[i].paths[j].path, &r)) {
+                strcpy(r.poll_group, key);
                 out[count++] = r;
                 break;
             }

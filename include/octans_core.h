@@ -64,6 +64,10 @@ uint32_t octans_normalize_poll_interval_ms(uint32_t poll_interval_ms);
 /** Update the background HID poll interval on the engine's polling thread. */
 int octans_engine_set_poll_interval_ms(octans_engine_t *eng, uint32_t poll_interval_ms);
 
+/* Worker thread only. A settings edit re-arms deadlines without querying devices. */
+int octans_engine_reload_intervals(octans_engine_t *eng, uint64_t now_ms);
+uint64_t octans_engine_next_poll(const octans_engine_t *eng, uint64_t fallback_ms);
+
 /** Destroy engine instance and release internal resources. */
 void octans_engine_destroy(octans_engine_t *eng);
 

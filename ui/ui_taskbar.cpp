@@ -7,6 +7,7 @@
 #include <uiautomationclient.h>
 #include <algorithm>
 #include <new>
+#include <mmsystem.h>
 #include <stdio.h>
 
 namespace octans_ui {
@@ -22,6 +23,7 @@ struct BatteryCapsule {
     RECT from = {}, to = {};
     DisplayPrefs prefs;
     int rendered_px = 0;
+    bool rendered_dark = false;
     HICON source = nullptr;
     HICON icon = nullptr;
     int percent = -1;
@@ -205,6 +207,7 @@ struct TaskbarWidget {
 
     int preview_position = -1;
     int preview_roundness = -1;
+    int preview_transparency = -1;
     TaskbarGaps cached_gaps = {};
     SpanHistory span_history = {};
     bool cached_space_valid = false;
@@ -728,7 +731,7 @@ static void ShowCapsuleTooltip(TaskbarWidget &widget, int idx) {
     if (SUCCEEDED(widget.factory->CreateDCRenderTarget(&props, target.Put())) &&
         SUCCEEDED(target->BindDC(dc, &surface)) &&
         SUCCEEDED(target->CreateSolidColorBrush(HexColor(0xFFFFFF), brush.Put()))) {
-        bool dk = widget.dark;
+        bool dk = DeviceDark(widget.items[idx].device_id);
         ThemePalette pal = GetThemePalette(dk);
         target->BeginDraw();
         target->Clear(MakeColor(0, 0, 0, 0));
@@ -976,6 +979,20 @@ static unsigned VisibleMask(const TaskbarWidget &w) {
     return mask;
 }
 
+static int Transparency(const TaskbarWidget &w, const BatteryCapsule &item) {
+    if (!item.prefs.capsule_background) return 100;
+    if (w.preview_transparency >= 0 && PreviewMatches(w, item)) return w.preview_transparency;
+    return item.prefs.capsule_transparency;
+}
+
+static bool CapsuleDark(const TaskbarWidget &w, const BatteryCapsule &item) {
+    return item.prefs.theme_mode == THEME_MODE_SYSTEM ? w.ink_dark : item.prefs.theme_mode == THEME_MODE_DARK;
+}
+
+static bool ContentDark(const TaskbarWidget &w, const BatteryCapsule &item) {
+    return Transparency(w, item) >= 50 ? w.ink_dark : CapsuleDark(w, item);
+}
+
 static bool DrawWidget(TaskbarWidget &widget, const RECT &bounds, int icon_px,
                        size_t visible, UINT dpi, bool vertical) {
     if (!EnsureRenderResources(widget)) return false;
@@ -1007,9 +1024,6 @@ static bool DrawWidget(TaskbarWidget &widget, const RECT &bounds, int icon_px,
         SUCCEEDED(target->BindDC(dc, &surface)) &&
         SUCCEEDED(target->CreateSolidColorBrush(HexColor(0xFFFFFF), brush.Put()))) {
         const float to_dip = 96.0f / static_cast<float>(dpi);
-        const auto fill_idle = widget.dark ? HexColor(0x303034) : HexColor(0xF7F7F9);
-        const auto fill_hov  = widget.dark ? HexColor(0x3E3E45) : HexColor(0xEAECEF);
-        const auto bd_hov    = widget.dark ? MakeColor(1, 1, 1, 0.16f) : MakeColor(0, 0, 0, 0.12f);
         target->BeginDraw();
         target->Clear(MakeColor(0, 0, 0, 0));
         target->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -1018,12 +1032,17 @@ static bool DrawWidget(TaskbarWidget &widget, const RECT &bounds, int icon_px,
             const BatteryCapsule &item = widget.items[i];
             bool hovered = (static_cast<int>(i) == widget.hover_index);
             if (IsRectEmpty(&item.cell)) continue;
-            const auto palette = GetThemePalette(item.prefs.capsule_background ? widget.dark : widget.ink_dark);
+            const bool dark = CapsuleDark(widget, item);
+            const float alpha = (100 - Transparency(widget, item)) * 0.01f;
+            const auto fill_idle = HexColor(dark ? 0x303034 : 0xF7F7F9, alpha);
+            const auto fill_hov = HexColor(dark ? 0x3E3E45 : 0xEAECEF, alpha);
+            const auto bd_hov = dark ? MakeColor(1, 1, 1, 0.16f * alpha) : MakeColor(0, 0, 0, 0.12f * alpha);
+            const auto palette = GetThemePalette(ContentDark(widget, item));
             float x = (item.cell.left - bounds.left) * to_dip;
             float y = (item.cell.top - bounds.top) * to_dip;
             float width = (item.cell.right - item.cell.left) * to_dip;
             float height = (item.cell.bottom - item.cell.top) * to_dip;
-            if (!item.prefs.capsule_background) {
+            if (alpha <= 0.f) {
                 // Layered windows pass clicks through fully transparent pixels.
                 brush->SetColor(MakeColor(0, 0, 0, 1.f / 255));
                 target->FillRectangle(MakeRect(x, y, x + width, y + height), brush.Get());
@@ -1053,12 +1072,14 @@ static bool DrawWidget(TaskbarWidget &widget, const RECT &bounds, int icon_px,
             for (size_t i = 0; i < visible; ++i) {
                 BatteryCapsule &item = widget.items[i];
                 if (IsRectEmpty(&item.cell)) continue;
-                if (item.rendered_px != icon_px) {
-                    HICON sharp = RenderCapsuleIcon(item.device_id, icon_px, item.prefs.capsule_background ? widget.dark : widget.ink_dark);
+                const bool ink_dark = ContentDark(widget, item);
+                if (item.rendered_px != icon_px || item.rendered_dark != ink_dark) {
+                    HICON sharp = RenderCapsuleIcon(item.device_id, icon_px, ink_dark);
                     if (sharp) {
                         if (item.icon) DestroyIcon(item.icon);
                         item.icon = sharp;
                         item.rendered_px = icon_px;
+                        item.rendered_dark = ink_dark;
                     }
                 }
                 HICON icon = item.icon;
@@ -1636,10 +1657,11 @@ static bool UpdateCapsuleContrast(TaskbarWidget &widget) {
     return true;
 }
 
-void PreviewTaskbarRoundness(int value, const char *id) {
+void PreviewTaskbarBackground(int value, const char *id, bool transparency) {
     for (auto *w : widgets) if (w && w->window) {
         strcpy(w->preview_id, id ? id : "");
-        w->preview_roundness = value;
+        if (transparency) w->preview_transparency = value;
+        else w->preview_roundness = value;
         w->dirty = true;
         if (w->has_layout) RedrawWidgetNow(*w);
     }
@@ -1732,7 +1754,7 @@ static void ShutdownWidget(TaskbarWidget &widget) {
     widget.cached_space_bar = nullptr;
     widget.cached_space_bar_rect = {};
     widget.preview_position = -1;
-    widget.preview_roundness = -1;
+    widget.preview_roundness = widget.preview_transparency = -1;
     widget.cached_gaps = {};
     widget.cached_space_vertical = false;
     widget.mouse_tracked = false;
@@ -1833,6 +1855,7 @@ static bool SyncWidget(TaskbarWidget &widget, const wchar_t *display,
             }
         }
         if (strcmp(item.device_id, dev_id) || old.capsule_numbers != p.capsule_numbers ||
+            old.capsule_transparency != p.capsule_transparency || old.theme_mode != p.theme_mode ||
             old.capsule_background != p.capsule_background || old.capsule_bold != p.capsule_bold ||
             old.capsule_roundness != p.capsule_roundness || old.capsule_anchor != p.capsule_anchor ||
             old.capsule_position != p.capsule_position) {
@@ -1933,6 +1956,9 @@ struct DeviceDrag {
     HFONT font = nullptr;
     POINT last = {};
     bool hinted = false;
+    bool fast_timer = false;
+    int width = 0, height = 0;
+    wchar_t label[96] = {};
 };
 static DeviceDrag drag;
 static uint64_t suppress_until[2];
@@ -1970,7 +1996,7 @@ void WatchTrayPress(UINT uid) {
     if (drag.id[0] || !uid || uid == hover_uid || PrimaryDown()) return;
     StopTrayWatch();
     if (TrayFindDeviceIndexForUid(uid) < 0 || !TrayGetIconRectForUid(uid, &hover_rect)) return;
-    if (SetTimer(GetState().host_hwnd, kTrayHover, 32, TrayHoverTick)) hover_uid = uid;
+    if (SetTimer(GetState().host_hwnd, kTrayHover, 20, TrayHoverTick)) hover_uid = uid;
 }
 
 struct DropTarget {
@@ -2029,6 +2055,7 @@ void CancelDeviceDrag() {
     KillTimer(GetState().host_hwnd, kDragTimer);
     if (drag.hint) DestroyWindow(drag.hint);
     if (drag.font) DeleteObject(drag.font);
+    if (drag.fast_timer) timeEndPeriod(1);
     drag = {};
 }
 
@@ -2050,13 +2077,24 @@ static void ShowDropHint(POINT pt, const DropTarget &t) {
     if (!t.bar) wcscpy(label, Tr(STR_BTN_CANCEL));
     else if (t.tray) wcscpy(label, Tr(STR_DROP_TRAY));
     else _snwprintf(label, 95, L"%ls  %ls", t.position < kPositionScale / 2 ? L"\u2190" : L"\u2192", Tr(STR_MODE_BAR));
-    SetWindowTextW(drag.hint, label);
+    if (wcscmp(label, drag.label)) {
+        wcscpy(drag.label, label);
+        HDC dc = GetDC(drag.hint);
+        HGDIOBJ prev = drag.font ? SelectObject(dc, drag.font) : nullptr;
+        SIZE text = {};
+        GetTextExtentPoint32W(dc, label, static_cast<int>(wcslen(label)), &text);
+        if (prev) SelectObject(dc, prev);
+        ReleaseDC(drag.hint, dc);
+        const UINT dpi = GetWindowDpiSafe(drag.hint);
+        drag.width = text.cx + MulDiv(22, dpi, 96);
+        drag.height = text.cy + MulDiv(11, dpi, 96);
+        SetWindowTextW(drag.hint, label);
+        SetPopupCorners(drag.hint, drag.width, drag.height, dpi, true);
+    }
     MONITORINFO mi = {};
     mi.cbSize = sizeof(mi);
     GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi);
-    const UINT dpi = GetWindowDpiSafe(drag.hint);
-    int width = MulDiv(166, dpi, 96), height = MulDiv(30, dpi, 96);
-    if (!IsWindowVisible(drag.hint)) SetPopupCorners(drag.hint, width, height, dpi, true);
+    const int width = drag.width, height = drag.height;
     LONG x = std::max(mi.rcMonitor.left, std::min(pt.x - width / 2, mi.rcMonitor.right - width));
     LONG y = pt.y - height - 24;
     if (y < mi.rcMonitor.top) y = pt.y + 24;
@@ -2075,9 +2113,13 @@ static void CALLBACK DragTick(HWND, UINT, UINT_PTR, DWORD) {
     }
     const bool moved = abs(pt.x - drag.origin.x) >= GetSystemMetrics(SM_CXDRAG) ||
                        abs(pt.y - drag.origin.y) >= GetSystemMetrics(SM_CYDRAG);
-    if (!drag.held && now - drag.start < 320) {
+    if (!drag.held && now - drag.start < 160) {
         if (!down || moved) CancelDeviceDrag();
         return;
+    }
+    if (!drag.held && down) {
+        drag.fast_timer = timeBeginPeriod(1) == TIMERR_NOERROR;
+        SetTimer(GetState().host_hwnd, kDragTimer, 10, DragTick);
     }
     drag.held = true;
     drag.moved |= moved;

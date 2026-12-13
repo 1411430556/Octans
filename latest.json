@@ -1,9 +1,9 @@
 {
-  "version": "2.1.8",
-  "notes": "Octans v2.1.8 在电脑睡眠时暂停设备扫描，调整 Rainy75 一代、珂芝 K98 和 HI75 的查询，降低异常输入和闪灯风险。新增 VGN V98 Pro V4、雷柏 aesco A83 Air、狼途 T88 等设备适配。任务栏支持四种位置预设，Nebula 图标可以固定为白色。",
-  "sha256": "EB7B767C52E4B46AB66DC43961DF556481447AE101C178305198AEA50F3EA323",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.8/Octans-Setup-v2.1.8.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.8/Octans-Setup-v2.1.8.exe",
+  "version": "2.1.9",
+  "notes": "Octans v2.1.9 支持为每台设备单独设置主题和电量轮询间隔，任务栏胶囊可调背景透明度。优化扫描动画和设备菜单，缩短长按拖动的等待时间。新安装默认开启自动检查更新，升级保留原有选择。",
+  "sha256": "AB7620E8C18CCDA077D8DACFF9721FC4204314779C80C57D937B22A04B9440D4",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.9/Octans-Setup-v2.1.9.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.9/Octans-Setup-v2.1.9.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }

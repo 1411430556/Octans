@@ -41,6 +41,10 @@ typedef struct octans_proto_reading {
     uint8_t battery_parts;   /**< 1 when the three component levels above are meaningful. */
     uint8_t merge_by_stable_id; /**< Use the receiver identity when the model name depends on a live reply. */
     uint8_t cached_reading;     /**< 1 when re-emitting cached state on a silent tick (preserve updated_ms). */
+    /* Worker-only routing for independently scheduled physical devices.
+       Never exported in the UI snapshot or persisted in preferences. */
+    char poll_group[64];
+    uint16_t poll_channel;
     char source_tag[32];     /**< Diagnostic protocol tag */
 } octans_proto_reading_t;
 

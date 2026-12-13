@@ -131,8 +131,8 @@ void DrawScanRadarIcon(
     float radius
 );
 
-/* Draw bespoke Octans scanning animation (variant 0 = polar radar, 1 = constellation lock-on). */
-void DrawCelestialScanAnim(
+/* Draw the scan field behind the panel logo (variant 0 = polar radar, 1 = constellation lock-on). */
+void DrawScanField(
     ID2D1Factory *factory,
     ID2D1RenderTarget *rt,
     ID2D1StrokeStyle *round_cap_style,

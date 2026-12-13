@@ -25,6 +25,7 @@ int octans_xinput_map_battery(uint8_t type, uint8_t level, int *out_pct, int *ou
  * Returns count of active wireless/wired controllers with battery info.
  */
 size_t octans_xinput_enumerate(octans_xinput_battery_t *out, size_t max_count);
+size_t octans_xinput_enumerate_except(octans_xinput_battery_t *out, size_t max_count, unsigned skip_slots);
 
 #ifdef __cplusplus
 }

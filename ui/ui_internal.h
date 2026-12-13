@@ -46,6 +46,7 @@ static constexpr UINT WM_APP_TASKBAR_RIGHT_CLICK   = WM_APP + 16;
 static constexpr UINT WM_APP_TASKBAR_STATE_CHANGED = WM_APP + 17;
 static constexpr UINT WM_APP_TASKBAR_PROBE_DONE    = WM_APP + 18;
 static constexpr UINT WM_APP_DIAG_READY            = WM_APP + 19;
+static constexpr UINT WM_APP_SETTINGS_CONTENT     = WM_APP + 20;
 
 enum BatteryDisplayMode : uint8_t {
     DISPLAY_MODE_TRAY_ONLY    = 0, /* System tray only (default) */
@@ -334,12 +335,16 @@ struct DisplayPrefs {
     bool capsule_bold = false;
     bool capsule_background = true;
     int capsule_roundness = 100;
-
+    int capsule_transparency = 0;
+    ThemeMode theme_mode = THEME_MODE_SYSTEM;
+    bool nebula_white = false;
+    int poll_interval_seconds = 15;
 };
 
 enum DisplayField : unsigned {
     DISP_MODE = 1, DISP_SCREEN = 2, DISP_POSITION = 4, DISP_NUMBERS = 8,
-    DISP_BOLD = 16, DISP_BACKGROUND = 32, DISP_ROUNDNESS = 64, DISP_ALL = 127
+    DISP_BOLD = 16, DISP_BACKGROUND = 32, DISP_ROUNDNESS = 64, DISP_TRANSPARENCY = 128,
+    DISP_THEME = 256, DISP_INK = 512, DISP_ALL = 1023, DISP_POLL = 1024
 };
 
 struct DeviceDisplay {
@@ -350,19 +355,20 @@ struct DeviceDisplay {
 
 DisplayPrefs DisplayFor(const char *id);
 void ApplyDisplay(const char *id, const DisplayPrefs &prefs, unsigned fields);
-void ResetDeviceDisplay(const char *id);
-void SetNebulaWhite(bool white);
-void PreviewNebulaInk(float amount);
+bool HasCustomField(unsigned field);
+bool DeviceDark(const char *id);
+int NebulaInkStep(const char *id);
+void PreviewNebulaInk(const char *id, float amount);
 
 /* Global UI state owned by ui_api.cpp and shared with ui_panel/ui_tray. */
 struct UiState : DisplayPrefs {
     DeviceDisplay displays[MAX_DEVICES] = {};
-    bool nebula_white = false;
-    int nebula_ink_step = 0;
+    int nebula_ink_step = -1;
+    char ink_preview_id[64] = {};
+    bool system_dark = false;
     DWORD ui_thread_id = 0;
     bool initialized = false;
     bool com_initialized = false;
-    ThemeMode theme_mode = THEME_MODE_SYSTEM;
     bool is_dark = false;
     bool modal_open = false;
     bool is_scanning = false;
@@ -375,13 +381,12 @@ struct UiState : DisplayPrefs {
     TrayStyle tray_style = TRAY_STYLE_OCTANS;
     UiLanguage language = UI_LANG_ZH_CN;
     float tray_scale = 0.0f;
-    int poll_interval_seconds = 15;
     bool has_custom_panel_pos = false;
     int custom_panel_x = 0;
     int custom_panel_y = 0;
 
     /* Lightweight daily background version check (read-only, user-toggleable) */
-    bool auto_check_updates = false;
+    bool auto_check_updates = true;
     uint64_t last_update_check_sec = 0;
     bool update_available = false;
     bool update_check_running = false;
@@ -486,10 +491,9 @@ void ActionRenameDeviceInline(int device_index, const wchar_t *raw_name);
 void ActionToggleTrayStyle(TrayStyle style);
 void ActionSetTrayScale(float scale);
 void ActionSavePanelPosition(int x, int y);
-void ActionResetPanelPosition();
 void ActionToggleAutostart();
 void ActionToggleAutoCheckUpdates();
-void ActionSetPollIntervalSeconds(int seconds);
+void ActionSetPollIntervalSeconds(int seconds, const char *id);
 void ActionSetThemeMode(ThemeMode mode);
 
 void ActionTaskbarLeftClick(int anchor_x, int anchor_y);

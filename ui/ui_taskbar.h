@@ -28,7 +28,7 @@ void OnTaskbarRefreshTimer();
 /* A negative value ends the preview and uses the saved preference. */
 void PreviewTaskbarPosition(int position, const char *id = nullptr);
 void SetTaskbarPositionTarget(const char *id);
-void PreviewTaskbarRoundness(int value, const char *id = nullptr);
+void PreviewTaskbarBackground(int value, const char *id, bool transparency);
 // Slider coordinates count only usable physical pixels.
 struct TaskbarTravel { int index, last; };
 TaskbarTravel GetTaskbarTravel(int position, const char *id = nullptr);

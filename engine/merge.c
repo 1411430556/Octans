@@ -588,6 +588,12 @@ static void apply_readings(octans_merge_state_t *m,
         }
 
         octans_device_slot_t *s = &m->slots[idx];
+        if (complete_scan && s->poll_deferred) continue;
+        if (r->poll_group[0]) {
+            const unsigned bus = r->conn == OCTANS_CONN_WIRED;
+            memcpy(s->poll_group[bus], r->poll_group, sizeof(s->poll_group[bus]));
+            s->poll_channel[bus] = r->poll_channel;
+        }
         s->last_seen_ms = now_ms;
 
         if (vgn_conn != OCTANS_CONN_UNKNOWN && vgn_radio_online) {
@@ -737,6 +743,7 @@ static void apply_readings(octans_merge_state_t *m,
     /* Prune slots that disappeared from all buses and exceeded retention window. */
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         if (!m->slots[i].in_use) continue;
+        if (m->slots[i].poll_deferred) continue;
         if (!updated_this_tick[i]) {
             /* Pure Windows Bluetooth slots (bt:*) and drop_when_missing slots are gated by live
              * connection state; drop them promptly on disconnect rather than lingering 5 min. */
@@ -755,6 +762,17 @@ static void apply_readings(octans_merge_state_t *m,
             }
         }
     }
+}
+
+int octans_merge_deferred(const octans_merge_state_t *m, const char *group, unsigned channel) {
+    if (!m || !group || !*group) return 0;
+    for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
+        const octans_device_slot_t *s = &m->slots[i];
+        if (!s->in_use || !s->poll_deferred) continue;
+        for (unsigned bus = 0; bus < 2; ++bus)
+            if (s->poll_channel[bus] == channel && !strcmp(s->poll_group[bus], group)) return 1;
+    }
+    return 0;
 }
 
 void octans_merge_apply(octans_merge_state_t *m, const octans_proto_reading_t *readings,

@@ -280,6 +280,7 @@ size_t octans_broad_scan_unknowns(const octans_hid_info_t *ifaces,
                 r.valid && r.battery_percent >= 1 && r.battery_percent <= 100) {
                 const char *tpl_name = octans_variant_to_template_name(cands[c]);
                 snprintf(r.source_tag, sizeof(r.source_tag), "broad:%s", tpl_name ? tpl_name : "tpl");
+                strcpy(r.poll_group, info->group_key);
                 out_readings[produced++] = r;
                 hit_this_iface = 1;
 

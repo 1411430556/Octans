@@ -241,8 +241,10 @@ static const wchar_t * const kStrings[STR_COUNT][UI_LANG_COUNT] = {
     { L"\u8bbe\u7f6e", L"\u8a2d\u5b9a", L"Settings", L"\u8a2d\u5b9a", L"\uc124\uc815", L"\u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438" },
     /* STR_GLOBAL_SETTINGS */
     { L"全局设置", L"全域設定", L"Global settings", L"全体設定", L"전체 설정", L"Общие настройки" },
-    /* STR_FOLLOW_DISPLAY */
-    { L"显示设置跟随全局", L"顯示設定跟隨全域", L"Use global display settings", L"全体の表示設定に戻す", L"전체 표시 설정 사용", L"Общие настройки показа" },
+    /* STR_PER_DEVICE */
+    { L"单设备自定义", L"個別裝置設定", L"Per device", L"デバイスごと", L"기기별 설정", L"По устройствам" },
+    /* STR_TRANSPARENCY */
+    { L"透明度", L"透明度", L"Transparency", L"透明度", L"투명도", L"Прозрачность" },
     /* STR_DROP_TRAY */
     { L"移到托盘", L"移到系統匣", L"Move to tray", L"トレイへ移動", L"트레이로 이동", L"В область уведомлений" },
     /* STR_ABOUT_OCTANS */
