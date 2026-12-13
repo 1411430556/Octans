@@ -610,6 +610,41 @@ static int find_out_dup(const octans_bt_battery_t *arr,
     return -1;
 }
 
+static void connection_sources(uint64_t addr, int ble, int ble_root, int classic_root, uint32_t *cod,
+                               int *winrt, int *classic) {
+    int winrt_conn = -1, classic_conn = -1;
+    if (addr != 0) {
+        if (ble_root || (ble && !classic_root)) {
+            winrt_conn = bt_winrt_query_conn(addr, 1, NULL);
+            if (winrt_conn < 0 && classic_root) {
+                winrt_conn = bt_winrt_query_conn(addr, 0, cod);
+            }
+            /* Dual-mode device with both BLE and Classic roots: connected on either counts */
+            if (winrt_conn == 0 && classic_root) {
+                int cl_w = bt_winrt_query_conn(addr, 0, cod);
+                if (cl_w == 1) winrt_conn = 1;
+            }
+        } else {
+            winrt_conn = bt_winrt_query_conn(addr, 0, cod);
+            if (winrt_conn < 0 && ble) {
+                winrt_conn = bt_winrt_query_conn(addr, 1, NULL);
+            }
+        }
+        if (!ble || classic_root) {
+            classic_conn = bt_classic_query_conn(addr, cod);
+        }
+    }
+    *winrt = winrt_conn;
+    *classic = classic_conn;
+}
+
+void octans_bt_verify_candidate(octans_bt_battery_t *item, octans_bt_evidence_t *e) {
+    connection_sources(parse_mac_u64(item->mac),item->is_ble,e->ble_root,e->classic_root,
+                       &item->class_of_device,&e->winrt,&e->classic);
+    item->is_connected = octans_bt_is_live_connected(e->winrt,e->classic,e->pnp,e->raw);
+    item->battery_percent = item->is_connected && e->raw>=0 && e->raw<=100 ? (int8_t)e->raw : -1;
+}
+
 size_t octans_bt_diagnose(octans_bt_battery_t *out, size_t max_count, octans_bt_evidence_t *evidence,
                           const char *target) {
     if (!out || max_count == 0) return 0;
@@ -758,29 +793,8 @@ size_t octans_bt_diagnose(octans_bt_battery_t *out, size_t max_count, octans_bt_
         int classic_conn = -1;
 
         uint64_t addr = evidence && !target ? 0 : parse_mac_u64(g->mac);
-        if (addr != 0) {
-            if (g->is_ble_root || (g->is_ble && !g->is_classic_root)) {
-                winrt_conn = bt_winrt_query_conn(addr, 1, NULL);
-                if (winrt_conn < 0 && g->is_classic_root) {
-                    winrt_conn = bt_winrt_query_conn(addr, 0, &g->class_of_device);
-                }
-                /* Dual-mode device with both BLE and Classic roots: connected on either counts */
-                if (winrt_conn == 0 && g->is_classic_root) {
-                    int cl_w = bt_winrt_query_conn(addr, 0, &g->class_of_device);
-                    if (cl_w == 1) winrt_conn = 1;
-                }
-            } else {
-                winrt_conn = bt_winrt_query_conn(addr, 0, &g->class_of_device);
-                if (winrt_conn < 0 && g->is_ble) {
-                    winrt_conn = bt_winrt_query_conn(addr, 1, NULL);
-                }
-            }
-
-            if (!g->is_ble || g->is_classic_root) {
-                classic_conn = bt_classic_query_conn(addr, &g->class_of_device);
-            }
-        }
-
+        connection_sources(addr,g->is_ble,g->is_ble_root,g->is_classic_root,&g->class_of_device,
+                           &winrt_conn,&classic_conn);
         int live = octans_bt_is_live_connected(winrt_conn, classic_conn, pnp_conn, g->battery_val);
         if (!live && !evidence) continue;
 
@@ -808,7 +822,8 @@ size_t octans_bt_diagnose(octans_bt_battery_t *out, size_t max_count, octans_bt_
 
         if (evidence) {
             evidence[count] = (octans_bt_evidence_t){winrt_conn, classic_conn, pnp_conn,
-                                                    g->has_battery ? g->battery_val : -1, g->container};
+                                                    g->has_battery ? g->battery_val : -1, g->container,
+                                                    g->is_ble_root,g->is_classic_root};
             if (!live) item.battery_percent = -1;
         }
         out[count++] = item;

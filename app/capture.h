@@ -3,6 +3,7 @@
 #include "../core/hid_enum.h"
 
 DWORD WINAPI octans_capture_run(void *arg);
+int octans_capture_data_page(unsigned page);
 
 int octans_capture_groups(octans_target_t *out, const octans_hid_info_t *hid,
                           const octans_hid_topology_t *topo, size_t n, const octans_diag_request_t *req);

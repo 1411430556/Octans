@@ -15,7 +15,7 @@ namespace {
 constexpr int Width = 408, Height = 466;
 constexpr float Left = 48, Right = Width-16, Mid = (Left+Right)/2, Rail = 26;
 enum Step { Pick, Match, Normal, Off, On, Plug, Unplug, Extend, Complete, Failed };
-enum Hit { None, FirstKind, FirstLink = FirstKind+8, Reference = FirstLink+5, Record, Secondary, Primary, Close, End };
+enum Hit { None, FirstKind, FirstLink = FirstKind+8, Reference = FirstLink+5, Record, Secondary, Retry, Primary, Close, End };
 constexpr octans_device_kind_t kinds[] = {OCTANS_DEV_MOUSE, OCTANS_DEV_KEYBOARD, OCTANS_DEV_HEADSET, OCTANS_DEV_GAMEPAD,
                                          OCTANS_DEV_EARBUDS, OCTANS_DEV_SPEAKER, OCTANS_DEV_STYLUS, OCTANS_DEV_OTHER};
 struct Wizard {
@@ -24,7 +24,9 @@ struct Wizard {
     octans_capture_t *job;
     UINT dpi;
     int step, pending, result, kind, link, hover, pressed, focus, seconds;
-    bool standalone, retry, editing, marked, fixed_link;
+    bool standalone, rescan, editing, marked, fixed_link;
+    int fallback, remaining;
+    ULONGLONG deadline;
     wchar_t target[128], message[128], digits[4];
     D2D1_RECT_F rect[End];
     ComPtr<ID2D1Factory> factory;
@@ -110,6 +112,11 @@ void Layout() {
     bool second = w.step != Pick && w.step != Extend && w.step != Failed;
     if (second) w.rect[Secondary] = MakeRect(Left,406,Mid-4,446);
     w.rect[Primary] = MakeRect(second ? Mid+4 : Left,406,Right,446);
+    if (w.step==Match && w.deadline && !w.pending) {
+        w.rect[Secondary] = MakeRect(Left,406,128,446);
+        w.rect[Retry] = MakeRect(136,406,254,446);
+        w.rect[Primary] = MakeRect(262,406,Right,446);
+    }
     w.focus = w.hover = w.pressed = None;
     Repaint();
 }
@@ -260,10 +267,13 @@ void Paint(HDC dc) {
                 w.link == OCTANS_CONN_BLUETOOTH ? L10n(L"断开这台设备的蓝牙，稍等片刻再连接。",L"Disconnect Bluetooth briefly, then reconnect.") :
                 w.link == OCTANS_CONN_WIRED ? L10n(L"拔下这台设备的连接线，稍等片刻再插回。",L"Unplug its cable briefly, then reconnect.") :
                 L10n(L"请只断开这台设备，等两秒再连接。",L"Disconnect only this device for two seconds.");
-            if (!w.pending) note = w.link == 1 || w.link == 4 ?
-                L10n(L"拔插电脑上的无线 USB 插头即可。",L"Unplug and reconnect its wireless USB adapter.") :
-                L10n(L"识别成功后会自动继续。",L"We’ll continue automatically once identified.");
-            main = L10n(L"重新识别",L"Try again");
+            if (!w.pending) {
+                if (w.link == OCTANS_CONN_DONGLE_24G || w.link == OCTANS_CONN_NEARLINK)
+                    hint = L10n(L"拔下电脑上的无线 USB 插头，等两秒再插回。",L"Unplug the USB adapter for two seconds, then reconnect.");
+                swprintf(detail,ARRAYSIZE(detail),L10n(L"%d 秒后重试，仍未找到将自动全面诊断。",L"Retry in %d s, then full scan if still unmatched."),w.remaining);
+                note = detail;
+            }
+            main = L10n(L"全面诊断",L"Full scan");
             other = L10n(L"返回",L"Back");
             break;
         case Normal:
@@ -273,6 +283,11 @@ void Paint(HDC dc) {
                              L10n(L"接下来按提示开关设备、插拔充电线。",L"Next, we’ll check power and charging changes.");
             main = L10n(L"继续诊断",L"Continue");
             other = L10n(L"快速结束",L"Finish now");
+            if (j->broad) {
+                heading = w.pending==CAP_BEGIN ? L10n(L"正在全面诊断",L"Running full scan") :
+                                                L10n(L"已记录系统可见的设备信息",L"Device inventory recorded");
+                hint = L10n(L"暂时分不清是哪台设备，可继续记录变化。",L"Device not isolated. Continue to compare changes.");
+            }
             break;
         case Off:
             heading = L10n(L"关闭设备电源",L"Turn off your device");
@@ -306,10 +321,12 @@ void Paint(HDC dc) {
             break;
         case Complete:
             heading = good ? L10n(L"诊断报告已生成",L"Report ready") : L10n(L"记录已提前停止",L"Recording stopped early");
+            if (good && j->broad) heading = L10n(L"全面诊断报告已生成",L"Full scan report ready");
             swprintf(detail,ARRAYSIZE(detail),L10n(L"记录时长 %d:%02d    ·    文件大小 %.1f KB",L"Duration %d:%02d    ·    %.1f KB"),
                      w.seconds/60,w.seconds%60,j->length/1024.);
             hint = detail;
             note = *w.message ? w.message : !good ? L10n(L"报告仅包含停止前记录的内容。",L"The report contains a partial recording.") :
+                j->broad ? L10n(L"报告可能包含其他外设的信息，分享前请核对。",L"May include other peripherals. Review before sharing.") :
                 w.handler ? L10n(L"确认后将带回本次诊断内容。",L"Use this report to continue.") :
                             L10n(L"可以复制报告，也可以保存为文本文件。",L"Copy the report or save it as a text file.");
             main = w.handler ? L10n(L"使用这份报告",L"Use report") : L10n(L"复制完整报告",L"Copy full report");
@@ -322,16 +339,27 @@ void Paint(HDC dc) {
             other = nullptr;
         }
         if (w.step>=Off && w.step<=Unplug) {
+            bool unknownLink = !w.link && (w.step==Plug || w.step==Unplug);
+            if (unknownLink) {
+                heading = w.step==Plug ? L10n(L"改变连接状态",L"Change the connection") :
+                                         L10n(L"恢复原来的连接",L"Restore the connection");
+                hint = w.step==Plug ? L10n(L"接上或拔下连接线，然后点击「已切换」。",L"Plug or unplug the cable and click “Changed”.") :
+                                      L10n(L"将连接线恢复原状，然后点击「已恢复」。",L"Restore the cable and click “Restored”.");
+                main = w.step==Plug ? L10n(L"已切换",L"Changed") : L10n(L"已恢复",L"Restored");
+                note = L10n(L"没有连接线时，点击「跳过」。",L"If you have no cable, click “Skip”.");
+            }
             if (w.pending) {
                 hint = L10n(L"正在记录，请稍候。",L"Recording, please wait.");
                 note = nullptr;
-            } else if (kinds[w.kind]==OCTANS_DEV_MOUSE && (w.step==Off || (w.step==Unplug && Wired()))) {
+            } else if (kinds[w.kind]==OCTANS_DEV_MOUSE && (w.step==Off || (w.step==Unplug && Wired()) || unknownLink)) {
                 const bool enter = w.focus==None || w.focus==Primary;
                 swprintf(detail,ARRAYSIZE(detail),enter ?
                     L10n(L"点击「%ls」或按回车键，任选一种即可。",L"Click “%ls” or press Enter.") :
                     L10n(L"点击「%ls」即可继续。",L"Click “%ls” to continue."),main);
-                hint = w.step==Off ? L10n(L"关掉鼠标电源，其他连接保持不变。",L"Turn off the mouse. Leave cables in place.") :
-                                     L10n(L"拔下鼠标连接线，先不要插回。",L"Unplug your mouse and leave it unplugged.");
+                if (unknownLink) hint = w.step==Plug ? L10n(L"接上或拔下鼠标连接线。",L"Plug or unplug the mouse cable.") :
+                                                       L10n(L"将鼠标连接线恢复原状。",L"Restore the mouse cable.");
+                else hint = w.step==Off ? L10n(L"关掉鼠标电源，其他连接保持不变。",L"Turn off the mouse. Leave cables in place.") :
+                                          L10n(L"拔下鼠标连接线，先不要插回。",L"Unplug your mouse and leave it unplugged.");
                 note = detail;
             }
         }
@@ -406,6 +434,12 @@ void Paint(HDC dc) {
         if (!w.pending) hover(Secondary,10);
         text(other,w.rect[Secondary],w.pending ? sub : ink,w.center.Get());
     }
+    if (w.rect[Retry].right) {
+        box(w.rect[Retry],surface,10);
+        box(w.rect[Retry],edge,10,true);
+        hover(Retry,10);
+        text(L10n(L"重新识别",L"Try again"),w.rect[Retry],ink,w.center.Get());
+    }
     box(w.rect[Primary],w.pending ? edge : strong,10);
     if (!w.pending) hover(Primary,10);
     text(main,w.rect[Primary],w.pending ? sub : inverse,w.action.Get());
@@ -447,6 +481,34 @@ void Save() {
     else DeleteFileW(path);
 }
 
+void StartCapture(int mode) {
+    auto j = w.job;
+    KillTimer(w.hwnd,2);
+    w.deadline = 0;
+    w.rescan = false;
+    j->broad = mode;
+    if (mode) wcscpy_s(w.target,L10n(L"全面诊断",L"Full scan"));
+    else {
+        const auto &target = j->choices[j->selected];
+        wcscpy_s(w.target,target.name);
+        if (!w.link) {
+            for (int i=1; i<=OCTANS_CONN_NEARLINK; ++i)
+                if (target.conns == (1u<<i)) w.link = i;
+            j->req.conn_hint = uint8_t(w.link);
+        }
+    }
+    w.step = Normal;
+    j->started = GetTickCount64();
+    Request(CAP_BEGIN);
+}
+
+void Identify(int fallback, bool eventOnly=false) {
+    w.fallback = fallback;
+    w.job->event_only = eventOnly;
+    w.rescan = false;
+    Request(CAP_LIST);
+}
+
 void Tick() {
     auto j = w.job;
     Views();
@@ -463,29 +525,30 @@ void Tick() {
         Layout();
         return;
     }
+    if (!w.pending && w.step==Match && w.deadline) {
+        auto now = GetTickCount64();
+        if (now>=w.deadline) { Identify(DIAG_BROAD_TIMER); return; }
+        int left = int((w.deadline-now+999)/1000);
+        if (w.remaining!=left) { w.remaining = left; Repaint(); }
+    }
     if (!w.pending || Read(j->command)) return;
     int cmd = w.pending;
     if (cmd == CAP_BEGIN && seconds < 4) return;
     w.pending = 0;
     if (cmd == CAP_LIST) {
-        if (w.retry && j->selected < 0) {
-            w.retry = false;
-            Request(CAP_LIST);
-            return;
-        }
         if (j->selected >= 0 && j->selected < j->count) {
-            const auto &target = j->choices[j->selected];
-            wcscpy_s(w.target, target.name);
-            if (!w.link) {
-                for (int i=1; i<=OCTANS_CONN_NEARLINK; ++i)
-                    if (target.conns == (1u<<i)) w.link = i;
-                j->req.conn_hint = uint8_t(w.link);
-            }
-            w.step = Normal;
-            j->started = GetTickCount64();
-            Request(CAP_BEGIN);
+            StartCapture(DIAG_TARGETED);
             return;
         }
+        if (w.fallback) { StartCapture(w.fallback); return; }
+        if (j->arrived) { StartCapture(DIAG_BROAD_RECONNECT); return; }
+        if (!w.deadline) {
+            w.remaining = 12;
+            w.deadline = GetTickCount64()+1000*w.remaining;
+        }
+        // Removal and arrival are separate notifications. Neither extends the retry deadline.
+        if (GetTickCount64()>=w.deadline) { Identify(DIAG_BROAD_TIMER); return; }
+        if (w.rescan) { Identify(0,true); return; }
     } else if (cmd == CAP_MARK) w.marked = true;
     else if (cmd == CAP_OFF && !j->skipped) w.step = On;
     else if (cmd == CAP_OFF || cmd == CAP_ON) w.step = Wired() ? Unplug : Plug;
@@ -517,13 +580,20 @@ void Action(int id) {
     bool skip = id == Secondary;
     if (w.step == Pick && id < FirstLink) w.kind = id-FirstKind;
     else if (w.step == Pick && id < Reference) w.link = id-FirstLink;
-    else if (w.step == Match && skip) { w.step = Pick; w.retry = false; Layout(); }
-    else if (w.step == Pick || w.step == Match) {
-        if (w.step == Pick) j->selected = -3;
+    else if (w.step == Match && skip) {
+        KillTimer(w.hwnd,2);
+        w.step = Pick;
+        w.deadline = 0;
+        w.rescan = false;
+        Layout();
+    } else if (w.step == Match && id==Retry) Identify(DIAG_BROAD_RETRY);
+    else if (w.step == Match) StartCapture(DIAG_BROAD_MANUAL);
+    else if (w.step == Pick) {
+        j->selected = -3;
         j->category = kinds[w.kind];
         j->req.conn_hint = uint8_t(w.link);
         w.step = Match;
-        Request(CAP_LIST);
+        Identify(0);
     } else if (w.step == Normal && !skip) {
         w.step = Off;
         w.marked = false;
@@ -648,8 +718,8 @@ LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp==2) {
             KillTimer(hwnd,2);
             if (w.step==Match) {
-                if (w.pending) w.retry = true;
-                else Request(CAP_LIST);
+                if (w.pending) w.rescan = true;
+                else Identify(0,true);
             } else if (w.step>Match && w.step<Complete) {
                 InterlockedExchange(&w.job->rescan,1);
                 SetEvent(w.job->wake);

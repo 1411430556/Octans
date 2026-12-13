@@ -80,9 +80,8 @@ static void test_capture_targets(void) {
     ASSERT_TRUE(octans_capture_match(g+5, 1, mouse, wire, NULL, 0, NULL) == -1);
     ASSERT_TRUE(octans_capture_match(g+5, 1, mouse, wire, g, n-1, NULL) == 0);
     ASSERT_TRUE(octans_capture_match(g, n, OCTANS_DEV_GAMEPAD, rf, NULL, 0, NULL) == -2);
-    g[n].type = TARGET_WINDOWS;
-    ASSERT_TRUE(octans_capture_match(g, n+1, OCTANS_DEV_GAMEPAD, rf, NULL, 0, NULL) == n);
-    ASSERT_TRUE(octans_capture_match(g, n+1, OCTANS_DEV_SPEAKER, rf, NULL, 0, NULL) == -2);
+    ASSERT_TRUE(octans_capture_match(NULL, 0, OCTANS_DEV_GAMEPAD, rf, NULL, 0, NULL) == -2);
+    ASSERT_TRUE(octans_capture_match(g, n, OCTANS_DEV_SPEAKER, rf, NULL, 0, NULL) == -2);
     octans_target_t bt = {.type=TARGET_BT, .live=-1, .kinds=1u<<OCTANS_DEV_SPEAKER, .conns=1u<<OCTANS_CONN_BLUETOOTH};
     ASSERT_TRUE(octans_capture_match(&bt, 1, OCTANS_DEV_SPEAKER, OCTANS_CONN_BLUETOOTH, NULL, 0, NULL) == -1);
     octans_target_t old = bt;
@@ -91,6 +90,9 @@ static void test_capture_targets(void) {
 }
 
 static void test_capture_replay(void) {
+    ASSERT_TRUE(octans_capture_data_page(0xff01) && octans_capture_data_page(0x85));
+    ASSERT_TRUE(!octans_capture_data_page(1) && !octans_capture_data_page(7));
+    ASSERT_TRUE(!octans_capture_data_page(9) && !octans_capture_data_page(12));
     octans_packet_t *packets = NULL;
     char line[2048];
     unsigned char data[136] = {0x2a};
@@ -129,7 +131,12 @@ static void test_agent_prompt(void) {
     ASSERT_TRUE(!octans_agent_prompt(&tb, dev, 2, "#OCTANS-DIAG v1", 1, "zh-CN"));
     const char v2[] = "#OCTANS-DIAG v2 ifaces=3 marked=3 ms=30899 trunc=1\r\nHID=3 BT=0 XInput=0\r\n[end]";
     fb_diag_summary_t sum;
-    ASSERT_TRUE(!fb_parse_diag_summary(v2, &sum) && sum.ifaces == 3 && sum.truncated && sum.ms == 30899);
+    ASSERT_TRUE(!fb_parse_diag_summary(v2, &sum) && sum.ifaces == 3 && sum.truncated && sum.ms == 30899 && !sum.broad);
+    const char empty[] = "#OCTANS-DIAG v2 ifaces=0 marked=0 ms=4025 trunc=0 broad=1\r\nHID=0 BT=0 XInput=0\r\n[end]";
+    ASSERT_TRUE(!fb_parse_diag_summary(empty,&sum) && sum.broad && !sum.ifaces && !sum.marked && !sum.truncated);
+    octans_tb_init(&tb,out,sizeof(out),NULL);
+    ASSERT_TRUE(octans_agent_prompt(&tb,dev,2,empty,1,"zh-CN") && strstr(out,empty));
+    ASSERT_TRUE(octans_agent_append_report(&tb,v2,2) && strstr(out,empty) && strstr(out,v2));
     octans_tb_init(&tb, out, sizeof(out), NULL);
     ASSERT_TRUE(octans_agent_prompt(&tb, dev, 2, v2, 1, "zh-CN") && strstr(out, v2));
     ASSERT_TRUE(octans_agent_append_report(&tb, v2, 2) && strstr(out, "[device 2]"));
@@ -506,13 +513,13 @@ static void test_feedback_fmt_and_send(void) {
                          connections[conn - 1]);
                 ASSERT_TRUE(strstr(body, expected_conn) != NULL);
                 ASSERT_TRUE(strstr(body, shown ? "Windows Bluetooth**: 是 / Yes"
-                                               : "Windows Bluetooth**: 否 / No") != NULL);
+                                               : "Windows Bluetooth**: 未确认 / Not confirmed") != NULL);
                 ASSERT_TRUE(strstr(body, "**App 版本与系统 / Version & OS**: Octans v2.1.7 / Windows 11 22631") != NULL);
                 const char *description = strstr(body, desc);
                 ASSERT_TRUE(description != NULL);
                 ASSERT_TRUE(description && strcmp(description + strlen(desc),
                             "\n\n## 设备诊断 / Device Diagnostics\n\n"
-                            "请在下方粘贴设备诊断（Ctrl+V）。 / Paste the device diagnostics below (Ctrl+V).\n\n") == 0);
+                            "请在下方粘贴设备诊断（Ctrl+V），长报告请附 .txt 文件。 / Paste the device diagnostics below (Ctrl+V) or attach a large report as a .txt file.\n\n") == 0);
                 for (size_t i = 0; i < sizeof(old_keys) / sizeof(old_keys[0]); ++i) {
                     ASSERT_TRUE(decode_query_value(url, old_keys[i], title, sizeof(title)) == -1);
                 }

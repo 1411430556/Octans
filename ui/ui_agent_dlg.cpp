@@ -53,6 +53,7 @@ struct AgentPage {
     ULONGLONG start = 0;
     int scanned = 0;
     bool limited = false;
+    bool broad = false;
     bool animate = false, timer_period = false;
     float progress = 1, previous = 1;
     float from = 0, selected = 0;
@@ -226,6 +227,7 @@ void Paint(HDC dc) {
     const StrId headings[] = {STR_AGENT_FIRST, STR_AGENT_SCAN, STR_AGENT_PROMPT};
     text(Tr(headings[s.step]), MakeRect(17,60,268,86), ink, s.title.Get());
     StrId hint = s.step == Devices ? STR_AGENT_HINT : s.step == Scanning ? STR_AGENT_LOCAL : STR_AGENT_READY;
+    if (s.step == Preview && s.broad) hint = STR_DIAG_BROAD_NOTICE;
     if (s.step == Preview && s.limited) hint = STR_FB_DIAG_LIMIT;
     if (s.message == STR_AGENT_EMPTY || s.message == STR_AGENT_DONE || s.message == STR_AGENT_BUSY) hint = s.message;
     bool warning = hint == STR_AGENT_EMPTY || hint == STR_AGENT_BUSY || hint == STR_FB_DIAG_LIMIT;
@@ -383,9 +385,11 @@ void ShowStep(Step step, StrId msg = STR_COUNT) {
         // Let the new stack settle into place, independently of the transport thumb.
         s.offset_from = TargetHeight() < s.height ? -6.f : 6.f;
     }
-    if (s.prompt && (step == Devices || msg != STR_COUNT)) {
+    if (step == Devices || (step == Scanning && s.step == Preview)) {
         ClearPrompt();
         SetWindowTextW(s.edits[2], L"");
+        s.scanned = 0;
+        s.limited = s.broad = false;
     }
     s.step = step;
     s.hover = s.pressed = s.focus = None;
@@ -412,7 +416,7 @@ bool AppendDiagnostic(const char *report, size_t len) {
     auto &s = page;
     if (!report || !len || len >= OCTANS_AGENT_REPORT_CAP || strlen(report) != len) return false;
     fb_diag_summary_t summary = {};
-    if (fb_parse_diag_summary(report, &summary) == 0 && summary.truncated) s.limited = true;
+    fb_parse_diag_summary(report, &summary);
     size_t cap = len + 16384;
     for (size_t i = 0; i < len; ++i)
         if (report[i] == '\n' && (!i || report[i-1] != '\r')) ++cap;
@@ -436,6 +440,8 @@ bool AppendDiagnostic(const char *report, size_t len) {
         ok = n > 1;
         if (ok) {
             s.chars += n-1;
+            s.limited |= summary.truncated != 0;
+            s.broad |= summary.broad != 0;
             ++s.scanned;
         }
     }
@@ -447,6 +453,11 @@ void Ready(int status, const char *report, size_t len);
 
 void ScanNextDevice() {
     auto &s = page;
+    if (s.scanned == s.count) {
+        if (ShowDiagnosticText(s.edits[2], s.prompt, s.chars)) ShowStep(Preview);
+        else ShowStep(Scanning, STR_AGENT_FAIL);
+        return;
+    }
     const auto &device = s.devices[s.scanned];
     octans_diag_request_t req = {};
     req.struct_size = sizeof(req);
@@ -459,15 +470,10 @@ void ScanNextDevice() {
 
 void Ready(int status, const char *report, size_t len) {
     if (!page.hwnd || !Pending()) return;
-    if (status == -2) {
-        ShowStep(Devices);
-    } else if (status || !AppendDiagnostic(report, len)) {
-        ShowStep(Scanning, STR_AGENT_FAIL);
-    } else if (page.scanned < page.count) {
-        ScanNextDevice();
-    } else if (ShowDiagnosticText(page.edits[2], page.prompt, page.chars)) {
-        ShowStep(Preview);
-    } else ShowStep(Scanning, STR_AGENT_FAIL);
+    if (status == -2 && !page.scanned) ShowStep(Devices);
+    else if (status || !AppendDiagnostic(report, len))
+        ShowStep(Scanning, page.scanned ? STR_AGENT_RESUME : STR_AGENT_FAIL);
+    else ScanNextDevice();
 }
 
 void Action(int id) {
@@ -507,8 +513,6 @@ void Action(int id) {
     }
     if (id == Scan || id == Again) {
         ShowStep(Scanning, STR_AGENT_WAIT);
-        s.scanned = 0;
-        s.limited = false;
         ScanNextDevice();
     } else if (id == Copy) {
         bool ok = s.prompt && FeedbackCopyText(s.hwnd, s.prompt);
@@ -541,7 +545,7 @@ bool Key(WPARAM key) {
     else if (key == VK_RETURN || (key == VK_SPACE && GetFocus() == s.hwnd)) {
         if (GetFocus() == s.edits[0]) Focus(Model);
         else if (GetFocus() == s.hwnd && s.focus) Action(s.focus);
-        else Action(s.step == Preview ? Copy : s.message == STR_AGENT_FAIL ? Again : Scan);
+        else Action(s.step == Preview ? Copy : s.step == Scanning ? Again : Scan);
     } else return false;
     return true;
 }

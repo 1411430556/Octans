@@ -257,10 +257,12 @@ static void ClearReport(FeedbackState &s) {
 
 static bool StoreReport(FeedbackState &s, const char *report, size_t len) {
     if (!report || !len || len >= OCTANS_AGENT_REPORT_CAP || memchr(report, 0, len)) return false;
-    s.report = static_cast<char *>(HeapAlloc(GetProcessHeap(), 0, len + 1));
-    if (!s.report) return false;
-    memcpy(s.report, report, len);
-    s.report[len] = '\0';
+    auto copy = static_cast<char *>(HeapAlloc(GetProcessHeap(), 0, len + 1));
+    if (!copy) return false;
+    memcpy(copy, report, len);
+    copy[len] = '\0';
+    ClearReport(s);
+    s.report = copy;
     s.report_len = len;
     fb_parse_diag_summary(s.report, &s.summary);
     s.diag_state = FB_DIAG_SUCCESS;
@@ -472,12 +474,12 @@ static void RefreshValidation(FeedbackState &s) {
     /* A completed report belongs to the device and transport that requested it.
      * This also catches a draft edited while the worker was running. */
     const octans_diag_request_t &req = s.diag_request;
-    if (s.diag_state == FB_DIAG_SUCCESS && req.struct_size &&
+    if (s.report && req.struct_size &&
         (req.kind != f.kind || req.conn_hint != f.conn ||
          wcscmp(req.brand_hint, f.brand) || wcscmp(req.model_hint, f.model))) {
         ClearReport(s);
     }
-    s.step3_ok = (s.type >= 0 && s.type != 2 && s.confirm && s.diag_state == FB_DIAG_SUCCESS);
+    s.step3_ok = (s.type == 1 || (s.type == 0 && s.confirm)) && s.diag_state == FB_DIAG_SUCCESS;
 }
 
 static bool CanSubmit(const FeedbackState &s) {
@@ -874,9 +876,11 @@ static void StepAnim(FeedbackState &s) {
     s.qpc_last = now;
     dt = ClampF(dt, 0.001f, 0.05f);
 
+    uint64_t tick = GetTickCount64();
+    if (s.diag_state == FB_DIAG_FAILED && tick - s.diag_fail_ms > 2500u)
+        s.diag_state = s.report ? FB_DIAG_SUCCESS : FB_DIAG_IDLE;
     RefreshValidation(s);
     bool can_submit = CanSubmit(s);
-    uint64_t tick = GetTickCount64();
     float prev_device = s.device_t;
     float prev_contact = s.contact_t;
     float prev_warn = s.warn_t;
@@ -952,10 +956,6 @@ static void StepAnim(FeedbackState &s) {
     if (s.diag_state == FB_DIAG_RUNNING || s.sending) s.spinner += dt * 300.0f;
     if (s.spinner > 3600.0f) s.spinner = fmodf(s.spinner, 360.0f);
     s.breath += dt;
-
-    if (s.diag_state == FB_DIAG_FAILED && tick - s.diag_fail_ms > 2500u) {
-        s.diag_state = FB_DIAG_IDLE;
-    }
 
     bool layout_dirty = transitioning || (tick - s.intro_start_ms) < 620u ||
         fabsf(s.device_t - prev_device) > 0.0005f ||
@@ -1403,7 +1403,7 @@ static void DrawForm(FeedbackState &s, ID2D1RenderTarget *rt, ID2D1SolidColorBru
                              LerpF(cy + 3.2f, cy - 3.4f, leg2)), b, 1.8f, s.round_stroke.Get());
             }
         }
-        const wchar_t *ok_text = (DeviceOnGithub(s) || s.conn == 1) ? Tr(STR_FB_DRIVER_OK_BT) : Tr(STR_FB_DRIVER_OK);
+        const wchar_t *ok_text = Tr(s.type == 0 ? STR_FB_DRIVER_REQUIRED : STR_FB_DRIVER_OPTIONAL);
         Txt(rt, b, s.fmt_body.Get(), ok_text,
             MakeRect(brc.right + 8.0f, row.top, row.right, row.bottom), c.text, a3, true);
 
@@ -1416,7 +1416,7 @@ static void DrawForm(FeedbackState &s, ID2D1RenderTarget *rt, ID2D1SolidColorBru
                 MakeRect(wr.left + 13.0f, wr.top, wr.right, wr.bottom), c.text2, a3 * s.warn_t, true);
         }
 
-        bool diag_enabled = s.confirm && s.content_ok;
+        bool diag_enabled = s.content_ok;
         float da = a3 * (diag_enabled ? 1.0f : 0.70f);
         bool running = (s.diag_state == FB_DIAG_RUNNING);
         bool success = (s.diag_state == FB_DIAG_SUCCESS);
@@ -1470,6 +1470,7 @@ static void DrawForm(FeedbackState &s, ID2D1RenderTarget *rt, ID2D1SolidColorBru
             wchar_t meta[80];
             double kb = static_cast<double>(s.report_len) / 1024.0;
             if (s.summary.truncated) wcscpy_s(meta, Tr(STR_FB_DIAG_LIMIT));
+            else if (s.summary.broad) _snwprintf(meta, 79, Tr(STR_FB_BROAD_FMT), kb);
             else _snwprintf(meta, 79, Tr(STR_FB_DIAG_DONE_FMT), static_cast<int>(s.summary.ifaces), kb);
             meta[79] = L'\0';
             {
@@ -1493,7 +1494,7 @@ static void DrawForm(FeedbackState &s, ID2D1RenderTarget *rt, ID2D1SolidColorBru
             Txt(rt, b, s.fmt_hint.Get(), Tr(STR_FB_DIAG_VIEW), s.rc_diag_view,
                 c.accent, a3, true);
         } else if (failed && now - s.diag_fail_ms < 2500u) {
-            Txt(rt, b, s.fmt_hint.Get(), Tr(STR_FB_DIAG_FAIL),
+            Txt(rt, b, s.fmt_hint.Get(), Tr(s.report ? STR_FB_RETRY_KEPT : STR_FB_DIAG_FAIL),
                 MakeRect(dr.right + 8.0f, dr.top, content_r, dr.bottom), c.danger, a3, true);
         } else if (!running) {
             Txt(rt, b, s.fmt_hint.Get(), Tr(STR_FB_DIAG_KEEP),
@@ -1678,7 +1679,7 @@ static void DrawSheet(FeedbackState &s, ID2D1RenderTarget *rt, ID2D1SolidColorBr
     Txt(rt, b, s.fmt_title.Get(), Tr(STR_FB_SHEET_TITLE),
         MakeRect(s.rc_sheet.left + 18.0f, s.rc_sheet.top + 14.0f,
                  s.rc_sheet.right - 18.0f, s.rc_sheet.top + 38.0f), c.text, a, true);
-    Txt(rt, b, s.fmt_hint.Get(), Tr(STR_FB_SHEET_NOTE),
+    Txt(rt, b, s.fmt_hint.Get(), Tr(s.summary.broad ? STR_DIAG_BROAD_NOTICE : STR_FB_SHEET_NOTE),
         MakeRect(s.rc_sheet.left + 18.0f, s.rc_sheet.top + 38.0f,
                  s.rc_sheet.right - 18.0f, s.rc_sheet.top + 54.0f), c.text2, a, true);
 
@@ -1973,7 +1974,7 @@ static void ShakeFirstIncomplete(FeedbackState &s) {
     } else if ((s.type == 1 || s.type == 2) && !s.content_ok) {
         shake(FB_HIT_DESC);
         SetFocus(s.desc);
-    } else if (s.type != 2 && !s.confirm) {
+    } else if (s.type == 0 && !s.confirm) {
         shake(FB_HIT_CONFIRM);
         s.focused_hit = FB_HIT_CONFIRM;
         SetFocus(s.hwnd);
@@ -1986,13 +1987,7 @@ static void ShakeFirstIncomplete(FeedbackState &s) {
 }
 
 static void StartDiagnostic(FeedbackState &s) {
-    if (s.diag_state == FB_DIAG_RUNNING) return;
-    if (!s.confirm) {
-        s.shake_hit = FB_HIT_CONFIRM;
-        s.shake_start_ms = GetTickCount64();
-        StartAnim(s);
-        return;
-    }
+    if (s.diag_state == FB_DIAG_RUNNING || (s.type != 0 && s.type != 1)) return;
     if (!s.content_ok) {
         ShakeFirstIncomplete(s);
         return;
@@ -2281,6 +2276,7 @@ static void OnClick(FeedbackState &s, int hit) {
             bool was_idea = s.type == 2;
             SaveDraft(s);
             s.type = hit - FB_HIT_TYPE_0;
+            s.confirm = false;
             s.focused_hit = hit;
             s.focused_edit = 0;
             SetFocus(s.hwnd);
@@ -2305,6 +2301,7 @@ static void OnClick(FeedbackState &s, int hit) {
         case FB_HIT_CONN_0:
         case FB_HIT_CONN_1:
         case FB_HIT_CONN_2:
+            if (s.conn != hit - FB_HIT_CONN_0) s.confirm = false;
             s.conn = hit - FB_HIT_CONN_0;
             s.focused_hit = hit;
             s.focused_edit = 0;
@@ -2324,7 +2321,6 @@ static void OnClick(FeedbackState &s, int hit) {
             break;
         case FB_HIT_CONFIRM:
             s.confirm = !s.confirm;
-            if (!s.confirm && s.diag_state != FB_DIAG_RUNNING) ClearReport(s);
             s.focused_hit = FB_HIT_CONFIRM;
             s.focused_edit = 0;
             SetFocus(s.hwnd);
@@ -2332,13 +2328,7 @@ static void OnClick(FeedbackState &s, int hit) {
             StartAnim(s);
             break;
         case FB_HIT_DIAG:
-            if (!s.confirm) {
-                s.shake_hit = FB_HIT_CONFIRM;
-                s.shake_start_ms = now;
-                StartAnim(s);
-            } else {
-                StartDiagnostic(s);
-            }
+            StartDiagnostic(s);
             break;
         case FB_HIT_DIAG_VIEW:
             if (s.diag_state == FB_DIAG_SUCCESS) OpenSheet(s);
@@ -2620,6 +2610,7 @@ static LRESULT CALLBACK FeedbackProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             int code = HIWORD(wp);
             if (code == EN_CHANGE) {
                 if (id != IDC_FB_SHEET && !s.clearing) {
+                    if (id == IDC_FB_BRAND || id == IDC_FB_MODEL) s.confirm = false;
                     if (s.send_error == FB_SEND_TEXT_TOO_LONG || s.send_error == FB_SEND_GITHUB_URL) {
                         s.send_error = 0;
                     }
@@ -2811,6 +2802,7 @@ static LRESULT CALLBACK FeedbackProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 }
                 if (s.focused_hit >= FB_HIT_CONN_0 && s.focused_hit <= FB_HIT_CONN_2) {
                     s.conn = (s.conn + dir + 3) % 3;
+                    s.confirm = false;
                     s.focused_hit = FB_HIT_CONN_0 + s.conn;
                     SaveDraft(s);
                     RefreshValidation(s);
@@ -3088,7 +3080,6 @@ void FeedbackOnDiagnosticsReady(int status, const char *utf8_report, size_t len)
     if (status == -2) {
         s.diag_state = s.report ? FB_DIAG_SUCCESS : FB_DIAG_IDLE;
     } else {
-        ClearReport(s);
         if (status != 0 || !StoreReport(s, utf8_report, len)) {
             s.diag_state = FB_DIAG_FAILED;
             s.diag_fail_ms = GetTickCount64();

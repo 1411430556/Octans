@@ -22,6 +22,7 @@ typedef struct fb_diag_summary {
     size_t bytes;
     unsigned long long ms;
     int truncated;
+    int broad;
 } fb_diag_summary_t;
 
 static inline size_t fb_json_char_cost(unsigned char c) {
@@ -213,6 +214,7 @@ static inline int fb_parse_diag_summary(const char *report, fb_diag_summary_t *o
     if ((p = fb_find_token(report, " marked=", 8u)) != NULL) out->marked = (size_t)strtoull(p, NULL, 10);
     if ((p = fb_find_token(report, " ms=", 4u)) != NULL) out->ms = strtoull(p, NULL, 10);
     if ((p = fb_find_token(report, " trunc=", 7u)) != NULL) out->truncated = (*p == '1');
+    if ((p = fb_find_token(report, " broad=", 7u)) != NULL) out->broad = (*p == '1');
     return 0;
 }
 
@@ -377,7 +379,7 @@ static inline int fb_build_github_url(int kind,
     if (!desc) desc = "";
     if (!app_env) app_env = "";
     if (!conn_label) conn_label = "";
-    const char *battery = official_battery_visible ? "是 / Yes" : "否 / No";
+    const char *battery = official_battery_visible ? "是 / Yes" : "未确认 / Not confirmed";
     const char *title[] = { tag, kind == 2 ? idea_title : brand,
                            kind == 2 ? "" : " ", kind == 2 ? "" : model };
     size_t title_lens[] = { strlen(tag), strlen(title[1]),
@@ -400,7 +402,7 @@ static inline int fb_build_github_url(int kind,
         { "", "\n\n**App 版本与系统 / Version & OS**: " }, { "", app_env },
         { "", "\n\n## 描述 / Description\n\n" }, { "", desc },
         { "", "\n\n## 设备诊断 / Device Diagnostics\n\n"
-              "请在下方粘贴设备诊断（Ctrl+V）。 / Paste the device diagnostics below (Ctrl+V).\n\n" }
+              "请在下方粘贴设备诊断（Ctrl+V），长报告请附 .txt 文件。 / Paste the device diagnostics below (Ctrl+V) or attach a large report as a .txt file.\n\n" }
     };
     const struct fb_query_part idea[] = { { "&body=", desc } };
     const struct fb_query_part *parts = kind == 0 ? device : kind == 1 ? bug : idea;
