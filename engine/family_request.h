@@ -187,7 +187,8 @@ void octans_proto_build_mchose_by_wireless(uint8_t out20[20]);
 int octans_proto_parse_mchose_by(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out);
 int octans_proto_parse_mchose_by_event(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_mchose_by_online_event(const uint8_t *buf, size_t len, int *out_connected);
-enum { FA09_DEFAULT, FA09_SKIP, FA09_MONKA };
+enum { FA09_DEFAULT, FA09_SKIP, FA09_MONKA, FA09_K98 };
+int octans_proto_k98_report(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_fa09_policy(const octans_hid_info_t *info, const uint8_t *feature, size_t len);
 int octans_proto_is_b87_feature(const uint8_t *buf, size_t len);
 void octans_proto_build_leobog_20b(uint8_t out20[20]);
@@ -489,7 +490,7 @@ int octans_proto_query_rainy75(const octans_hid_info_t *info, octans_proto_readi
 int octans_proto_no_power_group(const octans_hid_info_t *info,
                                  const octans_hid_info_t *all, size_t count);
 int octans_proto_hi75_psd(const uint8_t *buf, size_t len);
-int octans_proto_hi75_cached(const octans_hid_info_t *info,
+int octans_proto_hi75_guard(const octans_hid_info_t *info,
                              const octans_hid_info_t *all, size_t count);
 enum { RAINY_OTHER, RAINY_HOLD, RAINY_QUERY };
 int octans_proto_rainy75_guard(const octans_hid_info_t *info,

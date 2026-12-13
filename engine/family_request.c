@@ -1989,6 +1989,7 @@ void octans_proto_build_flydigi_v1(uint8_t *out_buf, size_t len) {
 
 int octans_proto_parse_flydigi_v1(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
     if (!buf || !out || len < 16u) return 0;
+    if (buf[0] == 4 && buf[1] == 0xFE && buf[2] == 0x66) return 0;
     if (buf[15] != 0xECu || buf[3] == 0u) return 0;
     uint8_t raw = buf[11];
     /* Direwolf Gen1 returns 0x00 here: the V1 info packet has no battery
@@ -6069,27 +6070,30 @@ static int anonymous_by_010c(const octans_hid_info_t *info,
 }
 
 int octans_proto_hi75_psd(const uint8_t *buf, size_t len) {
-    /* 49D0E0 copies six bytes at offset 8. Require the complete original
-     * header and the exact Dev/kb/{2,RGB}/KB.ini Psd (ShowPower=0). */
+    /* OemDrv 49D0E0 copies the six-byte PSD for Hi75, Hi75 RGB and Hi75C Pro. */
     static const uint8_t prefix[] = {6,0x82,1,0,1,0,6,0, 3,0,0,0,0};
     return buf && len == 520 && !memcmp(buf, prefix, sizeof(prefix)) &&
-           (buf[13] == 0xA2 || buf[13] == 0x9B);
+           (buf[13] == 0xA2 || buf[13] == 0x9B || buf[13] == 0xA3);
 }
 
-int octans_proto_hi75_cached(const octans_hid_info_t *info,
+int octans_proto_hi75_guard(const octans_hid_info_t *info,
                              const octans_hid_info_t *all, size_t count) {
-    /* Use only a PSD reply already present after the vendor app ran.
-     * Never send the driver's SetFeature(82) on this shared endpoint. */
+    /* #138: on an anonymous 06-only endpoint even the first write can flash.
+     * Retain active polling for other report IDs and proven battery replies. */
     if (!anonymous_by_010c(info, all, count)) return 0;
     octans_hid_dev_t dev;
-    if (octans_hid_open(info->path, 0, 0, &dev) < 0) return 0;
+    if (octans_hid_open(info->path, 0, 0, &dev) < 0) return 1;
     uint8_t ids[8], buf[520];
     size_t n = octans_hid_collect_feature_rids(&dev, ids, sizeof(ids));
-    int found = dev.feature_len == sizeof(buf) && memchr(ids, 6, n) &&
-        octans_hid_get_feature(&dev, 6, buf, sizeof(buf)) == (int)sizeof(buf) &&
-        octans_proto_hi75_psd(buf, sizeof(buf));
+    int guard = !memchr(ids, 9, n);
+    if (dev.feature_len == sizeof(buf) && memchr(ids, 6, n) &&
+        octans_hid_get_feature(&dev, 6, buf, sizeof(buf)) == (int)sizeof(buf)) {
+        octans_proto_reading_t r;
+        if (octans_proto_hi75_psd(buf, sizeof(buf))) guard = 1;
+        else if (buf[0] == 6 && octans_proto_parse_mchose_by(buf, sizeof(buf), 1, &r)) guard = 0;
+    }
     octans_hid_close(&dev);
-    return found;
+    return guard;
 }
 
 /* #165. 5088 is shared. In particular #26 has the same strings but the
@@ -6728,10 +6732,9 @@ int octans_proto_fa09_policy(const octans_hid_info_t *info, const uint8_t *featu
     if (_wcsicmp(info->manufacturer, L"CX") == 0) {
         /* #132: even one OUT flashes this K98 and replays held keys. The
          * captured second byte echoes the most recent Feature command. */
-        if (octans_proto_is_b87_feature(feature, len) ||
-            (feature[0] == 6u && (feature[1] <= 1u || feature[1] == 0x4Au) &&
-             feature[2] == 2u && feature[3] == 0u && feature[4] == 0xE9u &&
-             feature[5] == 0u && feature[6] == 0xD6u && feature[7] == 0x54u)) return FA09_SKIP;
+        if (octans_proto_is_b87_feature(feature, len)) return FA09_SKIP;
+        if (feature[0] == 6u && feature[2] == 2u && feature[3] == 0u && feature[4] == 0xE9u &&
+            feature[5] == 0u && feature[6] == 0xD6u && feature[7] == 0x54u) return FA09_K98;
     } else {
         /* #145: exact MK6075PRO capture. Compx alone also matches X98PRO.
          * Unverified revisions must keep their existing query path. */
@@ -6756,14 +6759,17 @@ void octans_proto_classify_fa09(const octans_hid_info_t *ifaces, size_t count, u
                 feature_iface->feature_len != 8u || feature_iface->input_len || feature_iface->output_len ||
                 !is_fa09_receiver_collection(feature_iface, instance, instance_len)) continue;
 
-            /* GetPSD flashes this keyboard. Only read the validated Feature collection. */
+            /* A failed identity read must not turn a protected K98 into an active writer. */
             octans_hid_dev_t dev;
-            if (octans_hid_open(feature_iface->path, 0, 0, &dev) != 0) continue;
             uint8_t feature[8];
-            int n = octans_hid_get_feature(&dev, 0x06u, feature, sizeof(feature));
-            octans_hid_close(&dev);
-            if (n != (int)sizeof(feature)) continue;
-            int action = octans_proto_fa09_policy(control, feature, sizeof(feature));
+            int n = -1;
+            if (octans_hid_open(feature_iface->path, 0, 0, &dev) == 0) {
+                n = octans_hid_get_feature(&dev, 0x06u, feature, sizeof(feature));
+                octans_hid_close(&dev);
+            }
+            int action = n == (int)sizeof(feature) && feature[0] == 6
+                       ? octans_proto_fa09_policy(control, feature, sizeof(feature))
+                       : (octans_proto_is_cx_fa09_receiver(control) ? FA09_K98 : FA09_DEFAULT);
             if (action == FA09_DEFAULT) continue;
             for (size_t k = 0; k < count; ++k) {
                 if (is_fa09_receiver_collection(&ifaces[k], instance, instance_len))
@@ -7383,7 +7389,9 @@ static int query_hp_e1lv(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
     return 0;
 }
 
-static int query_inphic_m9(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
+static void dbg_hex(const char *tag, const uint8_t *buf, int n);
+
+static int query_inphic_m9(octans_hid_dev_t *dev, octans_proto_reading_t *out, int debug) {
     static const uint8_t status_query[8] = {0xB5u, 0x20u};
     static const uint8_t link_query[8] = {0xB5u, 0x01u};
     static const uint8_t charge_query[8] = {0xB5u, 0x05u, 0x58u, 0x04u};
@@ -7409,6 +7417,7 @@ static int query_inphic_m9(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
             int n = octans_hid_read_input(dev, resp, sizeof(resp), 80u);
             if (n <= 0) break;
             if (octans_proto_parse_inphic_m9(resp, (size_t)n, link_offline == 1, out)) {
+                if (debug) dbg_hex("inphic-level", resp, n);
                 got = 1;
                 break;
             }
@@ -7423,9 +7432,15 @@ static int query_inphic_m9(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
         for (unsigned attempt = 0; attempt < 2u && charging < 0; ++attempt) {
             if (octans_hid_write_output_intr_only(dev, charge_query, sizeof(charge_query)) != 0) continue;
             for (unsigned i = 0; i < 3u; ++i) {
-                int n = octans_hid_read_input(dev, resp, sizeof(resp), 80u);
+                int n = octans_hid_read_input(dev, resp, sizeof(resp), charging < 0 ? 80u : 1u);
                 if (n <= 0) break;
-                if (octans_proto_parse_inphic_m9_charge(resp, (size_t)n, &charging)) break;
+                /* #175: a late level may follow the charge reply in the same input queue. */
+                if (octans_proto_parse_inphic_m9_charge(resp, (size_t)n, &charging)) {
+                    if (debug) dbg_hex("inphic-charge", resp, n);
+                } else if (n == 8 && resp[1] == 0x20) {
+                    int valid = octans_proto_parse_inphic_m9(resp, (size_t)n, 0, out);
+                    if (valid && debug) dbg_hex("inphic-level", resp, n);
+                }
             }
         }
         if (charging == 1) {
@@ -8250,6 +8265,15 @@ int octans_proto_poll_wob(const proto_entry_t *e, const octans_hid_info_t *info,
     return 0;
 }
 
+int octans_proto_k98_report(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    /* Only use complete, checksummed frames, including replies to the OEM application. */
+    return buf && out && len == 20 && buf[0] == 0x13 &&
+           buf[19] == octans_crc_sum_range(buf, 0, 18) &&
+           (octans_proto_parse_mchose_by_event(buf, len, out) ||
+            ((buf[4] & 15) == 2 && !(buf[6] & 0xEE) &&
+             octans_proto_parse_mchose_by(buf, len, 0, out)));
+}
+
 int octans_proto_poll_by_fa09(const proto_entry_t *e,
                               const octans_hid_info_t *info,
                               octans_hid_dev_t *dev,
@@ -8257,15 +8281,16 @@ int octans_proto_poll_by_fa09(const proto_entry_t *e,
                               int *initialized,
                               int manual) {
     if (!e || !info || !dev || !latest || !initialized) return 0;
+    const int passive = octans_proto_is_cx_fa09_receiver(info);
     int was_closed = !dev->can_read;
-    if (was_closed || !dev->can_write) {
+    if (was_closed || dev->can_write != !passive) {
         if (!was_closed) octans_hid_close(dev);
-        if (octans_hid_open(info->path, 1, 1, dev) < 0 || !dev->can_read ||
+        if (octans_hid_open(info->path, !passive, 1, dev) < 0 || !dev->can_read ||
             dev->input_len != 20u || dev->output_len != 20u) {
             octans_hid_close(dev);
             return 0;
         }
-        if (was_closed) *initialized = 0;
+        *initialized = 0;
     }
     if (!*initialized) {
         init_reading_from_entry(e, info, latest);
@@ -8274,7 +8299,7 @@ int octans_proto_poll_by_fa09(const proto_entry_t *e,
 
     octans_proto_reading_t fresh;
     octans_reading_init(&fresh);
-    if (!*initialized || manual) {
+    if (!passive && (!*initialized || manual)) {
         int updated = 0;
         if (dev->can_write) {
             octans_hid_drain(dev, 8);
@@ -8291,6 +8316,7 @@ int octans_proto_poll_by_fa09(const proto_entry_t *e,
         return latest->valid ? 1 : 0;
     }
 
+    *initialized = 1;
     /* Background tick: passive-listen 13 0A events with zero unsolicited writes so
      * keyboards can enter their hardware sleep timer undisturbed (matching OemDrv.exe). */
     uint8_t resp[64];
@@ -8308,6 +8334,10 @@ int octans_proto_poll_by_fa09(const proto_entry_t *e,
 
         int connected = 0;
         if (octans_proto_parse_mchose_by_online_event(resp, (size_t)n, &connected)) {
+            if (passive) {
+                if (!connected) latest->valid = 0;
+                continue;
+            }
             if (!connected) {
                 woke_needs_query = 0;
                 if (latest->valid && latest->power_state != OCTANS_PWR_SLEEPING) {
@@ -8326,14 +8356,15 @@ int octans_proto_poll_by_fa09(const proto_entry_t *e,
             continue;
         }
 
-        if (octans_proto_parse_mchose_by_event(resp, (size_t)n, &fresh) ||
-            octans_proto_parse_mchose_by(resp, (size_t)n, 0, &fresh)) {
+        if (passive ? octans_proto_k98_report(resp, (size_t)n, &fresh) :
+            (octans_proto_parse_mchose_by_event(resp, (size_t)n, &fresh) ||
+             octans_proto_parse_mchose_by(resp, (size_t)n, 0, &fresh))) {
             apply_fresh_reading_battery(latest, &fresh);
             updated = 1;
             woke_needs_query = 0;
         }
     }
-    if (woke_needs_query && dev->can_write &&
+    if (!passive && woke_needs_query && dev->can_write &&
         by_fa09_active_query(dev, &fresh)) {
         apply_fresh_reading_battery(latest, &fresh);
         updated = 1;
@@ -9850,7 +9881,7 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             ok = query_hp_e1lv(&dev, out);
         } else if (e->variant == VAR_INDEP_INPHIC_M9 && dev.input_len == 8u &&
                    dev.output_len == 8u && dev.can_read) {
-            ok = query_inphic_m9(&dev, out);
+            ok = query_inphic_m9(&dev, out, debug_log);
         } else if (e->variant == VAR_INDEP_INPHIC_BYKC && dev.input_len >= 32u &&
                    dev.output_len >= 16u && dev.can_read) {
             ok = query_inphic_bykc(&dev, out);
@@ -9954,6 +9985,9 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                 for (int a = 0; a < 64 && GetTickCount64() < t_end; ++a) {
                     int n = octans_hid_read_input(&dev, resp, sizeof(resp), 30u);
                     if (n <= 0) break;
+                    if (debug_log && info->vid == 0x04B5 && info->pid == 0x2413 &&
+                        n >= 13 && resp[0] == 4 && resp[1] == 0xFE && resp[2] == 0x66 && a == 0)
+                        dbg_hex("direwolf-state", resp, 13);
                     if (octans_proto_parse_flydigi_v1(resp, (size_t)n, out)) {
                         ok = 1;
                         break;

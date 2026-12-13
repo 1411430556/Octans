@@ -6,6 +6,7 @@
 #include "octans_core.h"
 #include "octans_version.h"
 #include "../core/hid_enum.h"
+#include "../core/hid_dev.h"
 #include "../core/ble_adverts.h"
 #include "../engine/airpods.h"
 #include "../engine/broad_scan.h"
@@ -69,6 +70,7 @@ static void print_usage(void) {
         "Octans Backend CLI v%s (UI ABI v%d)\n"
         "Usage:\n"
         "  octans-cli.exe probe [--dump] [--raw] [--redact]\n"
+        "  octans-cli.exe probe --listen 75v3|shine       Read vendor reports for 15s\n"
         "                                  Enumerate HID/BT interfaces (--redact omits Bluetooth IDs)\n"
         "  octans-cli.exe diag [--brand X] [--model X] [--conn 24g|bt|wired]\n"
         "                                  Generate a privacy-safe read-only diagnostic report\n"
@@ -380,7 +382,75 @@ static int run_ble_scan(int seconds) {
     return (adv_count > 0) ? 0 : 1;
 }
 
+static void print_sample(const uint8_t *buf, int n) {
+    for (int i = 0; i < n; ++i) printf(" %02X", buf[i]);
+    putchar('\n');
+}
+
+/* #181/#185: limit raw capture to the reported vendor collections, never standard input. */
+static int listen_receiver(int shine) {
+    octans_hid_info_t h[OCTANS_MAX_HID_IFACES];
+    octans_hid_dev_t dev[3] = {0};
+    uint8_t rid[3] = {0};
+    size_t count = octans_hid_enumerate(h, OCTANS_MAX_HID_IFACES), opened = 0;
+    for (size_t i = 0; i < count && opened < 3; ++i) {
+        const octans_hid_info_t *a = h + i;
+        if (a->is_system_exclusive || a->is_bluetooth) continue;
+        if (shine) {
+            if (a->vid != 0xBE57 || a->pid != 0x1213 || a->interface_num != 3 ||
+                _wcsicmp(a->product, L"Feaulle SHINE")) continue;
+            if (a->usage_page == 0xFF0B && a->usage == 0x104 && a->feature_len == 62) rid[opened] = 0x2A;
+            else if (a->usage_page == 0xFF07 && a->usage == 0x222 && a->feature_len == 61) rid[opened] = 0x24;
+            else if (a->usage_page == 0xFF99 && a->usage == 1 && a->feature_len == 64) rid[opened] = 0x9A;
+            else continue;
+        } else if (a->vid != 0x25A7 || a->pid != 0xFA17 || a->interface_num != 1 ||
+                   a->usage_page != 0xFF00 || a->usage != 14 || a->input_len != 32 ||
+                   a->output_len != 32 || a->feature_len || _wcsicmp(a->manufacturer, L"RONGYUAN")) continue;
+        octans_hid_dev_t *d = dev + opened;
+        if (octans_hid_open(a->path, 0, 1, d) < 0) continue;
+        if (!d->can_read || d->input_len != a->input_len || d->input_len > 64 ||
+            d->feature_len != a->feature_len) { octans_hid_close(d); continue; }
+        printf("%04X:%04X UP=%04X\n", a->vid, a->pid, a->usage_page);
+        ++opened;
+    }
+    if (!opened) { puts("No matching receiver."); return 1; }
+    puts("Listening 15s. Keep the receiver connected. Toggle device power, then connect the charging cable.");
+    fflush(stdout);
+    uint8_t buf[64];
+    unsigned packets = 0;
+    ULONGLONG end = GetTickCount64() + 15000;
+    for (int phase = 0; phase < 2; ++phase) {
+        for (size_t i = 0; i < opened; ++i) {
+            if (rid[i] && octans_hid_get_feature(&dev[i], rid[i], buf, dev[i].feature_len) > 0) {
+                printf("FEAT%d", phase);
+                print_sample(buf, dev[i].feature_len);
+            }
+        }
+        if (phase) break;
+        while (packets < 32 && GetTickCount64() < end) {
+            for (size_t i = 0; i < opened && packets < 32; ++i) {
+                int n = octans_hid_read_input(&dev[i], buf, sizeof(buf), 60);
+                if (n < 0) goto done;
+                if (!n || (shine ? (buf[0] != 0x2C && buf[0] != 0x2D && buf[0] != 0x27 &&
+                                    buf[0] != 0x9B) : buf[0] != 0xBA)) continue;
+                printf("IN");
+                print_sample(buf, n);
+                ++packets;
+            }
+        }
+    }
+done:
+    for (size_t i = 0; i < opened; ++i) octans_hid_close(dev + i);
+    printf("reports=%u\n", packets);
+    return 0;
+}
+
 int main(int argc, char **argv) {    SetConsoleOutputCP(CP_UTF8);
+    if (argc == 4 && !strcmp(argv[1], "probe") && !strcmp(argv[2], "--listen")) {
+        if (!_stricmp(argv[3], "shine")) return listen_receiver(1);
+        if (!_stricmp(argv[3], "75v3")) return listen_receiver(0);
+        return 2;
+    }
 
     const char *cmd = NULL;
     const char *rule_arg = NULL;

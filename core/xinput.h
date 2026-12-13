@@ -10,6 +10,13 @@ extern "C" {
 
 #define OCTANS_MAX_XINPUT_SLOTS 4
 
+typedef struct octans_pad_report {
+    int percent, status, wireless;
+} octans_pad_report_t;
+
+int octans_pad_level(int status, int full, int remaining, int has_rate);
+int octans_pad_report(uint16_t vid, uint16_t pid, octans_pad_report_t *out);
+
 typedef struct octans_xinput_battery {
     uint8_t slot;
     uint8_t battery_type;

@@ -585,7 +585,7 @@ static void poll_user_rules_pass(octans_engine_t *eng,
                                  size_t *rcount) {
     for (size_t i = 0; i < eng->iface_count && *rcount < 64; ++i) {
         const octans_hid_info_t *info = &eng->ifaces[i];
-        if (info->vid == 0u || group_hit[i]) continue;
+        if (info->vid == 0u || group_hit[i] || eng->keyboard_policy[i] == FA09_K98) continue;
         for (size_t u = 0; u < eng->user_rule_count && *rcount < 64; ++u) {
             if ((eng->user_rules[u].is_auto ? 1 : 0) != want_auto) continue;
             if (eng->user_rules[u].is_auto && !info->is_bluetooth &&
@@ -706,6 +706,59 @@ static void dead_group_prune_absent(const octans_engine_t *eng, char groups[OCTA
     }
 }
 
+/* #157 retains the HID identity and connection. #180/#186 share a generic Xbox PID. */
+static void poll_gamepad_fallback(const octans_engine_t *eng, const int *claimed,
+                                  octans_proto_reading_t *readings, size_t *count) {
+    const octans_hid_info_t *pad = NULL;
+    for (size_t i = 0; i < eng->iface_count; ++i) {
+        const octans_hid_info_t *h = &eng->ifaces[i];
+        if (h->usage_page != 1 || h->usage != 5) continue;
+        if (pad || h->is_bluetooth) return;
+        if (h->vid == 0x045E && h->pid == 0x028E && !claimed[i] &&
+            h->input_len == 15 && !h->output_len && !h->feature_len &&
+            (!_wcsicmp(h->product, L"Controller (Flydigi Direwolf 3)") ||
+             !_wcsicmp(h->product, L"Controller (Flydigi Direwolf)") ||
+             !_wcsicmp(h->product, L"Controller (XBOX 360 For Windows Controller)"))) pad = h;
+        else if (h->vid == 0x04B5 && h->pid == 0x2413 && h->interface_num == 0) pad = h;
+        else return;
+    }
+    if (!pad) return;
+    octans_proto_reading_t *r = NULL;
+    for (size_t i = 0; i < *count; ++i) {
+        octans_proto_reading_t *item = &readings[i];
+        if (item->kind != OCTANS_DEV_GAMEPAD) continue;
+        if (r || item->vid != 0x04B5 || item->pid != 0x2413 || item->battery_percent >= 0 ||
+            !item->valid || item->asleep || item->offline ||
+            _wcsicmp(item->name, L"Flydigi Direwolf")) return;
+        r = item;
+    }
+    if ((pad->vid == 0x04B5) != (r != NULL)) return;
+    octans_pad_report_t report;
+    int found = octans_pad_report(pad->vid, pad->pid, &report);
+    if (eng->cfg.debug_log)
+        fprintf(stderr, "[octans] Windows.Gaming.Input %04X:%04X batt=%d%% status=%d\n",
+                pad->vid, pad->pid, found ? report.percent : -1, found ? report.status : 0);
+    if (!found || (r && !report.percent)) return;
+    if (!r) {
+        r = &readings[(*count)++];
+        octans_reading_init(r);
+        r->vid = pad->vid;
+        r->pid = pad->pid;
+        r->kind = OCTANS_DEV_GAMEPAD;
+        r->valid = r->drop_when_missing = 1;
+        r->conn = report.wireless ? OCTANS_CONN_DONGLE_24G : OCTANS_CONN_UNKNOWN;
+        wcscpy(r->name, pad->product);
+        wcscpy(r->brand, wcsstr(pad->product, L"Flydigi") ? L"Flydigi" : L"Xbox / XInput");
+        strcpy(r->poll_group, pad->group_key);
+        snprintf(r->stable_id, sizeof(r->stable_id), "wgi:%.59s", pad->group_key);
+        strcpy(r->source_tag, "wgi");
+    }
+    r->battery_percent = (int8_t)report.percent;
+    r->power_state = report.status == 1 ? OCTANS_PWR_DISCHARGING :
+                     report.percent == 100 ? OCTANS_PWR_FULL :
+                     report.status == 3 ? OCTANS_PWR_CHARGING : OCTANS_PWR_UNKNOWN;
+}
+
 static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
     if (!eng) return OCTANS_ERR_INVALID_ARG;
 
@@ -735,7 +788,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         octans_proto_classify_fa09(eng->ifaces, eng->iface_count, eng->keyboard_policy);
         for (size_t i = 0; i < eng->iface_count; ++i) {
             const octans_hid_info_t *info = eng->ifaces+i;
-            if (!octans_proto_hi75_cached(info, eng->ifaces, eng->iface_count)) continue;
+            if (!octans_proto_hi75_guard(info, eng->ifaces, eng->iface_count)) continue;
             for (size_t k = 0; k < eng->iface_count; ++k)
                 if (!strcmp(info->group_key, eng->ifaces[k].group_key))
                     eng->keyboard_policy[k] = FA09_SKIP;
@@ -881,8 +934,9 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
             int is_wob = g_protocols[p].variant == VAR_KB_WOB_RAINY75V2 &&
                          info->pid == 0x3071u && info->interface_num == 2 &&
                          info->input_len == 257u && info->output_len == 257u;
-            int is_by_fa09 = eng->keyboard_policy[i] == FA09_MONKA &&
+            int is_by_fa09 = (eng->keyboard_policy[i] == FA09_MONKA || eng->keyboard_policy[i] == FA09_K98) &&
                              g_protocols[p].variant == VAR_KB_MCHOSE_BY;
+            if (eng->keyboard_policy[i] == FA09_K98 && !is_by_fa09) continue;
             int is_barracuda = (g_protocols[p].variant == VAR_RAZER_BARRACUDA_X_RACE);
             int ok = 0;
             if (is_barracuda) {
@@ -901,6 +955,19 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
                 if (slot) {
                     ok = (is_w8k ? octans_proto_poll_bytech_w8k : octans_proto_poll_by_fa09)(
                         &g_protocols[p], info, &slot->dev, &slot->latest, &slot->initialized, manual);
+                    /* A silent K98 must not keep an old charging indication indefinitely. */
+                    if (ok && eng->keyboard_policy[i] == FA09_K98 && slot->latest.cached_reading) {
+                        ok = 0;
+                        for (size_t k = 0; k < OCTANS_MAX_DEVICES; ++k) {
+                            const octans_device_slot_t *s = &eng->merge.slots[k];
+                            if (s->in_use && !strcmp(s->poll_group[0], info->group_key) &&
+                                poll_now_ms - s->view.updated_ms <= OCTANS_ASLEEP_KEEP_MS) {
+                                ok = 1;
+                                break;
+                            }
+                        }
+                        if (!ok) slot->latest.valid = 0;
+                    }
                     if (ok) r = slot->latest;
                 }
             } else if (is_rapoo_events) {
@@ -1176,6 +1243,8 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
     }
 
     if (octans_hid_paused()) goto interrupted;
+    if (!x_count && !skip_slots && rcount < 64)
+        poll_gamepad_fallback(eng, group_hit, readings, &rcount);
     /* Broad Discovery: probe unhit vendor-HID groups once and cache hits to devices.ini */
     if (rcount < 64) {
         size_t broad_n = octans_broad_scan_unknowns(

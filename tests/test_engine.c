@@ -1279,6 +1279,14 @@ static void test_keyboards_and_independent(void) {
     ASSERT_EQ_INT(60, xpct);
     ASSERT_EQ_INT(1, octans_xinput_map_battery(0x02, 0x01, &xpct, &xwired));
     ASSERT_EQ_INT(25, xpct);
+    ASSERT_EQ_INT(75, octans_pad_level(1, 800, 600, 0));
+    ASSERT_EQ_INT(67, octans_pad_level(3, 3, 2, 1));
+    ASSERT_EQ_INT(-1, octans_pad_level(0, 800, 500, 1));
+    ASSERT_EQ_INT(-1, octans_pad_level(1, 1000, 1000, 0));
+    ASSERT_EQ_INT(-1, octans_pad_level(1, 0, 0, 0));
+    ASSERT_EQ_INT(-1, octans_pad_level(3, 20, 21, 0));
+    ASSERT_EQ_INT(-1, octans_pad_level(1, 200, -1, 1));
+    ASSERT_EQ_INT(100, octans_pad_level(2, 2000000000, 2000000000, 0));
 }
 
 static void test_merge_json_and_abi(void) {
@@ -4372,6 +4380,10 @@ static void test_v1215_rapoo_nl_scyrox_flydigi_v1_aula_w8k(void) {
     ASSERT_EQ_INT(0, r.battery_percent);
     fd1_rep[11] = 114;
     /* #157 Direwolf Gen1: buf[12] is 0x02, buf[13] alone distinguishes wired/2.4G. */
+    uint8_t dw_event[32] = {4, 0xFE, 0x66, 1, 3, 0x3A, 1, 0x7E, 0, 0x7C, 0, 0x80, 0x8A};
+    dw_event[11] = 2;
+    dw_event[15] = 0xEC;
+    ASSERT_TRUE(!octans_proto_parse_flydigi_v1(dw_event, sizeof(dw_event), &r));
     uint8_t dw1_raw[32] = {0x04, 0xFF, 0xF0, 0x19, 0x00, 0x1D, 0x21, 0x41,
                            0x5D, 0x27, 0x65, 0x00, 0x02, 0x01, 0x02, 0xEC};
     for (int wired = 0; wired <= 1; ++wired) {
@@ -10713,6 +10725,8 @@ static void test_hi75_wired_no_flicker_and_k98_nibble(void) {
     uint8_t psd[520] = {6,0x82,1,0,1,0,6,0,3,0,0,0,0,0xA2};
     ASSERT_TRUE(octans_proto_hi75_psd(psd, sizeof(psd)));
     ASSERT_TRUE(!octans_proto_hi75_psd(psd, sizeof(psd)-1));
+    psd[13] = 0xA3;
+    ASSERT_TRUE(octans_proto_hi75_psd(psd, sizeof(psd)));
     psd[13] = 0x9B;
     ASSERT_TRUE(octans_proto_hi75_psd(psd, sizeof(psd)));
     for (size_t b = 0; b < 14; ++b) {
@@ -10722,6 +10736,17 @@ static void test_hi75_wired_no_flicker_and_k98_nibble(void) {
     }
 
     /* 2. #132 KZZI V2.6 low-nibble length mask in octans_proto_parse_mchose_by */
+    uint8_t passive[20] = {0x13,0x4A,1,0,2,0x4B};
+    passive[19] = 0xAB;
+    octans_reading_init(&r);
+    ASSERT_TRUE(octans_proto_k98_report(passive, sizeof(passive), &r));
+    ASSERT_EQ_INT(75, r.battery_percent);
+    ASSERT_TRUE(!octans_proto_k98_report(passive, 19, &r));
+    passive[19] = 0;
+    ASSERT_TRUE(!octans_proto_k98_report(passive, 20, &r));
+    passive[5] = 0;
+    passive[19] = 0x60;
+    ASSERT_TRUE(!octans_proto_k98_report(passive, 20, &r));
     uint8_t k98_ok[20] = {0x13u, 0x4Au, 0x01u, 0x00u, 0x12u, 0x58u, 0x00u,
                           0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xC8u};
     octans_reading_init(&r);
@@ -11378,6 +11403,7 @@ static void test_monka_mk6075pro_24g(void) {
                           0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x9B};
     octans_reading_init(&r);
     ASSERT_EQ_INT(1, octans_proto_parse_mchose_by_event(ev_chg, sizeof(ev_chg), &r));
+    ASSERT_TRUE(octans_proto_k98_report(ev_chg, sizeof(ev_chg), &r));
     ASSERT_EQ_INT(100, r.battery_percent);
     ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
 
@@ -11899,9 +11925,9 @@ static void test_power_pause_and_receiver_policy(void) {
     wcscpy(h->manufacturer, L"CX"); wcscpy(h->product, L"2.4G Wireless Receiver");
     uint8_t kz[] = {6, 0, 2, 0, 0xE9, 0, 0xD6, 0x54};
     const uint8_t mk[] = {6, 0, 2, 100, 100, 100, 0xB5, 0x96};
-    ASSERT_EQ_INT(FA09_SKIP, octans_proto_fa09_policy(h, kz, 8));
+    ASSERT_EQ_INT(FA09_K98, octans_proto_fa09_policy(h, kz, 8));
     kz[1] = 0x4A;
-    ASSERT_EQ_INT(FA09_SKIP, octans_proto_fa09_policy(h, kz, 8));
+    ASSERT_EQ_INT(FA09_K98, octans_proto_fa09_policy(h, kz, 8));
     kz[7]++;
     ASSERT_EQ_INT(FA09_DEFAULT, octans_proto_fa09_policy(h, kz, 8));
     ASSERT_EQ_INT(FA09_DEFAULT, octans_proto_fa09_policy(h, mk, 8));
