@@ -13,8 +13,9 @@
 namespace octans_ui {
 namespace {
 constexpr int Width = 408, Height = 466;
+constexpr float Left = 48, Right = Width-16, Mid = (Left+Right)/2, Rail = 26;
 enum Step { Pick, Match, Normal, Off, On, Plug, Unplug, Extend, Complete, Failed };
-enum Hit { None, FirstKind, FirstLink = FirstKind+8, Reference = FirstLink+5, Secondary, Primary, Close, End };
+enum Hit { None, FirstKind, FirstLink = FirstKind+8, Reference = FirstLink+5, Record, Secondary, Primary, Close, End };
 constexpr octans_device_kind_t kinds[] = {OCTANS_DEV_MOUSE, OCTANS_DEV_KEYBOARD, OCTANS_DEV_HEADSET, OCTANS_DEV_GAMEPAD,
                                          OCTANS_DEV_EARBUDS, OCTANS_DEV_SPEAKER, OCTANS_DEV_STYLUS, OCTANS_DEV_OTHER};
 struct Wizard {
@@ -29,7 +30,7 @@ struct Wizard {
     ComPtr<ID2D1Factory> factory;
     ComPtr<ID2D1DCRenderTarget> rt;
     ComPtr<IDWriteFactory> write;
-    ComPtr<IDWriteTextFormat> title, label, center, small, segment, heading, action;
+    ComPtr<IDWriteTextFormat> title, label, center, small, segment, heading, action, trailing;
     ComPtr<ID2D1StrokeStyle> stroke;
 };
 Wizard w;
@@ -60,7 +61,9 @@ bool Resources() {
         };
         if (!format(s.title, 14.5f, false) || !format(s.label, 12.6f, false) || !format(s.center, 12.f, true) ||
             !format(s.small, 11.f, false) || !format(s.segment, 11.6f, true) ||
-            !format(s.heading, 16.f, true) || !format(s.action, 13.f, true)) return false;
+            !format(s.heading, 16.f, true) || !format(s.action, 13.f, true) ||
+            !format(s.trailing, 11.6f, false)) return false;
+        s.trailing->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
     }
     if (!s.rt) {
         D2D1_RENDER_TARGET_PROPERTIES p = {};
@@ -89,27 +92,37 @@ void Layout() {
     w.rect[Close] = MakeRect(370,11,396,37);
     if (w.step == Pick) {
         for (int i=0; i<8; ++i) {
-            float x = 48+88.f*(i%4), y = 86+69.f*(i/4);
+            float x = Left+88.f*(i%4), y = 86+69.f*(i/4);
             w.rect[FirstKind+i] = MakeRect(x, y, x+80, y+61);
         }
         const float widths[] = {54,54,76,59,69};
-        float x = 48;
+        float x = Left;
         for (int i=0; !w.fixed_link && i<5; ++i) {
             float width = GetState().language <= UI_LANG_ZH_TW ? 62.4f : widths[i];
             w.rect[FirstLink+i] = MakeRect(x,257,x+width,287);
             x += width+8;
         }
     }
-    if (!w.pending && (w.step == Normal || w.step == Extend))
-        w.rect[Reference] = MakeRect(109,299,331,329);
+    if (w.step == Normal || w.step == Extend) {
+        w.rect[Reference] = MakeRect(231,287,303,319);
+        w.rect[Record] = MakeRect(311,287,375,319);
+    }
     bool second = w.step != Pick && w.step != Extend && w.step != Failed;
-    if (second) w.rect[Secondary] = MakeRect(48,406,162,446);
-    w.rect[Primary] = MakeRect(second ? 172 : 48,406,392,446);
+    if (second) w.rect[Secondary] = MakeRect(Left,406,Mid-4,446);
+    w.rect[Primary] = MakeRect(second ? Mid+4 : Left,406,Right,446);
     w.focus = w.hover = w.pressed = None;
     Repaint();
 }
 
 bool Wired() { return w.link == OCTANS_CONN_WIRED; }
+bool CanRecord() { return w.editing && *w.digits && _wtoi(w.digits)<=100; }
+void CancelReading() {
+    if (!w.editing) return;
+    w.editing = false;
+    w.digits[0] = 0;
+    if (w.focus==Reference) w.focus = None;
+    Repaint();
+}
 void Paint(HDC dc) {
     RECT rc;
     GetClientRect(w.hwnd, &rc);
@@ -138,7 +151,13 @@ void Paint(HDC dc) {
     };
     auto text = [&](const wchar_t *str, D2D1_RECT_F r, D2D1_COLOR_F c, IDWriteTextFormat *font) {
         b->SetColor(c);
-        rt->DrawText(str, UINT32(wcslen(str)), font, r, b, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        // Align the visible glyphs, including mixed Latin and CJK font fallbacks.
+        ComPtr<IDWriteTextLayout> layout;
+        if (FAILED(w.write->CreateTextLayout(str,UINT32(wcslen(str)),font,r.right-r.left,r.bottom-r.top,layout.Put()))) return;
+        DWRITE_OVERHANG_METRICS m{};
+        layout->GetOverhangMetrics(&m);
+        float dx = font->GetTextAlignment()==DWRITE_TEXT_ALIGNMENT_CENTER ? (m.left-m.right)*.5f : 0;
+        rt->DrawTextLayout(MakePt(r.left+dx,r.top+(m.top-m.bottom)*.5f),layout.Get(),b,D2D1_DRAW_TEXT_OPTIONS_CLIP);
     };
     auto line = [&](float x, float y, float x2, float y2, D2D1_COLOR_F c, float weight=1.4f) {
         b->SetColor(c);
@@ -159,12 +178,12 @@ void Paint(HDC dc) {
     rt->BeginDraw();
     rt->Clear(bg);
     box(MakeRect(.5f,.5f,Width-.5f,Height-.5f),edge,8,true);
-    line(16,24,20,24,accent);
-    line(20,24,23,18,accent);
-    line(23,18,27,30,accent);
-    line(27,30,30,24,accent);
-    line(30,24,34,24,accent);
-    text(L10n(L"设备诊断",L"Device diagnostics"),MakeRect(42,5,360,43),ink,w.title.Get());
+    line(17,24,21,24,accent);
+    line(21,24,24,18,accent);
+    line(24,18,28,30,accent);
+    line(28,30,31,24,accent);
+    line(31,24,35,24,accent);
+    text(L10n(L"设备诊断",L"Device diagnostics"),MakeRect(Left,5,360,43),ink,w.title.Get());
     hover(Close,13);
     line(379,20,387,28,sub);
     line(379,28,387,20,sub);
@@ -178,16 +197,18 @@ void Paint(HDC dc) {
         w.link ? Link(w.link) : L10n(L"自动识别", L"Automatic"));
     const wchar_t *titles[] = {pick ? L10n(L"设备类型",L"Device type") : summary,
         L10n(L"记录状态变化",L"Record changes"), L10n(L"诊断报告",L"Diagnostic report")};
+    line(Rail,38,Rail,445,edge,2);
+    line(Rail,38,Rail,w.step==Complete ? 445.f : cy[current],accent,2);
     for (int i=0; i<3; ++i) {
         float y = cy[i];
-        if (i < 2) line(26,y+10,26,cy[i+1]-10,i<current ? accent : edge,2);
         bool active = i == current;
         if (active) box(MakeRect(11,y-15,41,y+15),MakeColor(.16f,.75f,.34f,.15f),15);
         auto badge = MakeRect(16,y-10,36,y+10);
         box(badge, i<=current ? accent : edge,10);
-        if (i<current) check(26,y,1,white);
+        if (i<current || w.step==Complete) check(Rail,y,1,white);
         else text(i==0 ? L"1" : i==1 ? L"2" : L"3",badge,active ? white : sub,w.center.Get());
-        text(titles[i],MakeRect(48,y-14,378,y+14),i>current ? sub : ink,w.label.Get());
+        float end = i==0 ? (pick ? 146.f : 180.f) : 378.f;
+        text(titles[i],MakeRect(Left,y-14,end,y+14),i>current ? sub : ink,w.label.Get());
     }
     auto choice = [&](int id, const wchar_t *name, bool selected, int kind=-1) {
         auto r = w.rect[id];
@@ -197,8 +218,8 @@ void Paint(HDC dc) {
         hover(id,radius);
         if (kind>=0) {
             b->SetColor(selected ? green : ink);
-            DrawDeviceGlyph(w.factory.Get(),rt,b,kinds[kind],(r.left+r.right)/2,r.top+20,13);
-            r.top += 31;
+            DrawDeviceGlyph(w.factory.Get(),rt,b,kinds[kind],(r.left+r.right)/2,r.top+21,13);
+            r.top += 32;
         }
         text(name,r,selected ? green : ink,w.segment.Get());
     };
@@ -207,7 +228,7 @@ void Paint(HDC dc) {
     if (pick) {
         if (*j->req.model_hint || *j->req.brand_hint) {
             swprintf(summary,ARRAYSIZE(summary),L"%ls %ls",j->req.brand_hint,j->req.model_hint);
-            text(summary,MakeRect(150,51,392,79),sub,w.small.Get());
+            text(summary,MakeRect(150,51,Right,79),sub,w.trailing.Get());
         }
         for (int i=0; i<8; ++i) choice(FirstKind+i,Kind(i),w.kind==i,i);
         text(L10n(L"连接方式",L"Connection"),MakeRect(48,224,300,250),ink,w.label.Get());
@@ -222,31 +243,11 @@ void Paint(HDC dc) {
         bool matching = w.step == Match;
         float y = matching ? 88.f : done ? 180.f : 135.f;
         float bottom = matching ? 285.f : done ? 383.f : 343.f;
-        auto panel = MakeRect(48,y,392,bottom);
+        auto panel = MakeRect(Left,y,Right,bottom);
         box(panel,surface,12);
         box(panel,edge,12,true);
-        float mid = 220, center = y+49;
+        bool showReading = w.rect[Reference].right != 0;
         bool good = w.step == Complete && !Read(j->limited);
-        auto icon = done && !good ? HexColor(0xf29927) : green;
-        box(MakeRect(mid-30,center-30,mid+30,center+30),
-            done && !good ? MakeColor(1,.6f,.1f,.12f) : tint,30);
-        b->SetColor(icon);
-        if (good) check(mid,center,2.5f,icon);
-        else if (done) {
-            line(mid,center-10,mid,center+2,icon,3);
-            line(mid,center+9,mid,center+9.2f,icon,3);
-        } else {
-            DrawDeviceGlyph(w.factory.Get(),rt,b,kinds[w.kind],mid,center,20);
-            if (w.step >= Off && w.step <= Unplug) {
-                float x = mid+22, cy2 = center+20;
-                box(MakeRect(x-12,cy2-12,x+12,cy2+12),surface,12);
-                box(MakeRect(x-10,cy2-10,x+10,cy2+10),w.step==Off || w.step==Unplug ? sub : accent,10);
-                b->SetColor(white);
-                if (w.step == Plug) DrawLightningBolt(w.factory.Get(),rt,b,x,cy2,6);
-                else if (w.step == On) check(x,cy2,1,white);
-                else line(x-4,cy2,x+4,cy2,white,1.8f);
-            }
-        }
         const wchar_t *heading = nullptr, *hint = nullptr, *note = nullptr;
         wchar_t detail[160];
         other = L10n(L"跳过",L"Skip");
@@ -323,29 +324,69 @@ void Paint(HDC dc) {
             main = L10n(L"关闭",L"Close");
             other = nullptr;
         }
-        text(heading,MakeRect(56,y+88,384,y+116),ink,w.heading.Get());
-        text(hint,MakeRect(53,y+119,387,y+145),sub,w.center.Get());
-        if (note) text(note,MakeRect(52,y+151,388,y+184),*w.message ? green : sub,w.segment.Get());
-        if (w.rect[Reference].right) {
-            const wchar_t *caption = L10n(L"补充官方电量（选填）",L"Add vendor reading (optional)");
-            if (w.editing) {
-                swprintf(detail,ARRAYSIZE(detail),L10n(L"输入电量   %ls%%    回车确认",L"Level   %ls%%    Press Enter"),*w.digits ? w.digits : L"_");
-                caption = _wtoi(w.digits)>100 ? L10n(L"电量应在 0 到 100 之间，退格修改",L"Use 0 to 100. Backspace to edit.") : detail;
-                box(w.rect[Reference],tint,8);
-            } else if (w.marked) {
-                swprintf(detail,ARRAYSIZE(detail),L10n(L"已记录 %d%%，再次记录",L"Saved %d%%, add another"),j->reference);
-                caption = detail;
+        float radius = showReading ? 23.f : 30.f;
+        float titleOffset = showReading ? 44.f : 53.f;
+        float lastLine = titleOffset+(note ? 51.f : 24.f);
+        float bodyBottom = showReading ? 264.f : bottom;
+        float mid = Mid, center = (y+bodyBottom+radius-lastLine-6.f)*.5f;
+        auto icon = done && !good ? HexColor(0xf29927) : green;
+        box(MakeRect(mid-radius,center-radius,mid+radius,center+radius),
+            done && !good ? MakeColor(1,.6f,.1f,.12f) : tint,radius);
+        b->SetColor(icon);
+        if (good) check(mid,center,2.5f,icon);
+        else if (done) {
+            line(mid,center-10,mid,center+2,icon,3);
+            line(mid,center+9,mid,center+9.2f,icon,3);
+        } else {
+            DrawDeviceGlyph(w.factory.Get(),rt,b,kinds[w.kind],mid,center,showReading ? 15 : 20);
+            if (w.step >= Off && w.step <= Unplug) {
+                float x = mid+22, cy2 = center+20;
+                box(MakeRect(x-12,cy2-12,x+12,cy2+12),surface,12);
+                box(MakeRect(x-10,cy2-10,x+10,cy2+10),w.step==Off || w.step==Unplug ? sub : accent,10);
+                b->SetColor(white);
+                if (w.step == Plug) DrawLightningBolt(w.factory.Get(),rt,b,x,cy2,6);
+                else if (w.step == On) check(x,cy2,1,white);
+                else line(x-4,cy2,x+4,cy2,white,1.8f);
             }
-            hover(Reference,8);
-            text(caption,w.rect[Reference],green,w.segment.Get());
+        }
+        float titleY = center+titleOffset;
+        auto row = [&](float cy) { return MakeRect(Left+6,cy-12,Right-6,cy+12); };
+        text(heading,row(titleY),ink,w.heading.Get());
+        text(hint,row(titleY+24),sub,w.center.Get());
+        if (note) text(note,row(titleY+51),*w.message ? green : sub,w.segment.Get());
+        if (showReading) {
+            bool bad = w.editing && _wtoi(w.digits)>100;
+            auto error = HexColor(dark ? 0xff8580 : 0xc3362b);
+            auto field = w.rect[Reference];
+            auto button = w.rect[Record];
+            line(Left+17,264,Right-17,264,edge,1);
+            text(L10n(L"官方驱动显示的电量",L"Battery in the official app"),MakeRect(65,278,227,302),ink,w.label.Get());
+            const wchar_t *help = L10n(L"选填，用来和 Octans 对比",L"Optional, for comparison");
+            if (bad) help = L10n(L"请输入 0 到 100 的整数",L"Enter 0 to 100");
+            else if (w.marked) {
+                swprintf(detail,ARRAYSIZE(detail),L10n(L"已记录 %d%%，可再次填写",L"Saved %d%%. Add another."),j->reference);
+                help = detail;
+            }
+            text(help,MakeRect(65,302,227,326),bad ? error : w.marked ? green : sub,w.small.Get());
+            box(field,w.editing ? surface : bg,8);
+            box(field,bad ? error : w.editing ? accent : edge,8,true);
+            if (!w.pending && !w.editing) hover(Reference,8);
+            if (w.editing) {
+                text(w.digits,MakeRect(235,287,279,319),ink,w.action.Get());
+                float caret = 258.f+4.f*float(wcslen(w.digits));
+                line(caret,296,caret,310,bad ? error : green,1);
+            } else text(w.pending ? L10n(L"稍候",L"Wait") : L10n(L"填写",L"Enter"),MakeRect(235,287,279,319),sub,w.segment.Get());
+            text(L"%",MakeRect(276,287,300,319),sub,w.center.Get());
+            box(button,CanRecord() ? tint : bg,8);
+            if (CanRecord()) hover(Record,8);
+            text(L10n(L"记录",L"Record"),button,CanRecord() ? green : sub,w.segment.Get());
         }
         if (!matching && !done) {
             swprintf(detail,ARRAYSIZE(detail),L10n(L"记录中  %02d:%02d",L"Recording  %02d:%02d"),w.seconds/60,w.seconds%60);
-            text(detail,MakeRect(260,95,392,123),green,w.segment.Get());
+            text(detail,MakeRect(246,cy[1]-14,Right,cy[1]+14),green,w.trailing.Get());
+            if (*w.target) text(w.target,MakeRect(185,cy[0]-14,Right,cy[0]+14),sub,w.trailing.Get());
         }
     }
-    if (w.step == Normal && *w.target)
-        text(w.target,MakeRect(52,277,388,299),sub,w.segment.Get());
     if (w.pending) main = w.pending == CAP_FINISH ? L10n(L"正在生成报告…",L"Creating report…") :
         w.pending == CAP_LIST ? L10n(L"正在识别…",L"Searching…") : L10n(L"正在记录…",L"Recording…");
     if (other) {
@@ -449,19 +490,19 @@ void Action(int id) {
     if (w.pending || !id || !w.rect[id].right) return;
     auto j = w.job;
     if (id == Reference) {
-        if (w.editing && *w.digits) {
-            if (_wtoi(w.digits)>100) return;
-            j->reference = _wtoi(w.digits);
-            w.editing = false;
-            Request(CAP_MARK);
-        } else {
-            w.editing = !w.editing;
-            *w.digits = 0;
-            Repaint();
-        }
+        w.editing = true;
+        w.focus = Reference;
+        Repaint();
         return;
     }
-    w.editing = false;
+    if (id == Record) {
+        if (!CanRecord()) return;
+        j->reference = _wtoi(w.digits);
+        CancelReading();
+        Request(CAP_MARK);
+        return;
+    }
+    CancelReading();
     bool skip = id == Secondary;
     if (w.step == Pick && id < FirstLink) w.kind = id-FirstKind;
     else if (w.step == Pick && id < Reference) w.link = id-FirstLink;
@@ -494,6 +535,7 @@ void Action(int id) {
 int HitTest(LPARAM lp) {
     float x = GET_X_LPARAM(lp)*96.f/w.dpi, y = GET_Y_LPARAM(lp)*96.f/w.dpi;
     for (int id=Close; id>0; --id) {
+        if (id==Record && !CanRecord()) continue;
         auto r = w.rect[id];
         if (x>=r.left && x<r.right && y>=r.top && y<r.bottom && (!w.pending || id==Close)) return id;
     }
@@ -502,14 +544,14 @@ int HitTest(LPARAM lp) {
 
 void Key(WPARAM key) {
     if (key==VK_ESCAPE) {
-        if (w.editing) { w.editing = false; Repaint(); }
+        if (w.editing) CancelReading();
         else Action(Close);
         return;
     }
     if (w.pending) return;
     if (w.editing) {
         size_t n = wcslen(w.digits);
-        if (key==VK_RETURN) { Action(Reference); return; }
+        if (key==VK_RETURN) { Action(Record); return; }
         if (key==VK_BACK && n) w.digits[n-1]=0;
         if (key>=VK_NUMPAD0 && key<=VK_NUMPAD9) key += '0'-VK_NUMPAD0;
         if (key>='0' && key<='9' && n<3) {
@@ -517,11 +559,12 @@ void Key(WPARAM key) {
             w.digits[n+1] = 0;
         }
         if (key!=VK_TAB) { Repaint(); return; }
-        w.editing = false;
+        CancelReading();
+        w.focus = Reference;
     }
     if (key==VK_TAB || key==VK_RIGHT || key==VK_DOWN || key==VK_LEFT || key==VK_UP) {
         int d = key==VK_LEFT || key==VK_UP || (key==VK_TAB && GetKeyState(VK_SHIFT)<0) ? -1 : 1;
-        do w.focus = (w.focus+d+End)%End; while (!w.rect[w.focus].right);
+        do w.focus = (w.focus+d+End)%End; while (!w.rect[w.focus].right || w.focus==Record);
         Repaint();
     } else if (key==VK_RETURN || key==VK_SPACE) Action(w.focus ? w.focus : Primary);
 }
@@ -559,13 +602,21 @@ LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             TrackMouseEvent(&t);
             Repaint();
         }
-        SetCursor(LoadCursorW(nullptr,id ? IDC_HAND : IDC_ARROW));
+        SetCursor(LoadCursorW(nullptr,id==Reference ? IDC_IBEAM : id ? IDC_HAND : IDC_ARROW));
         return 0;
     }
     case WM_MOUSELEAVE: w.hover = None; Repaint(); return 0;
+    case WM_ACTIVATE:
+        if (LOWORD(wp)==WA_INACTIVE) CancelReading();
+        break;
+    case WM_KILLFOCUS:
+    case WM_CANCELMODE:
+        CancelReading();
+        break;
     case WM_LBUTTONDOWN:
         w.focus = None;
         w.pressed = HitTest(lp);
+        if (w.pressed!=Reference && w.pressed!=Record) CancelReading();
         if (w.pressed) { SetCapture(hwnd); Repaint(); }
         else if (GET_Y_LPARAM(lp)<Px(45)) SendMessageW(hwnd,WM_NCLBUTTONDOWN,HTCAPTION,0);
         return 0;
@@ -577,7 +628,7 @@ LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_KEYDOWN:
-        if (!(lp & (1L<<30)) || w.editing || wp==VK_TAB) Key(wp);
+        if (!(lp & (1L<<30)) || wp==VK_BACK || wp==VK_TAB) Key(wp);
         return 0;
     case WM_DEVICECHANGE:
         if (wp==DBT_DEVNODES_CHANGED && w.step>Pick && w.step<Complete) SetTimer(hwnd,2,400,nullptr);
