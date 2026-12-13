@@ -6778,6 +6778,62 @@ static void test_royalaxe_r87(void) {
     ASSERT_EQ_INT(0, octans_proto_parse_royuan_fb(bad, sizeof(bad), &r));
 }
 
+static void test_r1_nk_merge(void) {
+    octans_proto_reading_t rx, usb;
+    octans_reading_init(&rx);
+    rx.vid = 0x373B;
+    rx.pid = 0x10C9;
+    rx.kind = OCTANS_DEV_MOUSE;
+    rx.conn = OCTANS_CONN_DONGLE_24G;
+    rx.power_state = OCTANS_PWR_DISCHARGING;
+    rx.valid = 1;
+    rx.battery_percent = 60;
+    wcscpy(rx.name, L"NK mouse NANO dongle");
+    strcpy(rx.stable_id, "373b:radio");
+    usb = rx;
+    usb.pid = 0x10C7;
+    usb.kind = OCTANS_DEV_KEYBOARD;
+    usb.conn = OCTANS_CONN_WIRED;
+    usb.power_state = OCTANS_PWR_CHARGING;
+    usb.battery_percent = 80;
+    wcscpy(usb.name, L"VXE R1 NK");
+    strcpy(usb.stable_id, "373b:cable");
+    octans_merge_state_t m;
+    octans_device_view_t views[3];
+    for (int reverse = 0; reverse < 2; ++reverse) {
+        octans_merge_init(&m);
+        octans_proto_reading_t pair[] = {reverse ? usb : rx, reverse ? rx : usb};
+        octans_merge_apply(&m, pair, 2, 1000);
+        ASSERT_EQ_INT(1, octans_merge_export(&m, views, 3));
+        ASSERT_EQ_INT(OCTANS_DEV_MOUSE, views[0].kind);
+        ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, views[0].conn);
+        ASSERT_EQ_INT(OCTANS_PWR_CHARGING, views[0].power_state);
+        ASSERT_EQ_INT(80, views[0].battery_percent);
+        ASSERT_TRUE(!wcscmp(views[0].name, L"VXE R1 NK"));
+        ASSERT_EQ_INT(0, octans_merge_set_alias(&m, views[0].id, L"My R1"));
+        octans_merge_apply(&m, &usb, 1, 16000);
+        ASSERT_EQ_INT(1, octans_merge_export(&m, views, 3));
+        ASSERT_EQ_INT(OCTANS_CONN_WIRED, views[0].conn);
+        ASSERT_EQ_INT(OCTANS_DEV_MOUSE, views[0].kind);
+        octans_merge_apply(&m, &rx, 1, 31000);
+        ASSERT_EQ_INT(1, octans_merge_export(&m, views, 3));
+        ASSERT_TRUE(!wcscmp(views[0].name, L"My R1"));
+        ASSERT_EQ_INT(60, views[0].battery_percent);
+        pair[reverse].valid = 0;
+        pair[reverse].asleep = 1;
+        octans_merge_apply(&m, pair, 2, 46000);
+        ASSERT_EQ_INT(1, octans_merge_export(&m, views, 3));
+        ASSERT_EQ_INT(OCTANS_CONN_WIRED, views[0].conn);
+        ASSERT_EQ_INT(80, views[0].battery_percent);
+    }
+    octans_merge_init(&m);
+    octans_proto_reading_t other[] = {rx, usb};
+    other[1].pid = 0x1012;
+    wcscpy(other[1].name, L"ATK Z87 Dongle");
+    octans_merge_apply(&m, other, 2, 1000);
+    ASSERT_EQ_INT(2, octans_merge_export(&m, views, 3));
+}
+
 static void test_vgn_f1_v2_se_poll_and_merge(void) {
     octans_hid_info_t info = {0};
     info.vid = 0x391Du;
@@ -7112,6 +7168,31 @@ static void test_sony_h9(void) {
     b[13] = 2;
     b[15] = octans_crc_sum_range(b, 6, 14);
     ASSERT_EQ_INT(0, octans_h9_parse(b, sizeof(b), &r));
+
+    /* INZONE Hub retries each GET with the next transaction number. */
+    b[13] = 0;
+    b[11] = 2;
+    b[15] = octans_crc_sum_range(b, 6, 14);
+    ASSERT_EQ_INT(1, octans_h9_parse(b, sizeof(b), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    b[11] = 3;
+    b[15] = octans_crc_sum_range(b, 6, 14);
+    ASSERT_EQ_INT(0, octans_h9_parse(b, sizeof(b), &r));
+    b[10] = 0xa0; /* NTFY_ACTIVE for BATTERY_INFO */
+    b[13] = 1;
+    b[14] = 75;
+    b[15] = octans_crc_sum_range(b, 6, 14);
+    ASSERT_EQ_INT(1, octans_h9_parse(b, sizeof(b), &r));
+    ASSERT_EQ_INT(75, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    b[15]++;
+    ASSERT_EQ_INT(0, octans_h9_parse(b, sizeof(b), &r));
+    b[10] = 0x20;
+    b[15] = octans_crc_sum_range(b, 6, 14);
+    ASSERT_EQ_INT(0, octans_h9_parse(b, sizeof(b), &r));
+    link[9] = 2;
+    link[12] = octans_crc_sum_range(link, 4, 11);
+    ASSERT_EQ_INT(-1, octans_h9_connected(link, sizeof(link)));
 }
 
 static void test_atk_phantom_8k(void) {
@@ -8052,6 +8133,44 @@ static void test_rk_r87_pro_v2_glw(void) {
     ASSERT_EQ_INT(68, r.battery_percent);
     ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
     ASSERT_EQ_INT(0, octans_proto_parse_mchose_glw(rep, sizeof(rep), 64u, &r));
+}
+
+static void test_razer_dual_link(void) {
+    octans_hid_info_t h = {0};
+    h.vid = 0x1532; h.pid = 0x00D7; h.usage_page = 1; h.usage = 2;
+    h.feature_len = 91; h.is_system_exclusive = 1;
+    ASSERT_TRUE(octans_razer_dual_receiver(&h));
+    ASSERT_EQ_INT(VAR_RAZER90_MOUSE, first_matching_variant_info(&h));
+    h.pid = 0x00B7;
+    ASSERT_TRUE(!octans_razer_dual_receiver(&h));
+    h.pid = 0x00AB;
+    ASSERT_TRUE(octans_razer_dual_receiver(&h));
+    h.interface_num = 1;
+    ASSERT_TRUE(!octans_razer_dual_receiver(&h));
+    h.interface_num = 2; h.pid = 0x0290;
+    ASSERT_TRUE(octans_razer_dual_receiver(&h));
+    h.feature_len = 0;
+    ASSERT_TRUE(!octans_razer_dual_receiver(&h));
+    h.feature_len = 91; h.is_bluetooth = 1;
+    ASSERT_TRUE(!octans_razer_dual_receiver(&h));
+
+    uint8_t rep[91] = {0, 2, 7, 0, 0, 0, 80, 0, 0xBF, 2, 1, 0, 0xAB, 1, 2, 0x90};
+    ASSERT_EQ_INT(0x0290, octans_razer_peer_pid(0x00AB, rep, 91, 7));
+    ASSERT_EQ_INT(0, octans_razer_peer_pid(0x00AB, rep, 91, 8));
+    ASSERT_EQ_INT(0, octans_razer_peer_pid(0x00AB, rep, 14, 7));
+    ASSERT_EQ_INT(0, octans_razer_peer_pid(0x00D7, rep, 91, 7));
+    rep[2] = 0x87;
+    ASSERT_EQ_INT(0x00AB, octans_razer_peer_pid(0x0290, rep, 91, 0x87));
+    rep[2] = 7; rep[15] = 0x96;
+    ASSERT_EQ_INT(0x0296, octans_razer_peer_pid(0x00AB, rep, 91, 7));
+    rep[13] = 0;
+    ASSERT_EQ_INT(0, octans_razer_peer_pid(0x00AB, rep, 91, 7));
+    rep[13] = 1; rep[9] = 1;
+    ASSERT_EQ_INT(0, octans_razer_peer_pid(0x00AB, rep, 91, 7));
+    rep[9] = 2; rep[1] = 1;
+    ASSERT_EQ_INT(0, octans_razer_peer_pid(0x00AB, rep, 91, 7));
+    rep[1] = 2; rep[15] = 0x99;
+    ASSERT_EQ_INT(0, octans_razer_peer_pid(0x00AB, rep, 91, 7));
 }
 
 static void test_razer_sleep_debounce(void) {
@@ -10572,6 +10691,36 @@ static void test_hi75_wired_no_flicker_and_k98_nibble(void) {
     strcpy(grp[1].group_key, "258a:9999@port1");
     ASSERT_EQ_INT(1, octans_proto_should_mute_failed_wired_258a(&grp[1], grp, 2u));
 
+    /* #138: after an anonymous 010C failure avoid a second identical command.
+     * A named sibling or another viable endpoint must retain its own chance. */
+    grp[0].pid = grp[1].pid = 0x010C;
+    strcpy(grp[0].group_key, "010c@a");
+    strcpy(grp[1].group_key, "010c@a");
+    grp[1].feature_len = 6;
+    ASSERT_TRUE(octans_proto_should_mute_failed_wired_258a(grp, grp, 2));
+    wcscpy(grp[0].manufacturer, L"BY Tech");
+    wcscpy(grp[0].product, L"Gaming Keyboard");
+    ASSERT_TRUE(octans_proto_should_mute_failed_wired_258a(grp, grp, 2));
+    ASSERT_EQ_INT(VAR_KB_MCHOSE_BY, first_matching_variant_info(grp));
+    wcscpy(grp[1].product, L"MCHOSE G75");
+    ASSERT_TRUE(!octans_proto_should_mute_failed_wired_258a(grp, grp, 2));
+    strcpy(grp[1].group_key, "010c@b");
+    ASSERT_TRUE(octans_proto_should_mute_failed_wired_258a(grp, grp, 2));
+    strcpy(grp[1].group_key, "010c@a");
+    grp[1].product[0] = 0;
+    grp[1].feature_len = 520;
+    ASSERT_TRUE(!octans_proto_should_mute_failed_wired_258a(grp, grp, 2));
+    uint8_t psd[520] = {6,0x82,1,0,1,0,6,0,3,0,0,0,0,0xA2};
+    ASSERT_TRUE(octans_proto_hi75_psd(psd, sizeof(psd)));
+    ASSERT_TRUE(!octans_proto_hi75_psd(psd, sizeof(psd)-1));
+    psd[13] = 0x9B;
+    ASSERT_TRUE(octans_proto_hi75_psd(psd, sizeof(psd)));
+    for (size_t b = 0; b < 14; ++b) {
+        psd[b] ^= 1;
+        ASSERT_TRUE(!octans_proto_hi75_psd(psd, sizeof(psd)));
+        psd[b] ^= 1;
+    }
+
     /* 2. #132 KZZI V2.6 low-nibble length mask in octans_proto_parse_mchose_by */
     uint8_t k98_ok[20] = {0x13u, 0x4Au, 0x01u, 0x00u, 0x12u, 0x58u, 0x00u,
                           0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xC8u};
@@ -10868,6 +11017,17 @@ static void test_misiom_m720_and_atk_a9pro(void) {
     ASSERT_EQ_INT(1, req[24]);
 
     const uint8_t misiom_ok[2] = {0x87u, 85u};
+    uint8_t control[128] = {0};
+    octans_reading_init(&r);
+    ASSERT_TRUE(!octans_misiom_parse_battery(control, octans_misiom_reply_size(control, 0), &r));
+    ASSERT_EQ_INT(0, r.offline);
+    memcpy(control, misiom_ok, sizeof(misiom_ok));
+    ASSERT_TRUE(!octans_misiom_parse_battery(control, octans_misiom_reply_size(control, 1), &r));
+    ASSERT_TRUE(!octans_misiom_parse_battery(control, octans_misiom_reply_size(control, 129), &r));
+    ASSERT_TRUE(octans_misiom_parse_battery(control, octans_misiom_reply_size(control, 0), &r));
+    ASSERT_EQ_INT(85, r.battery_percent);
+    control[0] = 0x88;
+    ASSERT_EQ_INT(0, (int)octans_misiom_reply_size(control, 0));
     octans_reading_init(&r);
     ASSERT_EQ_INT(1, octans_misiom_parse_battery(misiom_ok, sizeof(misiom_ok), &r));
     ASSERT_EQ_INT(85, r.battery_percent);
@@ -10903,10 +11063,22 @@ static void test_misiom_m720_and_atk_a9pro(void) {
     ASSERT_EQ_INT(0, strcmp(md->name, "Misiom Alpha Pro"));
 
     md = octans_misiom_match_device_path(
-        L"\\\\?\\usb#vid_3a95&pid_3ee3&mi_00#7&1234#{508882e4-9206-4a91-8728-cf6f268f271d}",
+        L"\\\\?\\usb#vid_3a95&pid_3ee3&mi_00#7&1234#{50894fa4-9206-4a91-8728-cf6f268f271d}\\Control",
         0, &mi);
     ASSERT_TRUE(md != NULL);
     ASSERT_EQ_INT(0, strcmp(md->name, "Misiom Scorpio Base"));
+
+    md = octans_misiom_match_device_path(
+        L"\\\\?\\usb#vid_3206&pid_7015&mi_00#7&abcd#{50894fa4-9206-4a91-8728-cf6f268f271d}\\Control",
+        0, &mi);
+    ASSERT_TRUE(md != NULL && !strcmp(md->name, "Misiom Scorpio"));
+    ASSERT_EQ_INT(0, mi);
+    ASSERT_TRUE(!octans_misiom_match_device_path(
+        L"\\\\?\\usb#vid_3206&pid_70150&mi_00#7&abcd#{50894fa4-9206-4a91-8728-cf6f268f271d}\\Control",
+        0, &mi));
+    ASSERT_TRUE(!octans_misiom_match_device_path(
+        L"\\\\?\\usb#vid_3206&pid_7015&mi_000#7&abcd#{50894fa4-9206-4a91-8728-cf6f268f271d}\\Control",
+        0, &mi));
 
     /* Wired Aries Pro (39A5:3D23) has no battery and must not match */
     ASSERT_TRUE(octans_misiom_match_device_path(
@@ -10982,7 +11154,7 @@ static void test_misiom_m720_and_atk_a9pro(void) {
         L"\\\\?\\usb#vid_39a5&pid_3d21&mi_01#7&1234&#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\\xmosctl",
         sid1, sizeof(sid1));
     octans_misiom_format_stable_id(0x39A5u, 0x3D21u,
-        L"\\\\?\\usb#vid_39a5&pid_3d21&mi_00#7&1234&#{508882e4-9206-4a91-8728-cf6f268f271d}",
+        L"\\\\?\\usb#vid_39a5&pid_3d21&mi_00#7&1234&#{50894fa4-9206-4a91-8728-cf6f268f271d}\\Control",
         sid2, sizeof(sid2));
     octans_misiom_format_stable_id(0x39A5u, 0x3D21u,
         L"\\\\?\\usb#vid_39a5&pid_3d21&mi_01#7&5678&#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\\xmosctl",
@@ -11968,6 +12140,7 @@ int main(void) {
     test_akko_v9_ultra();
     test_rongyuan_legacy_receiver();
     test_royalaxe_r87();
+    test_r1_nk_merge();
     test_vgn_f1_v2_se_poll_and_merge();
     test_vgn_f1_v2_se_duplicate_display_labels();
     test_r98_generic_protocol_exclusion();
@@ -11979,6 +12152,7 @@ int main(void) {
     test_inphic_m9_24g();
     test_inphic_bykc_24g();
     test_rk_r87_pro_v2_glw();
+    test_razer_dual_link();
     test_razer_sleep_debounce();
     test_duplicate_same_model_dongles_merge();
     test_aula_g9_metapanda_m6_tarantula();

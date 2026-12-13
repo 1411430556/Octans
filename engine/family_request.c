@@ -6049,6 +6049,49 @@ int octans_proto_no_power_group(const octans_hid_info_t *info,
     return 0;
 }
 
+/* LEOBOG ONE 2.0 OemDrv.exe 49BA03..49BB03 checks Fw=24 on FF00:1
+ * with Feature 520, report 06. Shared BY firmware can say only "Gaming
+ * Keyboard". Do not infer a model from this name or from the PID. */
+static int anonymous_by_010c(const octans_hid_info_t *info,
+                              const octans_hid_info_t *all, size_t count) {
+    if (!info || info->vid != 0x258A || info->pid != 0x010C || info->is_bluetooth ||
+        info->is_system_exclusive || info->usage_page != 0xFF00 || info->usage != 1 ||
+        info->feature_len != 520 || info->output_len || !info->group_key[0] ||
+        !all || !count) return 0;
+    for (size_t i = 0; i < count; ++i) {
+        const octans_hid_info_t *a = all+i;
+        if (strcmp(a->group_key, info->group_key)) continue;
+        if ((a->manufacturer[0] && _wcsicmp(a->manufacturer, L"BY Tech")) ||
+            (a->product[0] && _wcsicmp(a->product, L"Gaming Keyboard")) ||
+            (a != info && (a->feature_len >= 519 || a->output_len >= 20))) return 0;
+    }
+    return 1;
+}
+
+int octans_proto_hi75_psd(const uint8_t *buf, size_t len) {
+    /* 49D0E0 copies six bytes at offset 8. Require the complete original
+     * header and the exact Dev/kb/{2,RGB}/KB.ini Psd (ShowPower=0). */
+    static const uint8_t prefix[] = {6,0x82,1,0,1,0,6,0, 3,0,0,0,0};
+    return buf && len == 520 && !memcmp(buf, prefix, sizeof(prefix)) &&
+           (buf[13] == 0xA2 || buf[13] == 0x9B);
+}
+
+int octans_proto_hi75_cached(const octans_hid_info_t *info,
+                             const octans_hid_info_t *all, size_t count) {
+    /* Use only a PSD reply already present after the vendor app ran.
+     * Never send the driver's SetFeature(82) on this shared endpoint. */
+    if (!anonymous_by_010c(info, all, count)) return 0;
+    octans_hid_dev_t dev;
+    if (octans_hid_open(info->path, 0, 0, &dev) < 0) return 0;
+    uint8_t ids[8], buf[520];
+    size_t n = octans_hid_collect_feature_rids(&dev, ids, sizeof(ids));
+    int found = dev.feature_len == sizeof(buf) && memchr(ids, 6, n) &&
+        octans_hid_get_feature(&dev, 6, buf, sizeof(buf)) == (int)sizeof(buf) &&
+        octans_proto_hi75_psd(buf, sizeof(buf));
+    octans_hid_close(&dev);
+    return found;
+}
+
 /* #165. 5088 is shared. In particular #26 has the same strings but the
  * EVision interface on MI_01, not the three collections captured here. */
 int octans_proto_rainy75_guard(const octans_hid_info_t *info,
@@ -6171,13 +6214,10 @@ int octans_proto_should_mute_failed_wired_258a(const octans_hid_info_t *info,
         info->feature_len < 519u || info->feature_len > 520u) {
         return 0;
     }
-    /* Shared 258A:010C PID: ShowPower=0 boards (LEOBOG/AULA signature) are
-     * rejected in octans_proto_matches_iface() and never reach the 520B query.
-     * A real exact-match unit sharing 010C must stay queryable: this predicate
-     * only decides whether a failed probe joins the exponential-backoff group.
-     * Signature devices join it; exact-match devices return 0 below and are
-     * retried on the next poll instead of being muted forever. */
-    if (info->pid == 0x010Cu && is_bytech_wired_no_power_010c(info)) return 1;
+    /* #138: a failed anonymous single-endpoint query must not be repeated
+     * by the identical wildcard row. Manual refresh still bypasses backoff. */
+    if (info->pid == 0x010Cu && (is_bytech_wired_no_power_010c(info) ||
+        anonymous_by_010c(info, ifaces, iface_count))) return 1;
     /* Exact-match capable interface: never join the backoff group (retried each
      * poll); only wildcard-only failures back off. */
     if (has_exact_proto_match(info)) return 0;
@@ -7045,7 +7085,38 @@ int octans_proto_poll_aula_sc900(const proto_entry_t *e, const octans_hid_info_t
     return 1;
 }
 
-static int run_razer90_live(const proto_entry_t *e, const octans_hid_info_t *info, octans_proto_reading_t *out) {
+/* Synapse 4 DualLink uses a five-bit sequence (0..30) with a separate
+ * keyboard steering bit. Never retry on a different device's channel. */
+int octans_razer_dual_receiver(const octans_hid_info_t *info) {
+    if (!info || info->vid != 0x1532u || info->is_bluetooth || info->feature_len != 91u ||
+        info->usage_page != 1u || info->usage != 2u) return 0;
+    if (info->pid == 0x00ABu || info->pid == 0x00D7u) return info->interface_num == 0;
+    return (info->pid == 0x0290u || info->pid == 0x0296u) && info->interface_num == 2;
+}
+
+static uint8_t razer_tx(uint16_t pid) {
+    static uint8_t sequence;
+    if (sequence == 31u) sequence = 0;
+    return (uint8_t)((pid == 0x0290u || pid == 0x0296u ? 0x80u : 0u) | sequence++);
+}
+
+/* Get Multiple Device Wireless Connection Status V2. Require both
+ * identities, either order, and a connected, supported peer. */
+uint16_t octans_razer_peer_pid(uint16_t receiver, const uint8_t *buf, size_t len, uint8_t tx) {
+    if (!buf || len != 91u || buf[0] || buf[1] != 2 || buf[2] != tx ||
+        buf[3] || buf[4] || buf[5] || buf[6] < 7 || buf[6] > 80 ||
+        buf[7] != 0 || buf[8] != 0xBF || buf[9] != 2) return 0;
+    for (int i = 10; i <= 13; i += 3) {
+        int j = 23 - i;
+        if (((buf[i+1] << 8) | buf[i+2]) != receiver || buf[j] != 1) continue;
+        uint16_t peer = (uint16_t)((buf[j+1] << 8) | buf[j+2]);
+        if (receiver == 0x00ABu && (peer == 0x0290u || peer == 0x0296u)) return peer;
+        if ((receiver == 0x0290u || receiver == 0x0296u) && peer == 0x00ABu) return peer;
+    }
+    return 0;
+}
+
+static int run_razer90_live(int variant, int wired, const octans_hid_info_t *info, octans_proto_reading_t *out) {
     octans_hid_dev_t dev;
     /* Razer feature report works on dwDesiredAccess=0 handles (needed for system-exclusive 0001:0002). */
     if (octans_hid_open(info->path, info->is_system_exclusive ? 0 : 1, 0, &dev) < 0) return 0;
@@ -7053,9 +7124,13 @@ static int run_razer90_live(const proto_entry_t *e, const octans_hid_info_t *inf
     int ok = 0;
     uint8_t tx_list[3];
     int tx_cnt = 1;
-    if (e->variant == VAR_RAZER90_KB_WIRELESS) {
+    int dual = octans_razer_dual_receiver(info);
+    if (dual) {
+        tx_list[0] = 0;
+        out->kind = out->pid == 0x0290u || out->pid == 0x0296u ? OCTANS_DEV_KEYBOARD : OCTANS_DEV_MOUSE;
+    } else if (variant == VAR_RAZER90_KB_WIRELESS) {
         tx_list[0] = 0x9Fu;
-    } else if (e->variant == VAR_RAZER90_KB_WIRED) {
+    } else if (variant == VAR_RAZER90_KB_WIRED) {
         tx_list[0] = 0x3Fu;
     } else {
         /* Try modern 0x1F first, then 0x3F (Mamba/Lancehead/DA V2 Pro) and 0xFF (Viper Ult/Basilisk X) */
@@ -7079,6 +7154,7 @@ static int run_razer90_live(const proto_entry_t *e, const octans_hid_info_t *inf
             int got_no_resp = 0;
             int not_supported = 0;
             if (round > 0) Sleep(60u);
+            if (dual) tx_id = razer_tx(out->pid);
             octans_proto_build_razer90(tx_id, 0x80u, req);
             const uint8_t *send_ptr = send_90 ? (req + 1) : req;
             size_t send_len = send_90 ? 90u : 91u;
@@ -7109,7 +7185,8 @@ static int run_razer90_live(const proto_entry_t *e, const octans_hid_info_t *inf
                 ok = 1;
                 break;
             }
-            if (not_supported) break;
+            /* #107: a late success supersedes an earlier timeout in this round. */
+            if (ok || not_supported) break;
             if (!got_no_resp) break;
             if (round == 1) {
                 out->asleep = 1;
@@ -7121,17 +7198,18 @@ static int run_razer90_live(const proto_entry_t *e, const octans_hid_info_t *inf
     }
 
     if (ok && out->valid) {
+        if (dual) used_tx = razer_tx(out->pid);
         octans_proto_build_razer90(used_tx, 0x84u, req);
         const uint8_t *send_ptr = send_90 ? (req + 1) : req;
         size_t send_len = send_90 ? 90u : 91u;
         /* A cabled mouse is charging by definition, even when the firmware reports 0. */
-        int charging = (e->flags & PROTO_F_WIRED) ? 1 : 0;
+        int charging = wired ? 1 : 0;
         if (octans_hid_set_feature(&dev, send_ptr, send_len) == 0) {
             Sleep(60);
             if (octans_hid_get_feature(&dev, 0x00u, resp, flen) >= 0) {
                 uint8_t st = 0, val = 0;
                 if (octans_proto_parse_razer90_tx(resp, flen, 0x84u, used_tx, &st, &val) &&
-                    (st == 0x02u || st == 0x01u) && val != 0u) {
+                    (st == 0x02u || (!dual && st == 0x01u)) && val != 0u) {
                     charging = 1;
                 }
             }
@@ -7144,6 +7222,36 @@ static int run_razer90_live(const proto_entry_t *e, const octans_hid_info_t *inf
 
     octans_hid_close(&dev);
     return ok;
+}
+
+int octans_razer_query_peer(const octans_hid_info_t *info, octans_proto_reading_t *peer) {
+    /* #183 only. Don't add a discovery round trip to #107 or generic devices. */
+    if (!octans_razer_dual_receiver(info) || info->pid == 0x00D7u) return 0;
+    octans_hid_dev_t dev;
+    if (octans_hid_open(info->path, 0, 0, &dev) < 0) return 0;
+    uint8_t tx = razer_tx(info->pid);
+    uint8_t buf[91] = {0, 0, tx, 0, 0, 0, 80, 0, 0xBF};
+    buf[89] = octans_crc_xor(buf, 3u, 88u);
+    uint16_t pid = 0;
+    if (octans_hid_set_feature(&dev, buf, sizeof(buf)) == 0) {
+        Sleep(30u);
+        if (octans_hid_get_feature(&dev, 0, buf, sizeof(buf)) == 91)
+            pid = octans_razer_peer_pid(info->pid, buf, sizeof(buf), tx);
+    }
+    octans_hid_close(&dev);
+    if (!pid) return 0;
+    octans_reading_init(peer);
+    peer->vid = info->vid;
+    peer->pid = pid;
+    peer->conn = OCTANS_CONN_DONGLE_24G;
+    peer->poll_channel = 1;
+    wcscpy(peer->brand, L"Razer");
+    strcpy(peer->source_tag, "razer_dual");
+    wcscpy(peer->name, pid == 0x00ABu ? L"Razer Basilisk V3 Pro" :
+                       pid == 0x0290u ? L"Razer DeathStalker V2 Pro" : L"Razer DeathStalker V2 Pro Tenkeyless");
+    snprintf(peer->stable_id, sizeof(peer->stable_id), "1532:%04x:%.53s", pid, info->group_key);
+    strcpy(peer->poll_group, info->group_key);
+    return run_razer90_live(VAR_RAZER90_MOUSE, 0, info, peer) && peer->valid;
 }
 
 static int run_passive_listen_live(const proto_entry_t *e,
@@ -10878,7 +10986,7 @@ int octans_proto_query_iface_ex(const proto_entry_t *e,
     int rc = 0;
     if (e->family == FAM_RAZER90 && e->variant != VAR_RAZER_BSV2_2020 &&
         e->variant != VAR_RAZER_PA_HEADSET && e->variant != VAR_RAZER_KITTY_V3) {
-        rc = run_razer90_live(e, info, out);
+        rc = run_razer90_live(e->variant, e->flags & PROTO_F_WIRED, info, out);
     } else if (e->family == FAM_COMPX && e->tx == TX_FEATURE) {
         rc = run_compx_feature_live(e, info, ifaces, iface_count, out);
     } else if (e->variant == VAR_INDEP_EWEADN_YDX) {

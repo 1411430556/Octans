@@ -544,7 +544,19 @@ static void apply_readings(octans_merge_state_t *m,
         char key[64];
         octans_proto_reading_t canonical;
         octans_conn_kind_t vgn_conn = vgn_f1_v2_se_conn(r);
-        if (vgn_conn != OCTANS_CONN_UNKNOWN) {
+        /* #173: ATK HUB 3.2.36 lists these two CompX devices separately.
+         * The mouse's wired MI_00 is a keyboard, and the receiver doesn't
+         * include the model in its name. Keep the receiver's old pin key. */
+        if (r->vid == 0x373Bu &&
+            ((r->pid == 0x10C7u && r->conn == OCTANS_CONN_WIRED &&
+              !_wcsicmp(r->name, L"VXE R1 NK")) ||
+             (r->pid == 0x10C9u && r->conn == OCTANS_CONN_DONGLE_24G &&
+              !_wcsicmp(r->name, L"NK mouse NANO dongle")))) {
+            canonical = *r;
+            canonical.kind = OCTANS_DEV_MOUSE;
+            r = &canonical;
+            strcpy(key, "dev:373b:nkmousenanodongle");
+        } else if (vgn_conn != OCTANS_CONN_UNKNOWN) {
             canonical = *r;
             canonical.conn = vgn_conn;
             canonical.kind = OCTANS_DEV_MOUSE;

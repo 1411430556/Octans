@@ -16,6 +16,9 @@ extern "C" {
 /* ---- Pure frame builders & parsers (unit-testable without hardware) ---- */
 
 void octans_proto_build_razer90(uint8_t tx_id, uint8_t cmd_id, uint8_t out91[91]);
+int octans_razer_dual_receiver(const octans_hid_info_t *info);
+uint16_t octans_razer_peer_pid(uint16_t receiver, const uint8_t *buf, size_t len, uint8_t tx);
+int octans_razer_query_peer(const octans_hid_info_t *info, octans_proto_reading_t *peer);
 int octans_proto_parse_razer90(const uint8_t *buf,
                                size_t len,
                                uint8_t expected_cmd,
@@ -485,6 +488,9 @@ int octans_proto_parse_rainy75(const uint8_t *p, size_t len, octans_proto_readin
 int octans_proto_query_rainy75(const octans_hid_info_t *info, octans_proto_reading_t *out);
 int octans_proto_no_power_group(const octans_hid_info_t *info,
                                  const octans_hid_info_t *all, size_t count);
+int octans_proto_hi75_psd(const uint8_t *buf, size_t len);
+int octans_proto_hi75_cached(const octans_hid_info_t *info,
+                             const octans_hid_info_t *all, size_t count);
 enum { RAINY_OTHER, RAINY_HOLD, RAINY_QUERY };
 int octans_proto_rainy75_guard(const octans_hid_info_t *info,
                                const octans_hid_info_t *all, size_t count);

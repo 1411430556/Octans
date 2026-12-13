@@ -24,6 +24,14 @@ const octans_misiom_device_t *octans_misiom_match_device_path(const wchar_t *pat
 /* Build 128-byte IOCTL 0x002214D3 request payload (request_code=0x87, is_read=1). */
 void octans_misiom_build_request(uint8_t request_code, int is_read, uint8_t out128[128]);
 
+/* shengmang-misiom.sys 2.0.0.0 writes directly to the 128-byte METHOD_NEITHER
+ * buffer but completes with Information=0. Only trust the battery echo on
+ * success, never an untouched zero-filled buffer or an explicit short read. */
+static inline size_t octans_misiom_reply_size(const uint8_t resp[128], size_t returned) {
+    if (returned > 128u) return 0u;
+    return !returned && resp[0] == 0x87u ? 2u : returned;
+}
+
 /* Parse Misiom xmosctl battery reply:
  * - [0]=0x00, [1]=0x00 => offline (returns 1, out->offline=1)
  * - [0]=0x87, [1]=1..100 => valid battery (returns 1, out->valid=1)

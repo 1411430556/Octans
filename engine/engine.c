@@ -66,7 +66,7 @@ struct octans_engine {
     octans_config_t cfg;
     octans_hotplug_snapshot_t hotplug;
     octans_hid_info_t ifaces[OCTANS_MAX_HID_IFACES];
-    uint8_t fa09_policy[OCTANS_MAX_HID_IFACES];
+    uint8_t keyboard_policy[OCTANS_MAX_HID_IFACES];
     char dead_fa09_groups[OCTANS_MAX_DEVICES][64];
     uint64_t dead_fa09_next_ms[OCTANS_MAX_DEVICES];
     uint8_t dead_fa09_fails[OCTANS_MAX_DEVICES];
@@ -732,7 +732,14 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         octans_broad_cache_clear(&eng->broad_cache);
         dead_group_prune_absent(eng, eng->dead_fa09_groups, eng->dead_fa09_next_ms, eng->dead_fa09_fails);
         dead_group_prune_absent(eng, eng->dead_wired_258a_groups, eng->dead_wired_next_ms, eng->dead_wired_fails);
-        octans_proto_classify_fa09(eng->ifaces, eng->iface_count, eng->fa09_policy);
+        octans_proto_classify_fa09(eng->ifaces, eng->iface_count, eng->keyboard_policy);
+        for (size_t i = 0; i < eng->iface_count; ++i) {
+            const octans_hid_info_t *info = eng->ifaces+i;
+            if (!octans_proto_hi75_cached(info, eng->ifaces, eng->iface_count)) continue;
+            for (size_t k = 0; k < eng->iface_count; ++k)
+                if (!strcmp(info->group_key, eng->ifaces[k].group_key))
+                    eng->keyboard_policy[k] = FA09_SKIP;
+        }
         octans_proto_hecate_g5_max_wake_sync(eng->ifaces, eng->iface_count);
         if (eng->cfg.debug_log) {
             fprintf(stderr, "[octans] enumerated %zu HID interface(s)\n", eng->iface_count);
@@ -756,6 +763,16 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         unsigned channel = info->vid == 0x0B05u && info->pid == 0x1ACEu ? info->usage_page : 0;
         if (octans_merge_deferred(schedule, info->group_key, channel)) {
             group_hit[i] = 1;
+            /* A paired keyboard and mouse can have different polling intervals. */
+            if (rcount < 64 && octans_razer_dual_receiver(info)) {
+                for (size_t k = 0; k < OCTANS_MAX_DEVICES; ++k) {
+                    const octans_device_slot_t *s = &eng->merge.slots[k];
+                    if (!s->in_use || s->poll_deferred || s->poll_channel[0] != 1 ||
+                        strcmp(s->poll_group[0], info->group_key)) continue;
+                    if (octans_razer_query_peer(info, &readings[rcount])) ++rcount;
+                    break;
+                }
+            }
             /* Keep passive input readers alive without issuing a request. */
             for (size_t k = 0; k < OCTANS_MAX_DEVICES; ++k) {
                 if (!wcscmp(eng->sc900_sessions[k].path, info->path)) eng->sc900_sessions[k].seen = 1;
@@ -775,7 +792,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         /* #39: every Output write on this receiver can turn the keyboard lights on.
          * #132/#138: failed 3554:FA09 / wired 258A probes back off exponentially
          * (30s..5min) instead of staying muted forever; manual refresh always retries now. */
-        if (eng->fa09_policy[i] == FA09_SKIP ||
+        if (eng->keyboard_policy[i] == FA09_SKIP ||
             octans_proto_no_power_group(info, eng->ifaces, eng->iface_count) ||
             (!manual && dead_group_muted(eng->dead_fa09_groups, eng->dead_fa09_next_ms,
                                           eng->ifaces[i].group_key, poll_now_ms)) ||
@@ -864,7 +881,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
             int is_wob = g_protocols[p].variant == VAR_KB_WOB_RAINY75V2 &&
                          info->pid == 0x3071u && info->interface_num == 2 &&
                          info->input_len == 257u && info->output_len == 257u;
-            int is_by_fa09 = eng->fa09_policy[i] == FA09_MONKA &&
+            int is_by_fa09 = eng->keyboard_policy[i] == FA09_MONKA &&
                              g_protocols[p].variant == VAR_KB_MCHOSE_BY;
             int is_barracuda = (g_protocols[p].variant == VAR_RAZER_BARRACUDA_X_RACE);
             int ok = 0;
@@ -904,11 +921,27 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
                     } else {
                         fa09_failed[i] = 1;
                     }
+                } else if (ok && info->vid == 0x258A && info->pid == 0x010C) {
+                    dead_group_remove(eng->dead_wired_258a_groups, eng->dead_wired_next_ms,
+                                      eng->dead_wired_fails, info->group_key);
                 } else if (!ok && (g_protocols[p].flags & PROTO_F_WIRED) &&
                            g_protocols[p].variant == VAR_KB_MCHOSE_BY &&
                            octans_proto_should_mute_failed_wired_258a(info, eng->ifaces, eng->iface_count)) {
-                    dead_group_add(eng->dead_wired_258a_groups, eng->dead_wired_next_ms,
-                                   eng->dead_wired_fails, info->group_key, GetTickCount64());
+                    /* A previously working anonymous 010C may just be busy.
+                     * Suppress the duplicate this pass, not its next poll. */
+                    int known = 0;
+                    if (info->pid == 0x010C) {
+                        for (size_t k = 0; k < OCTANS_MAX_DEVICES; ++k) {
+                            const octans_device_slot_t *slot = eng->merge.slots+k;
+                            if (slot->in_use && !strcmp(slot->poll_group[1], info->group_key)) {
+                                known = 1;
+                                break;
+                            }
+                        }
+                    }
+                    if (!known)
+                        dead_group_add(eng->dead_wired_258a_groups, eng->dead_wired_next_ms,
+                                       eng->dead_wired_fails, info->group_key, GetTickCount64());
                     for (size_t k = 0; k < eng->iface_count; ++k) {
                         if (strcmp(eng->ifaces[k].group_key, info->group_key) == 0) {
                             group_hit[k] = 1;
@@ -924,7 +957,8 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
             if (!ok && !is_rapoo_events && !is_wob && !is_v4 && !is_sc900 && !is_w8k && !is_by_fa09 && !is_barracuda && !is_incott_wireless_feature) continue;
             if (ok) {
                 /* Refine mouse/keyboard kind on generic wildcard rows using sibling HID collections & product string */
-                if (is_wild &&
+                int dual_razer = g_protocols[p].variant == VAR_RAZER90_MOUSE && octans_razer_dual_receiver(info);
+                if (is_wild && !dual_razer &&
                     (r.kind == OCTANS_DEV_MOUSE || r.kind == OCTANS_DEV_KEYBOARD ||
                      r.kind == OCTANS_DEV_UNKNOWN || r.kind == OCTANS_DEV_OTHER)) {
                     octans_device_kind_t inferred = octans_infer_kind_from_group(info, eng->ifaces, eng->iface_count);
@@ -942,6 +976,9 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
                 strcpy(r.poll_group, info->group_key);
                 if (info->vid == 0x0B05u && info->pid == 0x1ACEu) r.poll_channel = info->usage_page;
                 readings[rcount++] = r;
+                if (dual_razer && rcount < 64 && !octans_merge_deferred(schedule, info->group_key, 1) &&
+                    octans_razer_query_peer(info, &readings[rcount]))
+                    ++rcount;
             }
             /* The SC900's siblings should skip discovery probes even while its first report is pending. */
             if (info->vid == 0x0B05u && info->pid == 0x1ACEu) {

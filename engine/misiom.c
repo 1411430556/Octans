@@ -2,7 +2,7 @@
  * Verified by reverse-engineering O HUB-win-1.1.1-x64.exe (shengmang-misiom.inf,
  * windowsUsbControl.js, usbDevice.js) and the misiom.cn managed headphone catalog:
  *   - Discovers \xmosctl interfaces under KSCATEGORY_AUDIO ({6994AD04-...})
- *     or fallback DEVICE_CONTROL_INTERFACE_GUID ({508882E4-...})
+ *     or fallback KSCATEGORY_DEVICECONTROL ({50894FA4-...})
  *   - Sends 128-byte packet via DeviceIoControl(IOCTL 0x002214D3) with
  *     LE32 header {23, 67, 23, 0x87, 0, 0, 1} at offsets 0/4/8/12/24
  *   - Reply: [0]=0x87, [1]=1..100 battery %; [0]=0x00, [1]=0x00 headset offline */
@@ -23,7 +23,7 @@ static const GUID kMisiomAudioInterfaceGuid = {
 };
 
 static const GUID kMisiomDeviceControlGuid = {
-    0x508882E4u, 0x9206u, 0x4A91u, {0x87u, 0x28u, 0xCFu, 0x6Fu, 0x26u, 0x8Fu, 0x27u, 0x1Du}
+    0x50894FA4u, 0x9206u, 0x4A91u, {0x87u, 0x28u, 0xCFu, 0x6Fu, 0x26u, 0x8Fu, 0x27u, 0x1Du}
 };
 
 static const octans_misiom_device_t kMisiomWirelessDevices[] = {
@@ -83,14 +83,14 @@ const octans_misiom_device_t *octans_misiom_match_device_path(const wchar_t *pat
         return NULL;
     }
 
-    const wchar_t *pid_pos = find_substr_ci_w(vid_pos + 8, L"&pid_");
+    const wchar_t *pid_pos = vid_pos + 8;
     uint16_t pid = 0;
-    if (!pid_pos || wcslen(pid_pos) < 9u || !parse_u16_hex4_w(pid_pos + 5, &pid)) {
+    if (_wcsnicmp(pid_pos, L"&pid_", 5) || !parse_u16_hex4_w(pid_pos + 5, &pid)) {
         return NULL;
     }
 
-    const wchar_t *mi_pos = find_substr_ci_w(pid_pos + 9, L"&mi_");
-    if (!mi_pos || wcslen(mi_pos) < 6u) {
+    const wchar_t *mi_pos = pid_pos + 9;
+    if (_wcsnicmp(mi_pos, L"&mi_", 4) || wcslen(mi_pos) < 6u || mi_pos[6] != L'#') {
         return NULL;
     }
     int hi = hex_nibble_w(mi_pos[4]);
@@ -310,12 +310,13 @@ static int query_misiom_path(const octans_misiom_device_t *dev, const wchar_t *p
             break;
         }
 
+        size_t len = octans_misiom_reply_size(resp, returned);
         octans_reading_init(out);
-        if (octans_misiom_parse_battery(resp, (size_t)returned, out)) {
+        if (octans_misiom_parse_battery(resp, len, out)) {
             ok = 1;
             break;
         }
-        if (returned >= 2u && resp[0] == 0x87u && resp[1] == 0x00u && attempt == 0) {
+        if (len >= 2u && resp[0] == 0x87u && resp[1] == 0x00u && attempt == 0) {
             /* Brief not-ready state reported by headset firmware right after wake/attach */
             Sleep(60);
             continue;

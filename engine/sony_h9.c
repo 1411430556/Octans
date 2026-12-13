@@ -13,11 +13,13 @@
 /* Sony vendor events carry an 8-bit sum from the vendor ID through the payload.
  * Search across unrelated messages, including a partial frame at either end. */
 static const uint8_t *find_event(const uint8_t *p, size_t n, uint8_t type,
-                                 uint8_t id, uint8_t length) {
+                                 uint8_t id, uint8_t length, uint8_t transaction) {
     for (; n >= length; ++p, --n) {
         if (p[0] == 4 && p[1] == 0xff && p[2] == length - 3 && p[3] == 0 &&
             p[4] == 0x96 && p[5] == 0xc3 && p[6] == type && p[7] == id &&
-            (id == 2 || (p[8] == 0x10 && p[9] == 1 && p[10] == 0 && p[11] <= 1)) &&
+            ((p[8] == 0x10 && p[10] == 0 && (p[9] == 1 || p[9] == transaction)) ||
+             (id == 4 && p[8] == 0xa0)) &&
+            (id == 2 || p[11] <= 1) &&
             (id != 4 || p[12] <= 100) &&
             octans_crc_sum_range(p, 4, length - 2) == p[length - 1]) return p;
     }
@@ -25,13 +27,14 @@ static const uint8_t *find_event(const uint8_t *p, size_t n, uint8_t type,
 }
 
 int octans_h9_connected(const uint8_t *data, size_t len) {
-    const uint8_t *p = data ? find_event(data, len, 0x12, 1, 13) : NULL;
+    const uint8_t *p = data ? find_event(data, len, 0x12, 1, 13, 1) : NULL;
     return p ? p[11] : -1;
 }
 
-int octans_h9_parse(const uint8_t *data, size_t len, octans_proto_reading_t *out) {
+static int parse_battery(const uint8_t *data, size_t len, uint8_t transaction,
+                         octans_proto_reading_t *out) {
     if (!data || !out) return 0;
-    const uint8_t *p = find_event(data, len, 0x14, 4, 14);
+    const uint8_t *p = find_event(data, len, 0x14, 4, 14, transaction);
     if (!p) return 0;
     octans_reading_init(out);
     out->vid = 0x054c;
@@ -50,8 +53,13 @@ int octans_h9_parse(const uint8_t *data, size_t len, octans_proto_reading_t *out
     return 1;
 }
 
-static int exchange(HANDLE port, uint8_t command, uint8_t id, octans_proto_reading_t *out) {
-    uint8_t request[] = {1, 0, 0xfc, 8, 0x96, 0xc3, command, id, 1, 1, 0, 0};
+int octans_h9_parse(const uint8_t *data, size_t len, octans_proto_reading_t *out) {
+    return parse_battery(data, len, 2, out);
+}
+
+static int exchange(HANDLE port, uint8_t command, uint8_t id, uint8_t transaction,
+                    octans_proto_reading_t *out) {
+    uint8_t request[] = {1, 0, 0xfc, 8, 0x96, 0xc3, command, id, 1, transaction, 0, 0};
     request[11] = octans_crc_sum_range(request, 4, 10);
     DWORD sent;
     if (octans_hid_paused() || !WriteFile(port, request, sizeof(request), &sent, NULL) || sent != sizeof(request)) return -1;
@@ -71,8 +79,8 @@ static int exchange(HANDLE port, uint8_t command, uint8_t id, octans_proto_readi
             int connected = octans_h9_connected(buf, used);
             if (connected >= 0) return connected;
         } else if (id == 4) {
-            if (octans_h9_parse(buf, used, out)) return 1;
-        } else if (find_event(buf, used, 0x14, 2, 18)) {
+            if (parse_battery(buf, used, transaction, out)) return 1;
+        } else if (find_event(buf, used, 0x14, 2, 18, 1)) {
             return 1;
         }
     } while (GetTickCount64() < deadline);
@@ -100,12 +108,15 @@ static int query_port_baud(HANDLE port, DWORD baud, octans_proto_reading_t *out,
     if (SetCommState(port, &dcb) && SetCommTimeouts(port, &timeouts) &&
         PurgeComm(port, PURGE_RXCLEAR | PURGE_TXCLEAR)) {
         Sleep(250);
-        int link = exchange(port, 0x21, 1, out);
+        int link = exchange(port, 0x21, 1, 1, out);
         if (link >= 0) *out_responded = 1;
         if (link == 1) {
-            (void)exchange(port, 0x41, 2, out);
-            ok = (exchange(port, 0x41, 4, out) == 1);
-            if (!ok) ok = (exchange(port, 0x41, 4, out) == 1);
+            (void)exchange(port, 0x41, 2, 1, out);
+            /* INZONE Hub increments the transaction per event ID on retry.
+             * A delayed first reply or a BATTERY_INFO active notification
+             * can also complete this read after the port was purged. */
+            ok = (exchange(port, 0x41, 4, 1, out) == 1);
+            if (!ok) ok = (exchange(port, 0x41, 4, 2, out) == 1);
         }
     }
     return ok;
