@@ -47,6 +47,7 @@ static constexpr UINT WM_APP_TASKBAR_STATE_CHANGED = WM_APP + 17;
 static constexpr UINT WM_APP_TASKBAR_PROBE_DONE    = WM_APP + 18;
 static constexpr UINT WM_APP_DIAG_READY            = WM_APP + 19;
 static constexpr UINT WM_APP_SETTINGS_CONTENT     = WM_APP + 20;
+static constexpr UINT WM_APP_DISMISS_FOR_PANEL    = WM_APP + 21;
 
 enum BatteryDisplayMode : uint8_t {
     DISPLAY_MODE_TRAY_ONLY    = 0, /* System tray only (default) */
@@ -301,15 +302,8 @@ static inline void DisableWindowIme(HWND hwnd) {
     }
 }
 
-/* Ask Windows memory manager to trim cold working-set pages while Octans rests silently in the tray. */
-static inline void TrimIdleWorkingSet() {
-    SetProcessWorkingSetSizeEx(
-        GetCurrentProcess(),
-        static_cast<SIZE_T>(-1),
-        static_cast<SIZE_T>(-1),
-        0
-    );
-}
+/* Coalesce UI teardown on the host window, including nested popups. */
+void ScheduleIdleCleanup(UINT delay_ms = 1200u);
 
 /* Optional internal hook for standalone demo_main.cpp (never exposed in octans_ui_api.h). */
 struct DemoMenuHooks {
@@ -329,6 +323,10 @@ enum CapsuleAnchor : uint8_t {
     ANCHOR_AUTO, ANCHOR_CUSTOM, ANCHOR_FIRST, ANCHOR_BEFORE_APPS, ANCHOR_AFTER_APPS, ANCHOR_LAST
 };
 
+constexpr int kMinCapsuleGap = -5;
+constexpr int kDefaultCapsuleGap = 2;
+constexpr int kMaxCapsuleGap = 12;
+
 struct DisplayPrefs {
     BatteryDisplayMode display_mode = DISPLAY_MODE_TRAY_ONLY;
     wchar_t taskbar_display[CCHDEVICENAME] = {};
@@ -337,6 +335,7 @@ struct DisplayPrefs {
     bool capsule_numbers = true;
     bool capsule_bold = false;
     bool capsule_background = true;
+    int capsule_gap = kDefaultCapsuleGap;
     int capsule_roundness = 100;
     int capsule_transparency = 0;
     ThemeMode theme_mode = THEME_MODE_SYSTEM;
@@ -347,7 +346,8 @@ struct DisplayPrefs {
 enum DisplayField : unsigned {
     DISP_MODE = 1, DISP_SCREEN = 2, DISP_POSITION = 4, DISP_NUMBERS = 8,
     DISP_BOLD = 16, DISP_BACKGROUND = 32, DISP_ROUNDNESS = 64, DISP_TRANSPARENCY = 128,
-    DISP_THEME = 256, DISP_INK = 512, DISP_ALL = 1023, DISP_POLL = 1024
+    DISP_THEME = 256, DISP_INK = 512, DISP_POLL = 1024, DISP_GAP = 2048,
+    DISP_ALL = 1023 | DISP_GAP // Poll intervals are stored separately.
 };
 
 struct DeviceDisplay {

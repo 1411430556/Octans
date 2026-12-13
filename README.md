@@ -17,7 +17,7 @@
   ·
   <a href="README_EN.md">English</a>
   ·
-  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.10/Octans-Setup-v2.1.10.exe"><b>国内高速下载</b></a>
+  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.11/Octans-Setup-v2.1.11.exe"><b>国内高速下载</b></a>
   ·
   <a href="https://github.com/s0ng1v/Octans/releases/latest"><b>GitHub Releases</b></a>
   ·
@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.10/Octans-Setup-v2.1.10.exe"><img alt="Download v2.1.10" src="https://img.shields.io/badge/download-v2.1.10-E05D44"></a>
+  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.11/Octans-Setup-v2.1.11.exe"><img alt="Download v2.1.11" src="https://img.shields.io/badge/download-v2.1.11-E05D44"></a>
   <a href="https://github.com/s0ng1v/Octans/releases"><img alt="Total Downloads" src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/s0ng1v/Octans/badges/downloads-en.json"></a>
   <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-007EC6"></a>
   <img alt="Platform Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%2F11-007EC6">
@@ -57,20 +57,20 @@
 
 ## 下载与安装
 
-推荐直接下载安装程序 **`Octans-Setup-v2.1.10.exe`**，双击一键完成安装（自动配置开机静默启动并支持 Windows 系统标准卸载）：
+推荐直接下载安装程序 **`Octans-Setup-v2.1.11.exe`**，双击一键完成安装（自动配置开机静默启动并支持 Windows 系统标准卸载）：
 
 | 下载通道 | 说明 | 地址 |
 |---|---|---|
-| **国内高速下载（推荐）** | AtomGit 官方 CDN 免登录直下，国内网络流畅 | [直接下载 Octans-Setup-v2.1.10.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.10/Octans-Setup-v2.1.10.exe) · [全部版本](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
-| **GitHub 官方发布** | 全球主发布页与完整版本归档 | [直接下载 Octans-Setup-v2.1.10.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.10/Octans-Setup-v2.1.10.exe) · [Releases 页面](https://github.com/s0ng1v/Octans/releases/latest) |
+| **国内高速下载（推荐）** | AtomGit 官方 CDN 免登录直下，国内网络流畅 | [直接下载 Octans-Setup-v2.1.11.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.11/Octans-Setup-v2.1.11.exe) · [全部版本](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
+| **GitHub 官方发布** | 全球主发布页与完整版本归档 | [直接下载 Octans-Setup-v2.1.11.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.11/Octans-Setup-v2.1.11.exe) · [Releases 页面](https://github.com/s0ng1v/Octans/releases/latest) |
 
-安装包 **2.53 MiB**（2,651,508 字节），主程序 **810 KiB**，CLI **287.5 KiB**。
+安装包 **2.53 MiB**（2,652,680 字节），主程序 **811.5 KiB**，CLI **287.5 KiB**。
 
 > **使用提示**：
 > 1. 首次安装运行后，若任务栏图标被系统折叠进右下角 `^` 箭头内，直接将其拖出到任务栏即可永久常驻显示。
 > 2. 右键设备卡片、托盘图标或任务栏胶囊，可重命名或切换主题、图标、样式和大小。在「设备设置」中调整低电量警告、电量轮询间隔（默认 15 秒）和显示位置。
 > 3. 点击面板右上角「…」→「全局设置」管理自启、更新检查和界面语言。重新选择全局主题或轮询间隔时，所有设备仅同步这一项。也可在「关于 Octans」中手动检查更新，安装前自动校验 SHA-256。
-> 4. 任务栏胶囊可放在两端或应用图标两侧，也可自定义位置、背景透明度、圆角和电量数字。使用 Nebula 样式时，图标颜色可跟随主题或固定为白色。
+> 4. 任务栏胶囊可放在两端或应用图标两侧，也可自定义位置、背景透明度、圆角和电量数字。开启电量数字后，在全局或设备设置中拖动「图文间距」即可实时预览。使用 Nebula 样式时，图标颜色可跟随主题或固定为白色。
 > 5. 在**全局设置 → AI 适配助手**中填写厂商、型号和连接方式，可一次添加多台设备。Octans 在本机只读检测，不会自动上传。核对脱敏诊断后，点击「复制提示词」将完整内容交给编程 Agent。长报告分页预览，复制时包含所有页面。
 > 6. 在**设置 → 工单**中可申请适配新设备、反馈 Bug 或提出建议。按提示在 GitHub 确认并提交，如需附上诊断，请将复制的内容粘贴到工单中。
 > 7. 如需单独采集诊断，先连好外设，在 Windows 开始菜单打开「Octans 设备诊断 (Diagnostics)」，也可双击安装目录的 `Octans-Diagnostics.cmd`。记事本打开后，按 Ctrl+A、Ctrl+C，再回到 Issue 按 Ctrl+V。
@@ -111,7 +111,7 @@
 ### 技术实现与极致轻量设计
 
 - **纯原生零依赖**：后端协议引擎采用纯 C11，界面采用 Win32 + Direct2D / DirectWrite 轻量软件渲染（彻底避免常驻加载 D3D11 / GPU 驱动模块，同时对非输入窗口解绑 IME 防止输入法 DLL 注入）；无 Electron / Chromium / WebView2 / .NET / `libstdc++` 运行时依赖。
-- **超小体积**：桌面主程序 `Octans.exe` 仅约 **810 KiB**，独立命令行工具 `octans-cli.exe` 仅约 **287.5 KiB**。
+- **超小体积**：桌面主程序 `Octans.exe` 仅约 **811.5 KiB**，独立命令行工具 `octans-cli.exe` 仅约 **287.5 KiB**。
 - **按需释放与零静态网络导入**：面板关闭后自动释放离屏缓冲并触发工作集回收；PE 导入表零网络 DLL 静态依赖，仅在检查或下载更新时按需动态加载 `winhttp.dll` 与 `bcrypt.dll` 并在完成后立即卸载。
 
 ### 目录结构
@@ -136,7 +136,7 @@ tests/      协议解析、混淆表匹配、多端去重与 ABI 单元测试（
 # 一键编译命令行工具、运行 5513 项单元测试断言并构建 build\Octans.exe
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-# 一键构建并打包为 Windows 安装程序（输出 dist\Octans-Setup-v2.1.10.exe）
+# 一键构建并打包为 Windows 安装程序（输出 dist\Octans-Setup-v2.1.11.exe）
 powershell -ExecutionPolicy Bypass -File .\installer\package.ps1
 
 # 单独编译并预览无硬件 UI Demo

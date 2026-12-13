@@ -36,6 +36,7 @@ enum SettingsHit : int {
     SET_HIT_CAPSULE_SLIDER,
     SET_HIT_NUMBERS,
     SET_HIT_BOLD,
+    SET_HIT_GAP,
     SET_HIT_BACKGROUND,
     SET_HIT_RADIUS,
     SET_HIT_TRANSPARENCY,
@@ -63,7 +64,6 @@ struct SettingsState {
     struct Transition {
         float from = 0, to = -1, elapsed = 0;
     } details, numbers, background, position, nebula;
-    bool drag_transparency = false;
     DisplayPrefs prefs;
     HWND hwnd = nullptr;
     HWND owner = nullptr;
@@ -108,7 +108,8 @@ struct SettingsState {
     bool keyboard_focus = false;
     int wheel_delta = 0;
     int drag_position = -1;
-    int drag_radius = -1;
+    int drag_hit = SET_HIT_NONE;
+    int drag_value = kNoSliderValue;
     float background_pos = 1;
     float close_ht = 0.0f;
     ThemeSelector theme;
@@ -129,7 +130,7 @@ struct SettingsState {
     D2D1_RECT_F rc_taskbar_monitor = {};
     D2D1_RECT_F rc_poll_interval = {};
     D2D1_RECT_F rc_lang_card = {};
-    D2D1_RECT_F rc_details = {}, rc_mode_track = {}, rc_numbers = {}, rc_bold = {};
+    D2D1_RECT_F rc_details = {}, rc_mode_track = {}, rc_numbers = {}, rc_bold = {}, rc_gap = {};
     D2D1_RECT_F rc_agent_row = {};
     D2D1_RECT_F rc_feedback_row = {};
 
@@ -171,7 +172,7 @@ static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
     const float w = (s.id[0] ? DeviceMenuWidth : GlobalSettingsWidth) * s.width_scale;
     s.logical_w = w;
 
-    const bool compact = max_logical_h > 0 && max_logical_h < (s.id[0] ? 620 : 908);
+    const bool compact = max_logical_h > 0 && max_logical_h < (s.id[0] ? 652 : 940);
 
     float header_h = compact ? 38.0f : 46.0f;
     float close_sz = compact ? 24.0f : 28.0f;
@@ -212,10 +213,12 @@ static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
     s.rc_display_mode = MakeRect(card_l + 4, mode_y + 3, card_r - 4, mode_y + theme_h - 3);
     s.rc_mode_track = MakeRect(tr_l, mode_y + (compact ? 22 : 26), tr_r, s.rc_display_mode.bottom - 2);
     const float small = compact ? 32 : 38;
-    const float slider = (compact ? 26 : 32) * s.fixed_pos;
+    const float option_h = compact ? 26 : 32;
+    const float slider = option_h * s.fixed_pos;
     const float top = mode_y + theme_h + 2;
-    const float radius_h = (compact ? 26 : 32) * s.background_pos;
-    const float height = dropdown * 2 + small * (2 + s.numbers_pos) + slider + 2 * radius_h;
+    const float radius_h = option_h * s.background_pos;
+    const float digits_h = (small + option_h) * s.numbers_pos;
+    const float height = dropdown * 2 + small * 2 + digits_h + slider + 2 * radius_h;
     s.rc_details = MakeRect(16, top, w - 16, top + height * s.expanded);
     auto detail = [&](float y0, float h) { return MakeRect(19, y0 + 3, w - 19, y0 + h - 3); };
     s.rc_taskbar_monitor = detail(top, dropdown);
@@ -224,7 +227,9 @@ static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
     s.rc_slider = MakeRect(22, sy, w - 22, sy + slider);
     s.rc_numbers = detail(sy + slider, small);
     s.rc_bold = detail(sy + slider + small, small);
-    const float bg_y = sy + slider + small * (1 + s.numbers_pos);
+    const float gap_y = s.rc_bold.bottom + 3;
+    s.rc_gap = MakeRect(22, gap_y, w - 22, gap_y + option_h);
+    const float bg_y = sy + slider + small + digits_h;
     s.rc_background = detail(bg_y, small);
     s.rc_radius = MakeRect(22, bg_y + small, w - 22, bg_y + small + radius_h);
     s.rc_transparency = MakeRect(22, s.rc_radius.bottom, w - 22, s.rc_radius.bottom + radius_h);
@@ -295,13 +300,31 @@ static bool EnsureSettingsResources(SettingsState &s) {
 static float SliderLeft(const SettingsState &s) { return s.rc_slider.left + 8.0f; }
 static float SliderRight(const SettingsState &s) { return s.rc_slider.right - 50.0f; }
 
-static float RadiusLeft(const SettingsState &s) {
+static unsigned OptionField(int hit) {
+    switch (hit) {
+        case SET_HIT_GAP: return DISP_GAP;
+        case SET_HIT_RADIUS: return DISP_ROUNDNESS;
+        case SET_HIT_TRANSPARENCY: return DISP_TRANSPARENCY;
+        default: return 0;
+    }
+}
+
+static int &OptionValue(DisplayPrefs &prefs, int hit) {
+    if (hit == SET_HIT_GAP) return prefs.capsule_gap;
+    return hit == SET_HIT_RADIUS ? prefs.capsule_roundness : prefs.capsule_transparency;
+}
+
+static int OptionMin(int hit) { return hit == SET_HIT_GAP ? kMinCapsuleGap : 0; }
+static int OptionMax(int hit) { return hit == SET_HIT_GAP ? kMaxCapsuleGap : 100; }
+
+static float OptionLeft(const SettingsState &s) {
     const auto lang = GetState().language;
     return s.rc_radius.left + (lang == UI_LANG_EN || lang == UI_LANG_RU ? 90.f : 65.f);
 }
-static int RadiusAt(const SettingsState &s, float x) {
-    const float t = (x - RadiusLeft(s)) / (SliderRight(s) - RadiusLeft(s));
-    return static_cast<int>(ClampF(t, 0, 1) * 100 + 0.5f);
+static int OptionAt(const SettingsState &s, float x) {
+    const float t = (x - OptionLeft(s)) / (SliderRight(s) - OptionLeft(s));
+    const int lo = OptionMin(s.drag_hit);
+    return lo + static_cast<int>(ClampF(t, 0, 1) * (OptionMax(s.drag_hit) - lo) + 0.5f);
 }
 
 static int SliderPosition(const SettingsState &s, float x) {
@@ -780,7 +803,7 @@ static int ShowSettingsDropdown(
     d.d2d_factory.Reset();
     DestroyWindow(hwnd);
 
-    if (outside) {
+    if (outside && !s.close_parent_chain) {
         HWND next = GetForegroundWindow();
         s.close_parent_chain = !next || (next != s.owner && next != PanelGetHwnd() && next != s.hwnd);
     }
@@ -1382,19 +1405,6 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                 line(s.rc_anchor.top - 3);
                 draw_dropdown_row(s.rc_anchor, SET_HIT_ANCHOR, Tr(STR_CAPSULE_ANCHOR),
                                   Tr(kAnchorNames[s.prefs.capsule_anchor]));
-                line(s.rc_numbers.top - 3);
-                draw_switch_row(s.rc_numbers, SET_HIT_NUMBERS, Tr(STR_CAPSULE_NUMBERS), nullptr, s.numbers_pos);
-                if (s.numbers_pos > 0) {
-                    auto clip = s.rc_details;
-                    clip.bottom = s.rc_background.top - 3;
-                    rt->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
-                    line(s.rc_bold.top - 3);
-                    draw_switch_row(s.rc_bold, SET_HIT_BOLD, Tr(STR_CAPSULE_BOLD), nullptr, s.bold_pos);
-                    rt->PopAxisAlignedClip();
-                }
-                line(s.rc_background.top - 3);
-                draw_switch_row(s.rc_background, SET_HIT_BACKGROUND, Tr(STR_CAPSULE_BG), nullptr, s.background_pos);
-
                 auto draw_slider = [&](const D2D1_RECT_F &r, int hit, float left, float fraction, const wchar_t *text) {
                     rt->PushAxisAlignedClip(r, D2D1_ANTIALIAS_MODE_ALIASED);
                     if (s.keyboard_focus && s.focused_hit == hit) {
@@ -1409,7 +1419,7 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                     b->SetColor(accent);
                     rt->DrawLine(MakePt(left, cy), MakePt(thumb, cy), b.Get(), 4.0f, s.round_stroke.Get());
                     const bool dragging = hit == SET_HIT_CAPSULE_SLIDER ? s.drag_position >= 0 :
-                        s.drag_radius >= 0 && (hit == SET_HIT_TRANSPARENCY) == s.drag_transparency;
+                        s.drag_hit == hit;
                     const float radius = dragging || s.hover_zone == hit ? 7 : 6;
                     rt->FillEllipse(MakeEllipse(thumb, cy, radius, radius), b.Get());
                     b->SetColor(HexColor(0xFFFFFF, 1.0f));
@@ -1420,6 +1430,29 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                     rt->PopAxisAlignedClip();
                 };
                 wchar_t text[12] = {};
+                auto option = [&](const D2D1_RECT_F &r, int hit, const wchar_t *caption) {
+                    const int value = s.drag_hit == hit ? s.drag_value : OptionValue(s.prefs, hit);
+                    b->SetColor(pal.text_secondary);
+                    rt->DrawText(caption, static_cast<UINT32>(wcslen(caption)), s.fmt_sub.Get(),
+                                 MakeRect(r.left + 2, r.top, OptionLeft(s) - 5, r.bottom), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    _snwprintf(text, ARRAYSIZE(text) - 1, hit == SET_HIT_GAP ? L"%d px" : L"%d%%", value);
+                    const int lo = OptionMin(hit);
+                    draw_slider(r, hit, OptionLeft(s), static_cast<float>(value - lo) / (OptionMax(hit) - lo), text);
+                };
+                line(s.rc_numbers.top - 3);
+                draw_switch_row(s.rc_numbers, SET_HIT_NUMBERS, Tr(STR_CAPSULE_NUMBERS), nullptr, s.numbers_pos);
+                if (s.numbers_pos > 0) {
+                    auto clip = s.rc_details;
+                    clip.bottom = s.rc_background.top - 3;
+                    rt->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
+                    line(s.rc_bold.top - 3);
+                    draw_switch_row(s.rc_bold, SET_HIT_BOLD, Tr(STR_CAPSULE_BOLD), nullptr, s.bold_pos);
+                    option(s.rc_gap, SET_HIT_GAP, Tr(STR_CAPSULE_GAP));
+                    rt->PopAxisAlignedClip();
+                }
+                line(s.rc_background.top - 3);
+                draw_switch_row(s.rc_background, SET_HIT_BACKGROUND, Tr(STR_CAPSULE_BG), nullptr, s.background_pos);
+
                 if (s.fixed_pos > 0) {
                     const auto travel = GetTaskbarTravel(s.drag_position >= 0 ? s.drag_position : s.prefs.capsule_position, s.id);
                     const float fraction = travel.last ? static_cast<float>(travel.index) / travel.last : 0;
@@ -1430,17 +1463,8 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                     draw_slider(s.rc_slider, SET_HIT_CAPSULE_SLIDER, SliderLeft(s), fraction, text);
                 }
                 if (s.background_pos > 0) {
-                    auto option = [&](const D2D1_RECT_F &r, int hit, const wchar_t *caption, int saved) {
-                        const int value = s.drag_radius >= 0 && (hit == SET_HIT_TRANSPARENCY) == s.drag_transparency
-                            ? s.drag_radius : saved;
-                        b->SetColor(pal.text_secondary);
-                        rt->DrawText(caption, static_cast<UINT32>(wcslen(caption)), s.fmt_sub.Get(),
-                                     MakeRect(r.left + 2, r.top, RadiusLeft(s) - 5, r.bottom), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                        _snwprintf(text, ARRAYSIZE(text) - 1, L"%d%%", value);
-                        draw_slider(r, hit, RadiusLeft(s), value * 0.01f, text);
-                    };
-                    option(s.rc_radius, SET_HIT_RADIUS, Tr(STR_CAPSULE_RADIUS), s.prefs.capsule_roundness);
-                    option(s.rc_transparency, SET_HIT_TRANSPARENCY, Tr(STR_TRANSPARENCY), s.prefs.capsule_transparency);
+                    option(s.rc_radius, SET_HIT_RADIUS, Tr(STR_CAPSULE_RADIUS));
+                    option(s.rc_transparency, SET_HIT_TRANSPARENCY, Tr(STR_TRANSPARENCY));
                 }
                 rt->PopAxisAlignedClip();
             }
@@ -1640,11 +1664,15 @@ static int HitTestSettings(const SettingsState &s, float dx, float dy) {
             GetTaskbarTravel(s.prefs.capsule_position, s.id).last) return SET_HIT_CAPSULE_SLIDER;
         if (PtInS(s.rc_numbers, dx, dy)) return SET_HIT_NUMBERS;
         if (PtInS(s.rc_background, dx, dy)) return SET_HIT_BACKGROUND;
-        if (s.prefs.capsule_background && PtInS(s.rc_transparency, dx, dy) &&
-            dx >= RadiusLeft(s) - 8 && dx <= SliderRight(s) + 8) return SET_HIT_TRANSPARENCY;
-        if (s.prefs.capsule_background && PtInS(s.rc_radius, dx, dy) &&
-            dx >= RadiusLeft(s) - 8 && dx <= SliderRight(s) + 8) return SET_HIT_RADIUS;
-        if (s.prefs.capsule_numbers && dy < s.rc_background.top - 3 && PtInS(s.rc_bold, dx, dy)) return SET_HIT_BOLD;
+        const bool on_track = dx >= OptionLeft(s) - 8 && dx <= SliderRight(s) + 8;
+        if (s.prefs.capsule_background && on_track) {
+            if (PtInS(s.rc_transparency, dx, dy)) return SET_HIT_TRANSPARENCY;
+            if (PtInS(s.rc_radius, dx, dy)) return SET_HIT_RADIUS;
+        }
+        if (s.prefs.capsule_numbers && dy < s.rc_background.top - 3) {
+            if (PtInS(s.rc_bold, dx, dy)) return SET_HIT_BOLD;
+            if (on_track && PtInS(s.rc_gap, dx, dy)) return SET_HIT_GAP;
+        }
     }
     if (!s.id[0] && PtInS(s.rc_lang_card, dx, dy)) return SET_HIT_LANGUAGE;
     if (!s.id[0] && PtInS(s.rc_agent_row, dx, dy)) return SET_HIT_AGENT;
@@ -1742,16 +1770,17 @@ static void NudgePosition(SettingsState &s, int step, WPARAM key = 0) {
     RepaintSettings(s);
 }
 
-static void EndSliderDrag(SettingsState &s, int position = -1) {
-    if (s.drag_radius >= 0) {
-        s.drag_radius = -1;
+static void EndSliderDrag(SettingsState &s, int position = kNoSliderValue) {
+    if (s.drag_value != kNoSliderValue) {
+        const int hit = s.drag_hit;
+        s.drag_hit = SET_HIT_NONE;
+        s.drag_value = kNoSliderValue;
         if (GetCapture() == s.hwnd) ReleaseCapture();
-        if (position >= 0) {
-            if (s.drag_transparency) s.prefs.capsule_transparency = position;
-            else s.prefs.capsule_roundness = position;
-            ApplyDisplay(s.id, s.prefs, s.drag_transparency ? DISP_TRANSPARENCY : DISP_ROUNDNESS);
+        if (position != kNoSliderValue) {
+            OptionValue(s.prefs, hit) = position;
+            ApplyDisplay(s.id, s.prefs, OptionField(hit));
         }
-        PreviewTaskbarBackground(-1, s.id, s.drag_transparency);
+        PreviewTaskbarOption(kNoSliderValue, s.id, OptionField(hit));
         RepaintSettings(s);
         return;
     }
@@ -1820,6 +1849,14 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             return DefWindowProcW(hwnd, msg, wp, lp);
         }
 
+        case WM_APP_DISMISS_FOR_PANEL:
+            if (s) {
+                s->close_parent_chain = true;
+                if (s->active_dropdown) DismissDropdown(*s->active_dropdown, true);
+                else DismissSettings(*s);
+            }
+            return 0;
+
         case WM_APP_SETTINGS_CONTENT:
             if (s && UsesNebula(s->id) != (s->nebula_pos > .5f)) StartSettingsAnim(*s);
             return 0;
@@ -1880,11 +1917,11 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 float scale = static_cast<float>(s->dpi) / 96.0f;
                 float dx = static_cast<float>(static_cast<short>(LOWORD(lp))) / scale;
                 float dy = static_cast<float>(static_cast<short>(HIWORD(lp))) / scale;
-                if (s->drag_radius >= 0) {
-                    int value = RadiusAt(*s, dx);
-                    if (value != s->drag_radius) {
-                        s->drag_radius = value;
-                        PreviewTaskbarBackground(value, s->id, s->drag_transparency);
+                if (s->drag_value != kNoSliderValue) {
+                    int value = OptionAt(*s, dx);
+                    if (value != s->drag_value) {
+                        s->drag_value = value;
+                        PreviewTaskbarOption(value, s->id, OptionField(s->drag_hit));
                         RepaintSettings(*s);
                     }
                     return 0;
@@ -1924,7 +1961,7 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             return 0;
 
         case WM_MOUSEWHEEL:
-            if (s && s->drag_position < 0 && s->drag_radius < 0 && !s->dropdown_open) {
+            if (s && s->drag_position < 0 && s->drag_value == kNoSliderValue && !s->dropdown_open) {
                 POINT pt = {static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
                 ScreenToClient(hwnd, &pt);
                 if (s->prefs.display_mode != DISPLAY_MODE_TRAY_ONLY && s->prefs.capsule_anchor == ANCHOR_CUSTOM &&
@@ -1952,13 +1989,12 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 float dx = static_cast<float>(static_cast<short>(LOWORD(lp))) / scale;
                 float dy = static_cast<float>(static_cast<short>(HIWORD(lp))) / scale;
                 int hz = HitTestSettings(*s, dx, dy);
-                if (hz == SET_HIT_RADIUS || hz == SET_HIT_TRANSPARENCY) {
-                    s->drag_transparency = hz == SET_HIT_TRANSPARENCY;
+                if (OptionField(hz)) {
                     SetCapture(hwnd);
                     if (GetCapture() != hwnd) return 0;
-                    s->focused_hit = hz;
-                    s->drag_radius = RadiusAt(*s, dx);
-                    PreviewTaskbarBackground(s->drag_radius, s->id, s->drag_transparency);
+                    s->focused_hit = s->drag_hit = hz;
+                    s->drag_value = OptionAt(*s, dx);
+                    PreviewTaskbarOption(s->drag_value, s->id, OptionField(s->drag_hit));
                     RepaintSettings(*s);
                     return 0;
                 }
@@ -1979,9 +2015,9 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 
         case WM_LBUTTONUP:
             if (s) {
-                if (s->drag_position >= 0 || s->drag_radius >= 0) {
+                if (s->drag_position >= 0 || s->drag_value != kNoSliderValue) {
                     float x = static_cast<float>(static_cast<short>(LOWORD(lp))) * 96.0f / s->dpi;
-                    EndSliderDrag(*s, s->drag_radius >= 0 ? RadiusAt(*s, x) : SliderPosition(*s, x));
+                    EndSliderDrag(*s, s->drag_value != kNoSliderValue ? OptionAt(*s, x) : SliderPosition(*s, x));
                     return 0;
                 }
                 if (s->dropdown_open && s->active_dropdown) {
@@ -2032,11 +2068,11 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 
         case WM_CANCELMODE:
         case WM_CAPTURECHANGED:
-            if (s && (s->drag_position >= 0 || s->drag_radius >= 0)) EndSliderDrag(*s);
+            if (s && (s->drag_position >= 0 || s->drag_value != kNoSliderValue)) EndSliderDrag(*s);
             break;
 
         case WM_KEYDOWN:
-            if (s && (s->drag_position >= 0 || s->drag_radius >= 0) && wp != VK_ESCAPE) return 0;
+            if (s && (s->drag_position >= 0 || s->drag_value != kNoSliderValue) && wp != VK_ESCAPE) return 0;
             if (s && wp == VK_ESCAPE) {
                 DismissSettings(*s);
                 return 0;
@@ -2061,7 +2097,9 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     s->focused_hit = SET_HIT_NUMBERS;
                 } else if (s->focused_hit == SET_HIT_NUMBERS && s->prefs.capsule_numbers) {
                     s->focused_hit = SET_HIT_BOLD;
-                } else if (s->focused_hit == SET_HIT_NUMBERS || s->focused_hit == SET_HIT_BOLD) {
+                } else if (s->focused_hit == SET_HIT_BOLD) {
+                    s->focused_hit = SET_HIT_GAP;
+                } else if (s->focused_hit == SET_HIT_NUMBERS || s->focused_hit == SET_HIT_GAP) {
                     s->focused_hit = SET_HIT_BACKGROUND;
                 } else if (s->focused_hit == SET_HIT_BACKGROUND && s->prefs.capsule_background) {
                     s->focused_hit = SET_HIT_RADIUS;
@@ -2094,13 +2132,15 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 ApplySettingsThemeSelection(*s, static_cast<ThemeMode>(idx));
                 return 0;
             }
-            if (s && (s->focused_hit == SET_HIT_RADIUS || s->focused_hit == SET_HIT_TRANSPARENCY) &&
+            if (s && OptionField(s->focused_hit) &&
                 (wp == VK_LEFT || wp == VK_RIGHT || wp == VK_HOME || wp == VK_END)) {
-                const bool transparency = s->focused_hit == SET_HIT_TRANSPARENCY;
-                int &value = transparency ? s->prefs.capsule_transparency : s->prefs.capsule_roundness;
-                value += wp == VK_RIGHT ? 1 : -1;
-                value = wp == VK_HOME ? 0 : wp == VK_END ? 100 : value < 0 ? 0 : value > 100 ? 100 : value;
-                ApplyDisplay(s->id, s->prefs, transparency ? DISP_TRANSPARENCY : DISP_ROUNDNESS);
+                int &value = OptionValue(s->prefs, s->focused_hit);
+                const int lo = OptionMin(s->focused_hit), hi = OptionMax(s->focused_hit);
+                if (wp == VK_HOME) value = lo;
+                else if (wp == VK_END) value = hi;
+                else if (wp == VK_RIGHT && value < hi) ++value;
+                else if (wp == VK_LEFT && value > lo) --value;
+                ApplyDisplay(s->id, s->prefs, OptionField(s->focused_hit));
                 RepaintSettings(*s);
                 return 0;
             }

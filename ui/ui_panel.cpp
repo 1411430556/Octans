@@ -13,7 +13,6 @@ namespace octans_ui {
 
 static constexpr UINT_PTR TIMER_ANIM      = 1;
 static constexpr UINT_PTR TIMER_HOVER     = 2;
-static constexpr UINT_PTR TIMER_IDLE_TRIM = 3;
 
 /* Layout constants (DIPs) */
 static constexpr float kPanelPadX      = 16.0f;
@@ -251,7 +250,7 @@ static void ReleaseGraphicsResources() {
     g_panel.round_stroke.Reset();
 }
 
-static void ReleaseAllIdleResources() {
+void PanelReleaseIdleResources() {
     ReleaseGraphicsResources();
     g_panel.fmt_tooltip.Reset();
     g_panel.fmt_sublabel.Reset();
@@ -1688,7 +1687,7 @@ void PanelDismissFrame(float progress) {
         }
         StopAnimTimer();
         ReleaseGraphicsResources();
-        SetTimer(g_panel.hwnd, TIMER_IDLE_TRIM, 1200u, nullptr);
+        ScheduleIdleCleanup();
         return;
     }
     RenderPanel();
@@ -1966,15 +1965,6 @@ static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 if (g_panel.hover_card >= 0) {
                     g_panel.tooltip_card = g_panel.hover_card;
                     StartAnimTimer();
-                }
-                return 0;
-            }
-            if (wp == TIMER_IDLE_TRIM) {
-                KillTimer(hwnd, TIMER_IDLE_TRIM);
-                if (!g_panel.want_visible && !IsWindowVisible(hwnd)) {
-                    ReleaseAllIdleResources();
-                    TrayReleaseRenderCache();
-                    TrimIdleWorkingSet();
                 }
                 return 0;
             }
@@ -2298,9 +2288,8 @@ void PanelShutdown() {
     StopAnimTimer();
     if (g_panel.hwnd) {
         KillTimer(g_panel.hwnd, TIMER_HOVER);
-        KillTimer(g_panel.hwnd, TIMER_IDLE_TRIM);
     }
-    ReleaseAllIdleResources();
+    PanelReleaseIdleResources();
 
     if (g_panel.hwnd) {
         DestroyWindow(g_panel.hwnd);
@@ -2316,7 +2305,6 @@ void PanelShow(int anchor_x, int anchor_y, bool toggle_if_visible,
         return;
     }
 
-    KillTimer(g_panel.hwnd, TIMER_IDLE_TRIM);
     LONG_PTR ex = GetWindowLongPtrW(g_panel.hwnd, GWL_EXSTYLE);
     if ((ex & WS_EX_LAYERED) != 0) {
         SetWindowLongPtrW(g_panel.hwnd, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);

@@ -303,6 +303,8 @@ static const wchar_t * const kStrings[STR_COUNT][UI_LANG_COUNT] = {
     { L"加粗电量数字", L"加粗電量數字", L"Bold percentage", L"数値を太字にする", L"수치 굵게 표시", L"Жирные цифры" },
     /* STR_CAPSULE_BG */
     { L"显示胶囊背景", L"顯示膠囊背景", L"Show background", L"背景を表示", L"배경 표시", L"Показать фон" },
+    /* STR_CAPSULE_GAP */
+    { L"图文间距", L"圖文間距", L"Icon gap", L"表示間隔", L"표시 간격", L"Интервал" },
     /* STR_CAPSULE_RADIUS */
     { L"背景圆角", L"背景圓角", L"Corners", L"角の丸み", L"둥근 모서리", L"Углы" },
     /* STR_SETTINGS_LANGUAGE */

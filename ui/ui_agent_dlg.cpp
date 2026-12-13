@@ -739,7 +739,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         DiscardDiagnostic(Ready);
         if (s.font) DeleteObject(s.font);
         s = AgentPage{};
-        TrimIdleWorkingSet();
+        ScheduleIdleCleanup();
         break;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);

@@ -21,7 +21,7 @@ static UiState g_state;
 static UINT g_msg_taskbar_created = 0;
 static constexpr UINT_PTR TIMER_SCAN_SETTLE      = 2;
 static constexpr UINT_PTR TIMER_SCAN_DONE_FADE   = 3;
-static constexpr UINT_PTR TIMER_STARTUP_TRIM     = 4;
+static constexpr UINT_PTR TIMER_IDLE_TRIM        = 4;
 static constexpr UINT_PTR TIMER_AUTO_UPDATE_BOOT = 5;
 static constexpr UINT_PTR TIMER_AUTO_UPDATE_POLL  = 6;
 static constexpr UINT_PTR TIMER_SCAN_WATCHDOG     = 7;
@@ -109,6 +109,7 @@ static constexpr void CopyDisplayFields(DisplayPrefs &dst, const DisplayPrefs &s
         dst.capsule_anchor = src.capsule_anchor;
         dst.capsule_position = src.capsule_position;
     }
+    if (mask & DISP_GAP) dst.capsule_gap = src.capsule_gap;
     if (mask & DISP_NUMBERS) dst.capsule_numbers = src.capsule_numbers;
     if (mask & DISP_BOLD) dst.capsule_bold = src.capsule_bold;
     if (mask & DISP_BACKGROUND) dst.capsule_background = src.capsule_background;
@@ -120,17 +121,19 @@ static constexpr bool CheckDisplayOverrides() {
     local.display_mode = DISPLAY_MODE_TASKBAR_ONLY;
     local.capsule_anchor = ANCHOR_CUSTOM;
     local.capsule_position = 345678;
+    local.capsule_gap = 0;
     local.capsule_bold = true;
     local.capsule_numbers = false;
     local.taskbar_display[0] = L'B';
     global.capsule_roundness = 25;
     // A global bold change removes only the weight override.
-    unsigned fields = DISP_MODE | DISP_POSITION | DISP_BOLD | DISP_NUMBERS | DISP_SCREEN;
+    unsigned fields = DISP_MODE | DISP_POSITION | DISP_BOLD | DISP_NUMBERS | DISP_SCREEN | DISP_GAP;
     DisplayPrefs effective = global;
     CopyDisplayFields(effective, local, fields & ~DISP_BOLD);
     return effective.display_mode == DISPLAY_MODE_TASKBAR_ONLY && effective.taskbar_display[0] == L'B' &&
            effective.capsule_position == 345678 && effective.capsule_anchor == ANCHOR_CUSTOM &&
            !effective.capsule_bold && !effective.capsule_numbers && effective.capsule_roundness == 25 &&
+           effective.capsule_gap == 0 && global.capsule_gap == kDefaultCapsuleGap &&
            global.display_mode == DISPLAY_MODE_TRAY_ONLY && global.capsule_numbers;
 }
 static_assert(CheckDisplayOverrides());
@@ -183,9 +186,11 @@ static void StoreDisplay(const DeviceDisplay &entry) {
     if (!MultiByteToWideChar(CP_UTF8, 0, entry.id, -1, key, 64)) return;
     const auto &p = entry.prefs;
     const unsigned display_mask = entry.mask & DISP_ALL;
-    _snwprintf(value, 159, L"%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%ls", display_mask,
+    wchar_t gap[8] = {};
+    if (display_mask & DISP_GAP) _snwprintf(gap, 7, L"%d,", p.capsule_gap);
+    _snwprintf(value, 159, L"%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%ls%ls", display_mask,
         static_cast<int>(p.display_mode), p.capsule_anchor, p.capsule_position, p.capsule_numbers,
-        p.capsule_bold, p.capsule_background, p.capsule_roundness, p.capsule_transparency, p.theme_mode, p.nebula_white, p.taskbar_display);
+        p.capsule_bold, p.capsule_background, p.capsule_roundness, p.capsule_transparency, p.theme_mode, p.nebula_white, gap, p.taskbar_display);
     WritePrivateProfileStringW(L"DeviceDisplay", key, display_mask ? value : nullptr, ini);
 }
 
@@ -200,19 +205,19 @@ static void LoadDeviceDisplays(const wchar_t *ini) {
         *data++ = 0;
         char id[64] = {};
         if (!WideCharToMultiByte(CP_UTF8, 0, row, -1, id, sizeof(id), nullptr, nullptr)) continue;
-        // v2.1.8 stored eight integers followed by the Windows display name.
-        int v[11] = {};
+        // Eight (v2.1.8) or eleven integers, optional gap, then the display name.
+        int v[12] = {};
         bool valid = true;
         size_t fields = 0;
         for (int &n : v) {
-            if (fields == 8 && !wcschr(data, L',')) break;
+            if ((fields == 8 || fields == 11) && !wcschr(data, L',')) break;
             ++fields;
             wchar_t *end = nullptr;
             n = wcstol(data, &end, 10);
-            if (end == data || *end != L',' || n < 0) { valid = false; break; }
+            if (end == data || *end != L',' || (n < 0 && fields != 12)) { valid = false; break; }
             data = end + 1;
         }
-        if (!valid || v[8] > 100 || v[9] > 2 || v[10] > 1 || !v[0] || v[0] > static_cast<int>(DISP_ALL) || v[1] > 2 || v[3] > kPositionScale ||
+        if (!valid || v[8] > 100 || v[9] > 2 || v[10] > 1 || !v[0] || (v[0] & ~DISP_ALL) || v[1] > 2 || v[3] > kPositionScale ||
             v[7] > 100 || wcslen(data) >= CCHDEVICENAME) continue;
         auto *entry = FindDisplay(id, true);
         if (!entry) continue;
@@ -228,6 +233,8 @@ static void LoadDeviceDisplays(const wchar_t *ini) {
         p.capsule_transparency = v[8];
         p.theme_mode = static_cast<ThemeMode>(v[9]);
         p.nebula_white = v[10] != 0;
+        if (fields == 12 && v[11] >= kMinCapsuleGap && v[11] <= kMaxCapsuleGap) p.capsule_gap = v[11];
+        else entry->mask &= ~DISP_GAP;
         wcscpy(p.taskbar_display, data);
     }
     GetPrivateProfileSectionW(L"DevicePoll", rows, ARRAYSIZE(rows), ini);
@@ -291,6 +298,8 @@ static void LoadUiConfig() {
     const int fallback = legacy < 0 ? 0 : legacy > 100 ? kPositionScale : legacy * (kPositionScale / 100);
     g_state.capsule_position = static_cast<int>(GetPrivateProfileIntW(L"UI", L"CapsulePosition", fallback, ini));
     g_state.capsule_numbers = GetPrivateProfileIntW(L"UI", L"CapsuleNumbers", 1, ini) != 0;
+    const int gap = static_cast<int>(GetPrivateProfileIntW(L"UI", L"CapsuleGap", kDefaultCapsuleGap, ini));
+    g_state.capsule_gap = gap >= kMinCapsuleGap && gap <= kMaxCapsuleGap ? gap : kDefaultCapsuleGap;
     g_state.capsule_bold = GetPrivateProfileIntW(L"UI", L"CapsuleBold", 0, ini) != 0;
     g_state.capsule_background = GetPrivateProfileIntW(L"UI", L"CapsuleBackground", 1, ini) != 0;
     const int roundness = static_cast<int>(GetPrivateProfileIntW(L"UI", L"CapsuleRoundness", 100, ini));
@@ -528,6 +537,8 @@ static void SaveUiConfig() {
     WritePrivateProfileStringW(L"UI", L"CapsuleNumbers", g_state.capsule_numbers ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"UI", L"CapsuleBold", g_state.capsule_bold ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"UI", L"CapsuleBackground", g_state.capsule_background ? L"1" : L"0", ini);
+    _snwprintf(buf, 31, L"%d", g_state.capsule_gap);
+    WritePrivateProfileStringW(L"UI", L"CapsuleGap", buf, ini);
     _snwprintf(buf, 31, L"%d", g_state.capsule_roundness);
     WritePrivateProfileStringW(L"UI", L"CapsuleRoundness", buf, ini);
     _snwprintf(buf, 31, L"%d", g_state.capsule_transparency);
@@ -829,6 +840,28 @@ static void FilterAndStoreDevices(const octans_device_view_t *devices, size_t co
     g_state.device_count = out_n;
 }
 
+void ScheduleIdleCleanup(UINT delay_ms) {
+    if (g_state.initialized && g_state.host_hwnd)
+        SetTimer(g_state.host_hwnd, TIMER_IDLE_TRIM, delay_ms, nullptr);
+}
+
+// Keep inactive dialogs warm too. Persistent taskbar capsules and tooltips
+// use WS_EX_NOACTIVATE and can remain visible while Octans is idle.
+static BOOL CALLBACK IsHiddenOrNonActivating(HWND window, LPARAM) {
+    return !IsWindowVisible(window) || (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_NOACTIVATE);
+}
+
+static void ReleaseIdleResources() {
+    if (g_state.modal_open ||
+        !EnumThreadWindows(g_state.ui_thread_id, IsHiddenOrNonActivating, 0)) return;
+
+    PanelReleaseIdleResources();
+    TrayReleaseRenderCache();
+    HEAP_OPTIMIZE_RESOURCES_INFORMATION info = {HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, 0};
+    HeapSetInformation(nullptr, HeapOptimizeResources, &info, sizeof(info));
+    SetProcessWorkingSetSizeEx(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
+}
+
 static void CompleteScanTransition() {
     if (g_state.host_hwnd) {
         KillTimer(g_state.host_hwnd, TIMER_SCAN_SETTLE);
@@ -845,9 +878,7 @@ static void CompleteScanTransition() {
     } else {
         g_state.scan_phase = SCAN_IDLE;
         PanelOnScanStateChanged();
-        if (g_state.host_hwnd) {
-            SetTimer(g_state.host_hwnd, TIMER_STARTUP_TRIM, 1500u, nullptr);
-        }
+        ScheduleIdleCleanup(1500u);
     }
 }
 
@@ -1677,13 +1708,6 @@ void ActionSetDemoHooks(const DemoMenuHooks *hooks) {
     }
 }
 
-void ActionShowContextMenu(int screen_x, int screen_y, int clicked_device_index, MenuMode mode) {
-    g_state.modal_open = true;
-    HWND owner = PanelIsVisible() ? PanelGetHwnd() : g_state.host_hwnd;
-    ShowApplePopoverMenu(owner, screen_x, screen_y, clicked_device_index, mode);
-    g_state.modal_open = false;
-}
-
 static void ResolveDefaultAnchor(int *ax, int *ay) {
     if (*ax >= 0 && *ay >= 0) return;
     POINT pt = {};
@@ -1707,19 +1731,51 @@ static void MaybeAutoRefreshEmptyPanelOnShow(bool was_visible) {
     }
 }
 
-void ActionTaskbarLeftClick(int anchor_x, int anchor_y, const char *device_id) {
-    if (g_state.active_menu_hwnd && IsWindow(g_state.active_menu_hwnd)) {
-        SendMessageW(g_state.active_menu_hwnd, WM_CANCELMODE, 0, 0);
+// A tray event can arrive midway through the settings fade. Wait until
+// both nested popup loops return, so their cleanup cannot hide the new panel.
+static struct {
+    int x, y;
+    UINT uid;
+    char device_id[64];
+    bool valid;
+} pending_open;
+
+void ActionShowContextMenu(int screen_x, int screen_y, int clicked_device_index, MenuMode mode) {
+    // Tray callbacks are dispatched even inside the settings message loop.
+    if (g_state.modal_open) return;
+    g_state.modal_open = true;
+    HWND owner = PanelIsVisible() ? PanelGetHwnd() : g_state.host_hwnd;
+    ShowApplePopoverMenu(owner, screen_x, screen_y, clicked_device_index, mode);
+    g_state.modal_open = false;
+    if (pending_open.valid) {
+        auto target = pending_open;
+        pending_open = {};
+        PanelShow(target.x, target.y, false, target.uid, target.uid ? nullptr : target.device_id);
+        MaybeAutoRefreshEmptyPanelOnShow(false);
+    }
+    if (!PanelIsVisible()) ScheduleIdleCleanup();
+}
+
+static void SelectBatteryIcon(int x, int y, UINT uid, const char *device_id) {
+    HWND popup = g_state.active_settings_hwnd ? g_state.active_settings_hwnd : g_state.active_menu_hwnd;
+    if (popup && IsWindow(popup)) {
+        pending_open.x = x;
+        pending_open.y = y;
+        pending_open.uid = uid;
+        snprintf(pending_open.device_id, sizeof(pending_open.device_id), "%s", device_id ? device_id : "");
+        pending_open.valid = true;
+        SendMessageW(popup, WM_APP_DISMISS_FOR_PANEL, 0, 0);
         return;
     }
     if (g_state.modal_open) return;
-    uint64_t now = GetTickCount64();
-    if (!PanelIsVisible() && (now - g_state.last_inactive_hide_ms) < 260ULL) {
-        return;
-    }
-    bool was_vis = PanelIsVisible();
-    PanelShow(anchor_x, anchor_y, true, 0, device_id);
-    MaybeAutoRefreshEmptyPanelOnShow(was_vis);
+    const bool visible = PanelIsVisible();
+    if (!visible && GetTickCount64() - g_state.last_inactive_hide_ms < 260ULL) return;
+    PanelShow(x, y, true, uid, device_id);
+    MaybeAutoRefreshEmptyPanelOnShow(visible);
+}
+
+void ActionTaskbarLeftClick(int anchor_x, int anchor_y, const char *device_id) {
+    SelectBatteryIcon(anchor_x, anchor_y, 0, device_id);
 }
 
 void ActionTaskbarRightClick(int screen_x, int screen_y, const char *device_id) {
@@ -1779,12 +1835,9 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 return 0;
             }
-            if (wp == TIMER_STARTUP_TRIM) {
-                KillTimer(hwnd, TIMER_STARTUP_TRIM);
-                if (!PanelIsVisible() && !g_state.modal_open) {
-                    TrayReleaseRenderCache();
-                    TrimIdleWorkingSet();
-                }
+            if (wp == TIMER_IDLE_TRIM) {
+                KillTimer(hwnd, TIMER_IDLE_TRIM);
+                ReleaseIdleResources();
                 return 0;
             }
             if (wp == TIMER_AUTO_UPDATE_BOOT) {
@@ -1831,9 +1884,7 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     PanelOnUpdateStateChanged();
                 }
             }
-            if (!PanelIsVisible() && !g_state.modal_open) {
-                SetTimer(hwnd, TIMER_STARTUP_TRIM, 800u, nullptr);
-            }
+            if (!PanelIsVisible() && !g_state.modal_open) ScheduleIdleCleanup(800u);
             return 0;
         }
 
@@ -1853,14 +1904,8 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             /* NOTIFYICON_VERSION_4 emits both WM_LBUTTONUP and NIN_SELECT on one click;
              * handle only the canonical v4 NIN_SELECT / NIN_KEYSELECT to avoid instant open+close. */
             if (ev == NIN_SELECT || ev == NIN_KEYSELECT) {
-                uint64_t now = GetTickCount64();
-                if (!PanelIsVisible() && (now - g_state.last_inactive_hide_ms) < 260ULL) {
-                    return 0;
-                }
-                bool was_vis = PanelIsVisible();
                 POINT anchor = TrayGetAnchorPoint(clicked_uid);
-                PanelShow(anchor.x, anchor.y, true, clicked_uid);
-                MaybeAutoRefreshEmptyPanelOnShow(was_vis);
+                SelectBatteryIcon(anchor.x, anchor.y, clicked_uid, nullptr);
                 return 0;
             }
             if (ev == NIN_BALLOONUSERCLICK) {
@@ -2091,10 +2136,8 @@ extern "C" int octans_ui_init_with_background_refresh(const octans_backend_ops_t
     }
     DisableWindowIme(st.host_hwnd);
 
-    FontsInit();
-
+    // Text formats and native edit controls initialize fonts on first use.
     if (!PanelInit()) {
-        FontsShutdown();
         DestroyWindow(st.host_hwnd);
         st.host_hwnd = nullptr;
         if (st.com_initialized) {
@@ -2122,6 +2165,7 @@ extern "C" void octans_ui_shutdown(void) {
 
     InterlockedExchange(&g_bg_cancel, 1);
     if (st.host_hwnd) {
+        KillTimer(st.host_hwnd, TIMER_IDLE_TRIM);
         KillTimer(st.host_hwnd, TIMER_AUTO_UPDATE_BOOT);
         KillTimer(st.host_hwnd, TIMER_AUTO_UPDATE_POLL);
         KillTimer(st.host_hwnd, TIMER_TASKBAR_REFRESH);

@@ -6,6 +6,7 @@
 namespace octans_ui {
 
 bool PanelInit();
+void PanelReleaseIdleResources();
 void PanelShutdown();
 
 /* Show or toggle floating panel anchored near (anchor_x, anchor_y) in physical screen px. */

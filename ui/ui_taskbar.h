@@ -28,7 +28,9 @@ void OnTaskbarRefreshTimer();
 /* A negative value ends the preview and uses the saved preference. */
 void PreviewTaskbarPosition(int position, const char *id = nullptr);
 void SetTaskbarPositionTarget(const char *id);
-void PreviewTaskbarBackground(int value, const char *id, bool transparency);
+// Negative spacing is valid. Reserve a distinct value for cancelling a slider preview.
+constexpr int kNoSliderValue = kMinCapsuleGap - 1;
+void PreviewTaskbarOption(int value, const char *id, unsigned field);
 // Slider coordinates count only usable physical pixels.
 struct TaskbarTravel { int index, last; };
 TaskbarTravel GetTaskbarTravel(int position, const char *id = nullptr);

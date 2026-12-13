@@ -2984,7 +2984,7 @@ static LRESULT CALLBACK FeedbackProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             s.hwnd = nullptr;
             s.brand = s.model = s.title = s.desc = s.contact = s.sheet = nullptr;
             g_rgn_count = 0;
-            TrimIdleWorkingSet();
+            ScheduleIdleCleanup();
             return 0;
         default:
             break;

@@ -1729,6 +1729,10 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             return 0;
 
+        case WM_APP_DISMISS_FOR_PANEL:
+            if (m && !m->child_modal_open) DismissMenu(*m, true);
+            return 0;
+
         case WM_CANCELMODE:
             if (m && m->ready_for_dismiss && !m->dragging_slider &&
                 !m->child_modal_open && (GetTickCount64() - m->submodal_closed_ms) >= 250ULL) {

@@ -96,7 +96,7 @@ static int GetTrayIconPx(UINT dpi) {
     return 32;
 }
 
-static bool EnsureTrayFactories() {
+static bool EnsureTrayFactories(bool needs_digits) {
     if (!g_tray.d2d_factory) {
         D2D1_FACTORY_OPTIONS opts = {};
         if (FAILED(D2D1CreateFactory(
@@ -117,7 +117,7 @@ static bool EnsureTrayFactories() {
         props.dashStyle = D2D1_DASH_STYLE_SOLID;
         g_tray.d2d_factory->CreateStrokeStyle(props, nullptr, 0, g_tray.round_stroke.Put());
     }
-    if (!g_tray.dwrite_factory) {
+    if (needs_digits && !g_tray.dwrite_factory) {
         DWriteCreateFactory(
             DWRITE_FACTORY_TYPE_SHARED,
             __uuidof(IDWriteFactory),
@@ -158,7 +158,8 @@ static HICON RenderTrayIcon(
     bool tb_dark,
     int samples = 1
 ) {
-    if (!EnsureTrayFactories()) return nullptr;
+    const bool needs_digits = dev && (style == TRAY_STYLE_PULSAR || style == TRAY_STYLE_QUASAR);
+    if (!EnsureTrayFactories(needs_digits)) return nullptr;
     if (icon_px < 16) icon_px = 16;
     constexpr int max_px = 128;
     if (icon_px > max_px) icon_px = max_px;

@@ -1,9 +1,9 @@
 {
-  "version": "2.1.10",
-  "notes": "Octans v2.1.10 新增 AI 适配助手，支持多设备只读检测、脱敏诊断和一键复制完整提示词。优化全局设置、设备设置、检查更新窗口和扫描完成后的面板归位动画。",
-  "sha256": "7D94BC4924733A9ADFBE4C1A3EBC0BF3A04958E6441F30E81C447B870D251373",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.10/Octans-Setup-v2.1.10.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.10/Octans-Setup-v2.1.10.exe",
+  "version": "2.1.11",
+  "notes": "Octans v2.1.11 支持全局或按设备调整任务栏图标与电量数字的间距。修复按 Win 键后任务栏图标消失、从设备设置切换到面板时闪烁或无法打开的问题。优化后台内存占用。",
+  "sha256": "B36A45435DD5C28A51FEBE8EA1A4E6A62324607052260E4A6AC588A8A1046C9E",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.11/Octans-Setup-v2.1.11.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.11/Octans-Setup-v2.1.11.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }
