@@ -50,12 +50,9 @@ enum FbHit : int {
     FB_HIT_ERR_ACTION,
     FB_HIT_TICKET_COPY,
     FB_HIT_DONE,
-    FB_HIT_SHEET_PREV,
-    FB_HIT_SHEET_NEXT,
     FB_HIT_SHEET_COPY,
     FB_HIT_SHEET_CLOSE,
     FB_HIT_SHEET_BACKDROP,
-    FB_HIT_SHEET_SCROLL,
     FB_HIT_GH_OK,
     FB_HIT_GH_CANCEL,
     FB_HIT_GH_BACKDROP,
@@ -116,7 +113,6 @@ struct FeedbackState {
     char *report = nullptr;
     size_t report_len = 0;
     bool NeedsAttachment() const { return type != 2 && report_len > 60000u; }
-    int SheetPages() const { return int((report_len + SheetPageBytes - 1) / SheetPageBytes); }
     fb_diag_summary_t summary = {};
 
     bool sending = false;
@@ -133,9 +129,6 @@ struct FeedbackState {
     int gh_url_status = -1;
     bool gh_url_ready = false;
     bool clearing = false;
-    int sheet_scroll_drag = 0;
-    int sheet_scroll_drag_y = 0;
-    int sheet_scroll_start_line = 0;
     uint64_t copied_until = 0;
     uint64_t toast_until = 0;
     uint64_t ticket_copied_until = 0;
@@ -183,7 +176,6 @@ struct FeedbackState {
     float theme_target = 0.0f;
     float sheet_t = 0.0f;
     float sheet_target = 0.0f;
-    int sheet_page = 0;
     float toast_t = 0.0f;
     float toast_target = 0.0f;
     float err_t = 0.0f;
@@ -224,11 +216,8 @@ struct FeedbackState {
     D2D1_RECT_F rc_done = {};
     D2D1_RECT_F rc_sheet = {};
     D2D1_RECT_F rc_sheet_edit = {};
-    D2D1_RECT_F rc_sheet_prev = {};
-    D2D1_RECT_F rc_sheet_next = {};
     D2D1_RECT_F rc_sheet_copy = {};
     D2D1_RECT_F rc_sheet_close = {};
-    D2D1_RECT_F rc_sheet_scroll = {};
     D2D1_RECT_F rc_gh_panel = {};
     D2D1_RECT_F rc_gh_ok = {};
     D2D1_RECT_F rc_gh_cancel = {};
@@ -689,16 +678,9 @@ static void LayoutFeedback(FeedbackState &s) {
     /* Diagnostic sheet */
     float sheet_h = s.logical_h * 0.86f * ClampF(s.sheet_t, 0.0f, 1.0f);
     s.rc_sheet = MakeRect(8.0f, s.logical_h - sheet_h, w - 8.0f, s.logical_h);
-    /* The custom scroll track lives in a 12px gutter at the right of the
-     * panel; ApplyEditRects insets the native EDIT 12px short of the edit
-     * rect's right edge so the child window never covers the track. */
     s.rc_sheet_edit = MakeRect(s.rc_sheet.left + 16.0f, s.rc_sheet.top + 54.0f,
                                s.rc_sheet.right - 20.0f, s.rc_sheet.bottom - 56.0f);
-    s.rc_sheet_scroll = MakeRect(s.rc_sheet_edit.right - 10.0f, s.rc_sheet_edit.top + 4.0f,
-                                 s.rc_sheet_edit.right - 6.0f, s.rc_sheet_edit.bottom - 4.0f);
     float bbtn_y = s.rc_sheet.bottom - 44.0f;
-    s.rc_sheet_prev = MakeRect(24, bbtn_y, 56, bbtn_y + 30);
-    s.rc_sheet_next = MakeRect(138, bbtn_y, 170, bbtn_y + 30);
     s.rc_sheet_close = MakeRect(s.rc_sheet.right - 16.0f - 76.0f, bbtn_y,
                                 s.rc_sheet.right - 16.0f, bbtn_y + 30.0f);
     s.rc_sheet_copy = MakeRect(s.rc_sheet_close.left - 8.0f - 76.0f, bbtn_y,
@@ -718,7 +700,6 @@ static void LayoutFeedback(FeedbackState &s) {
 }
 
 static float ShakeDX(const FeedbackState &s, int hit);
-static int SheetVisibleLines(const FeedbackState &s);
 
 struct RgnCache { HWND hwnd; int w; int h; };
 static RgnCache g_rgn_cache[16];
@@ -834,9 +815,10 @@ static void ApplyEditRects(FeedbackState &s) {
     MoveEdit(s.contact, s.rc_contact, scale, contact_visible, contact_in, 0.0f);
 
     if (s.sheet && s.sheet_open && s.sheet_t >= 0.995f && !s.submitted) {
-        D2D1_RECT_F sheet_in = MakeRect(s.rc_sheet_edit.left + 2.0f, s.rc_sheet_edit.top + 2.0f,
-                                        s.rc_sheet_edit.right - 12.0f, s.rc_sheet_edit.bottom - 2.0f);
+        D2D1_RECT_F sheet_in = MakeRect(s.rc_sheet_edit.left + 5.0f, s.rc_sheet_edit.top + 5.0f,
+                                        s.rc_sheet_edit.right - 5.0f, s.rc_sheet_edit.bottom - 5.0f);
         MoveEdit(s.sheet, s.rc_sheet_edit, scale, true, sheet_in, 0.0f);
+        if (!s.sheet_edit_shown && GetFocus() == s.hwnd) SetFocus(s.sheet);
         s.sheet_edit_shown = true;
     }
 
@@ -1706,38 +1688,6 @@ static void DrawSheet(FeedbackState &s, ID2D1RenderTarget *rt, ID2D1SolidColorBr
                                  s.rc_sheet_edit.right - 0.5f, s.rc_sheet_edit.bottom - 0.5f),
                  7.5f, c.border, 1.0f);
     }
-    if (s.sheet_edit_shown) {
-        int total = static_cast<int>(SendMessageW(s.sheet, EM_GETLINECOUNT, 0, 0));
-        int first = static_cast<int>(SendMessageW(s.sheet, EM_GETFIRSTVISIBLELINE, 0, 0));
-        int visible = SheetVisibleLines(s);
-        if (total > visible && s.rc_sheet_scroll.bottom > s.rc_sheet_scroll.top) {
-            float track_h = s.rc_sheet_scroll.bottom - s.rc_sheet_scroll.top;
-            float thumb_h = track_h * static_cast<float>(visible) / static_cast<float>(total);
-            if (thumb_h < 28.0f) thumb_h = 28.0f;
-            if (thumb_h > track_h) thumb_h = track_h;
-            float frac = (total > visible) ? static_cast<float>(first) / static_cast<float>(total - visible) : 0.0f;
-            if (frac < 0.0f) frac = 0.0f;
-            if (frac > 1.0f) frac = 1.0f;
-            float thumb_top = s.rc_sheet_scroll.top + (track_h - thumb_h) * frac;
-            FillRR(rt, b, s.rc_sheet_scroll, 2.0f, WithA(c.border, 0.30f * a));
-            FillRR(rt, b, MakeRect(s.rc_sheet_scroll.left, thumb_top,
-                                   s.rc_sheet_scroll.right, thumb_top + thumb_h),
-                   2.0f, WithA(c.text2, 0.78f * a));
-        }
-    }
-
-    if (s.SheetPages() > 1) {
-        wchar_t counter[32];
-        swprintf(counter, _countof(counter), L"%d / %d", s.sheet_page + 1, s.SheetPages());
-        Txt(rt, b, s.fmt_chip.Get(), counter,
-            MakeRect(s.rc_sheet_prev.right, s.rc_sheet_prev.top, s.rc_sheet_next.left, s.rc_sheet_prev.bottom),
-            c.text2, a);
-        FillRR(rt, b, s.rc_sheet_prev, 8.0f, c.field);
-        FillRR(rt, b, s.rc_sheet_next, 8.0f, c.field);
-        Txt(rt, b, s.fmt_btn.Get(), L"‹", s.rc_sheet_prev, s.sheet_page ? c.accent : c.muted, a);
-        Txt(rt, b, s.fmt_btn.Get(), L"›", s.rc_sheet_next,
-            s.sheet_page + 1 < s.SheetPages() ? c.accent : c.muted, a);
-    }
     bool copied = s.copied_until > now;
     const wchar_t *copy_label = copied ? Tr(STR_FB_COPIED) : Tr(STR_FB_SHEET_COPY);
     FillRR(rt, b, s.rc_sheet_copy, 8.0f, c.field);
@@ -1923,11 +1873,8 @@ static int HitTest(const FeedbackState &s, float x, float y) {
         return FB_HIT_NONE;
     }
     if (s.sheet_open) {
-        if (s.sheet_page > 0 && PtIn(s.rc_sheet_prev, x, y)) return FB_HIT_SHEET_PREV;
-        if (s.sheet_page + 1 < s.SheetPages() && PtIn(s.rc_sheet_next, x, y)) return FB_HIT_SHEET_NEXT;
         if (PtIn(s.rc_sheet_copy, x, y)) return FB_HIT_SHEET_COPY;
         if (PtIn(s.rc_sheet_close, x, y)) return FB_HIT_SHEET_CLOSE;
-        if (s.sheet_edit_shown && PtIn(s.rc_sheet_scroll, x, y)) return FB_HIT_SHEET_SCROLL;
         if (PtIn(s.rc_sheet, x, y)) return FB_HIT_NONE;
         return FB_HIT_SHEET_BACKDROP;
     }
@@ -2136,21 +2083,36 @@ static void ConfirmGithubOpen(FeedbackState &s) {
     ClearGithubConfirmation(s);
 }
 
-// Limit only the native EDIT's wrapping work. Copy and submission use the entire UTF-8 report.
-static void ShowSheetPage(FeedbackState &s, int page) {
-    if (!s.sheet || page < 0 || page >= s.SheetPages()) return;
-    if (SetDiagnosticPage(s.sheet, s.report, s.report_len, page)) s.sheet_page = page;
-    else SetWindowTextW(s.sheet, Tr(STR_FB_DIAG_FAIL));
-    Repaint(s);
+static bool ShowReport(FeedbackState &s) {
+    if (!s.report || !s.report_len) return false;
+    int bytes = int(s.report_len);
+    int chars = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.report, bytes, nullptr, 0);
+    if (!chars) return false;
+    // Allow for the CLI's LF-only reports without changing the original copied text.
+    int length = chars;
+    for (int i = 0; i < bytes; ++i)
+        if (s.report[i] == '\n' && (!i || s.report[i-1] != '\r')) ++length;
+    auto wide = static_cast<wchar_t *>(HeapAlloc(GetProcessHeap(), 0, (length + 1) * sizeof(wchar_t)));
+    if (!wide) return false;
+    bool ok = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.report, bytes, wide, chars) == chars;
+    if (ok) {
+        wide[length] = 0;
+        for (int i = chars, out = length; out > i; ) {
+            wchar_t ch = wide[--i];
+            wide[--out] = ch;
+            if (ch == L'\n' && (!i || wide[i-1] != L'\r')) wide[--out] = L'\r';
+        }
+        ok = ShowDiagnosticText(s.sheet, wide, length);
+    }
+    HeapFree(GetProcessHeap(), 0, wide);
+    return ok;
 }
 
 static void OpenSheet(FeedbackState &s) {
     if (!s.sheet || s.sheet_open || s.gh_confirm_open || s.submitted) return;
     ShowWindow(s.sheet, SW_HIDE);
     s.sheet_edit_shown = false;
-    int width = MulDiv(int(s.rc_sheet_edit.right - s.rc_sheet_edit.left - 14), s.dpi, 96);
-    SetWindowPos(s.sheet, nullptr, 0, 0, width, 100, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-    ShowSheetPage(s, 0);
+    if (!ShowReport(s)) SetWindowTextW(s.sheet, Tr(STR_FB_DIAG_FAIL));
     s.sheet_open = true;
     s.sheet_t = 0.0f;
     s.sheet_target = 1.0f;
@@ -2171,9 +2133,6 @@ static void CloseSheet(FeedbackState &s) {
     s.sheet_edit_shown = false;
     s.sheet_t = 0.0f;
     s.sheet_target = 0.0f;
-    s.sheet_scroll_drag = 0;
-    s.sheet_scroll_drag_y = 0;
-    s.sheet_scroll_start_line = 0;
     s.copied_until = 0;
     if (was_open) {
         s.pressed_hit = FB_HIT_NONE;
@@ -2422,10 +2381,6 @@ static void OnClick(FeedbackState &s, int hit) {
                 }
             }
             break;
-        case FB_HIT_SHEET_PREV:
-        case FB_HIT_SHEET_NEXT:
-            ShowSheetPage(s, s.sheet_page + (hit == FB_HIT_SHEET_NEXT ? 1 : -1));
-            break;
         case FB_HIT_SHEET_COPY:
             if (FeedbackCopyUtf8(s.hwnd, s.report)) {
                 s.copied_until = now + 1200;
@@ -2569,29 +2524,11 @@ static LRESULT CALLBACK FbSheetProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_CHAR && wp == 27) {
         return 0;
     }
-    if (msg == WM_MOUSEWHEEL) {
-        int delta = GET_WHEEL_DELTA_WPARAM(wp);
-        int lines = -delta / WHEEL_DELTA * 3;
-        if (lines == 0) lines = (delta > 0) ? -1 : 1;
-        SendMessageW(hwnd, EM_LINESCROLL, 0, lines);
-        InvalidateRect(s.hwnd, nullptr, FALSE);
+    if (msg == WM_CHAR && wp == 1) {
+        SendMessageW(hwnd, EM_SETSEL, 0, -1);
         return 0;
     }
-    if (msg == WM_VSCROLL || msg == WM_KEYDOWN) {
-        LRESULT r = old ? CallWindowProcW(old, hwnd, msg, wp, lp) : DefWindowProcW(hwnd, msg, wp, lp);
-        if (msg == WM_VSCROLL || wp == VK_UP || wp == VK_DOWN || wp == VK_PRIOR ||
-            wp == VK_NEXT || wp == VK_HOME || wp == VK_END) {
-            InvalidateRect(s.hwnd, nullptr, FALSE);
-        }
-        return r;
-    }
     return old ? CallWindowProcW(old, hwnd, msg, wp, lp) : DefWindowProcW(hwnd, msg, wp, lp);
-}
-
-static int SheetVisibleLines(const FeedbackState &s) {
-    int h = static_cast<int>(s.rc_sheet_edit.bottom - s.rc_sheet_edit.top) - 8;
-    if (h < 16) return 1;
-    return h / 16;
 }
 
 static LRESULT CALLBACK FeedbackProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -2651,12 +2588,11 @@ static LRESULT CALLBACK FeedbackProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             SendMessageW(s.contact, EM_SETLIMITTEXT, 63, 0);
 
             s.sheet = CreateWindowExW(0, L"EDIT", L"",
-                                      WS_CHILD | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
+                                      WS_CHILD | DiagnosticTextStyle,
                                       0, 0, 10, 10, hwnd,
                                       reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_FB_SHEET)),
                                       hinst, nullptr);
             if (s.sheet) {
-                SendMessageW(s.sheet, EM_SETLIMITTEXT, 2 * (SheetPageBytes + 512), 0);
                 SendMessageW(s.sheet, WM_SETFONT, reinterpret_cast<WPARAM>(s.font_sheet), TRUE);
                 SendMessageW(s.sheet, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(8, 8));
                 WNDPROC old_sheet = reinterpret_cast<WNDPROC>(
@@ -2731,7 +2667,8 @@ static LRESULT CALLBACK FeedbackProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 float scale = static_cast<float>(s.dpi) / 96.0f;
                 if (s.sheet_open) {
                     if (s.sheet_edit_shown && PtIn(s.rc_sheet_edit, pt.x / scale, pt.y / scale)) {
-                        SendMessageW(s.sheet, WM_MOUSEWHEEL, wp, lp);
+                        int delta = GET_WHEEL_DELTA_WPARAM(wp);
+                        SendMessageW(s.sheet, EM_LINESCROLL, 0, delta > 0 ? -3 : 3);
                     }
                     return 0;
                 }
@@ -2753,22 +2690,6 @@ static LRESULT CALLBACK FeedbackProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             float y = static_cast<float>(static_cast<short>(HIWORD(lp))) / scale;
             s.mouse_x = static_cast<int>(LOWORD(lp));
             s.mouse_y = static_cast<int>(HIWORD(lp));
-            if (s.sheet_scroll_drag && s.sheet) {
-                int total = static_cast<int>(SendMessageW(s.sheet, EM_GETLINECOUNT, 0, 0));
-                int visible = SheetVisibleLines(s);
-                int first = static_cast<int>(SendMessageW(s.sheet, EM_GETFIRSTVISIBLELINE, 0, 0));
-                float track_h = s.rc_sheet_scroll.bottom - s.rc_sheet_scroll.top;
-                if (total > visible && track_h > 1.0f) {
-                    int target = s.sheet_scroll_start_line +
-                        static_cast<int>(roundf((y - static_cast<float>(s.sheet_scroll_drag_y)) /
-                                               track_h * (total - visible)));
-                    if (target < 0) target = 0;
-                    if (target > total - visible) target = total - visible;
-                    SendMessageW(s.sheet, EM_LINESCROLL, 0, target - first);
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                }
-                return 0;
-            }
             int hz = HitTest(s, x, y);
             if (hz != s.hover_hit) {
                 s.hover_hit = hz;
@@ -2809,13 +2730,6 @@ static LRESULT CALLBACK FeedbackProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             float x = static_cast<float>(static_cast<short>(LOWORD(lp))) / scale;
             float y = static_cast<float>(static_cast<short>(HIWORD(lp))) / scale;
             int hz = HitTest(s, x, y);
-            if (hz == FB_HIT_SHEET_SCROLL && s.sheet) {
-                s.sheet_scroll_drag = 1;
-                s.sheet_scroll_drag_y = static_cast<int>(y);
-                s.sheet_scroll_start_line = static_cast<int>(SendMessageW(s.sheet, EM_GETFIRSTVISIBLELINE, 0, 0));
-                SetCapture(hwnd);
-                return 0;
-            }
             if (hz != FB_HIT_NONE) {
                 s.pressed_hit = hz;
                 if (hz > 0 && hz < FB_HIT_MAX) s.pr[hz] = 1.0f;
@@ -2835,11 +2749,6 @@ static LRESULT CALLBACK FeedbackProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             return 0;
         }
         case WM_LBUTTONUP: {
-            if (s.sheet_scroll_drag) {
-                s.sheet_scroll_drag = 0;
-                if (GetCapture() == hwnd) ReleaseCapture();
-                return 0;
-            }
             if (s.pressed_hit != FB_HIT_NONE) {
                 if (GetCapture() == hwnd) ReleaseCapture();
                 float scale = static_cast<float>(s.dpi) / 96.0f;
@@ -2861,7 +2770,8 @@ static LRESULT CALLBACK FeedbackProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             }
             if (s.sheet_open) {
                 if (wp == VK_ESCAPE) CloseSheet(s);
-                if (wp == VK_LEFT || wp == VK_RIGHT) ShowSheetPage(s, s.sheet_page + (wp == VK_RIGHT ? 1 : -1));
+                else if (s.sheet_edit_shown && wp >= VK_PRIOR && wp <= VK_DOWN)
+                    SendMessageW(s.sheet, msg, wp, lp);
                 return 0;
             }
             if (wp == VK_ESCAPE) {

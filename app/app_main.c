@@ -562,14 +562,6 @@ static LRESULT CALLBACK app_ctrl_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-static int diagnostic_navigation(MSG *msg) {
-    if (msg->message != WM_KEYDOWN || (msg->wParam != VK_TAB && msg->wParam != VK_ESCAPE)) return 0;
-    HWND root = GetAncestor(msg->hwnd, GA_ROOT);
-    wchar_t cls[48];
-    return root && GetClassNameW(root, cls, ARRAYSIZE(cls)) &&
-           !wcscmp(cls, L"OctansDiagnosticsWnd") && IsDialogMessageW(root, msg);
-}
-
 int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show) {
     (void)prev;
     (void)show;
@@ -602,7 +594,6 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show) {
         if (octans_ui_init(&ops, &g_app)) return 2;
         MSG msg;
         while (GetMessageW(&msg, NULL, 0, 0) > 0) {
-            if (diagnostic_navigation(&msg)) continue;
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -710,7 +701,6 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show) {
     MSG msg;
     while (!InterlockedCompareExchange(&g_app.quit_flag, 0, 0) &&
            GetMessageW(&msg, NULL, 0, 0) > 0) {
-        if (diagnostic_navigation(&msg)) continue;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }

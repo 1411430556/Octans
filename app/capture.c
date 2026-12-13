@@ -30,6 +30,8 @@ struct capture {
     octans_textbuf_t text;
     HANDLE mutex, stop;
     octans_target_t targets[2];
+    octans_target_t other[OCTANS_CHOICES];
+    int linking;
     int ambiguous[2];
     int targets_n, pads, pad_count, bt_count;
     unsigned channels_n, samples, polls, generation;
@@ -273,33 +275,131 @@ static int same(const octans_target_t *t, const octans_hid_info_t *i, unsigned c
            t->pid == i->pid && !strcmp(t->group, i->group_key);
 }
 
-static void list(capture_t *c) {
-    octans_capture_t *job = c->job;
-    size_t n = inventory(c);
-    job->count = 0;
+#define BIT(k) (1u << (k))
+enum { BRAND_HINT = 1, MODEL_HINT = 2, MODEL_REQUIRED = 4 };
+_Static_assert(OCTANS_CHOICES >= OCTANS_MAX_HID_IFACES + OCTANS_MAX_BT_DEVICES + 1, "capture inventory capacity");
+
+static void hints(octans_target_t *t, const octans_diag_request_t *req, const wchar_t *mfr, const wchar_t *name) {
+    if (octans_diag_hint_matches(mfr, name, req->brand_hint, NULL)) t->hints |= BRAND_HINT;
+    /* The broad report highlighter also matches individual words like "Pro". */
+    if (*req->model_hint) {
+        t->hints |= MODEL_REQUIRED;
+        if (octans_diag_hint_matches(L"", name, req->model_hint, NULL)) t->hints |= MODEL_HINT;
+    }
+}
+
+int octans_capture_groups(octans_target_t *out, const octans_hid_info_t *hid,
+                          const octans_hid_topology_t *topo, size_t n, const octans_diag_request_t *req) {
+    int count = 0;
     for (size_t j = 0; j < n; ++j) {
-        octans_hid_info_t *i = c->hid + j;
-        unsigned id = c->topo[j].container_hash;
-        if (c->targets_n && same(c->targets, i, id)) continue;
+        const octans_hid_info_t *i = hid + j;
+        unsigned id = topo[j].container_hash;
         int k = 0;
-        while (k < job->count && !same(&job->choices[k], i, id)) ++k;
-        octans_target_t *t = &job->choices[k];
-        if (k == job->count) {
-            ++job->count;
+        while (k < count && !same(&out[k], i, id)) ++k;
+        octans_target_t *t = &out[k];
+        if (k == count) {
+            ++count;
             memset(t, 0, sizeof(*t));
             t->container = id;
             t->vid = i->vid;
             t->pid = i->pid;
             strcpy(t->group, i->group_key);
-            swprintf(t->label, ARRAYSIZE(t->label), L"%ls%ls%ls   %04X:%04X  ·  %02d",
-                i->manufacturer, *i->manufacturer ? L" " : L"", *i->product ? i->product : L"HID",
-                i->vid, i->pid, k + 1);
+            t->live = 1;
         }
         ++t->count;
-        t->suggested |= octans_diag_hint_matches(i->manufacturer, i->product, job->req.brand_hint, job->req.model_hint);
-        t->pad |= (i->usage_page == 1 && (i->usage == 4 || i->usage == 5)) || wcsstr(i->path, L"ig_") != NULL;
+        if (!t->name[0]) wcscpy(t->name, i->product);
+        hints(t, req, i->manufacturer, i->product);
+        if (i->is_bluetooth) t->conns |= BIT(OCTANS_CONN_BLUETOOTH);
+        if (i->usage_page == 1 && i->usage == 2) t->alternate |= BIT(OCTANS_DEV_MOUSE);
+        if (i->usage_page == 1 && i->usage == 6) t->alternate |= BIT(OCTANS_DEV_KEYBOARD);
+        if ((i->usage_page == 1 && (i->usage == 4 || i->usage == 5)) || wcsstr(i->path, L"ig_"))
+            t->kinds |= BIT(OCTANS_DEV_GAMEPAD);
+        /* Wildcards are probe candidates, never proof of a specific model or connection. */
+        for (size_t p = 0; p < g_protocols_count; ++p) {
+            const proto_entry_t *e = g_protocols + p;
+            if (octans_dec16(e->pid, 2u) == 0xffff || !octans_proto_matches_iface(e, i)) continue;
+            if (e->kind) t->kinds |= BIT(e->kind);
+            if (e->conn && !i->is_bluetooth) t->conns |= BIT(e->conn);
+        }
     }
-    if (c->targets_n) return;
+    for (int k = 0; k < count; ++k) {
+        octans_target_t *t = out+k;
+        if (!t->kinds) {
+            size_t j = 0;
+            while (j < n && !same(t, hid+j, topo[j].container_hash)) ++j;
+            int kind = octans_infer_kind_from_group(hid+j, hid, n);
+            if (!kind) kind = octans_bt_infer_kind(t->name, 0, 0, 0);
+            t->kinds = BIT(kind);
+        } else t->alternate = 0;
+        if (!t->conns) {
+            if (wcsstr(t->name, L"2.4")) t->conns = BIT(OCTANS_CONN_DONGLE_24G);
+            else if (octans_diag_hint_matches(L"", t->name, L"wired", NULL)) t->conns = BIT(OCTANS_CONN_WIRED);
+        }
+    }
+    return count;
+}
+
+static int appeared(const octans_target_t *t, const octans_target_t *previous, int n) {
+    for (int j = 0; j < n; ++j) {
+        const octans_target_t *p = previous+j;
+        if (t->type == p->type && t->container == p->container && t->vid == p->vid &&
+            t->pid == p->pid && !strcmp(t->group, p->group)) return t->live > p->live;
+    }
+    return 1;
+}
+
+/* A disappearing target must not silently switch the selection to the remaining mouse.
+ * On retry, require a new group or a Bluetooth reconnection. */
+int octans_capture_match(const octans_target_t *choices, int n, int category, int conn,
+                         const octans_target_t *previous, int previous_n, const octans_target_t *wireless) {
+    unsigned kinds = BIT(category);
+    if (category == OCTANS_DEV_HEADSET || category == OCTANS_DEV_EARBUDS)
+        kinds = BIT(OCTANS_DEV_HEADSET) | BIT(OCTANS_DEV_EARBUDS);
+    int winner = -2, windows = -2, uncertain = 0;
+    unsigned best = 0;
+    for (int i = 0; i < n; ++i) {
+        const octans_target_t *t = choices+i;
+        if (t->type == TARGET_WINDOWS) {
+            if (category == OCTANS_DEV_GAMEPAD && !previous) windows = i;
+            continue;
+        }
+        int bt = !!(t->conns & BIT(OCTANS_CONN_BLUETOOTH));
+        if (t->type == TARGET_HID && !bt && ((!t->vid && !t->pid) || !_wcsicmp(t->name, L"HID VHF Driver"))) continue;
+        if (conn && (bt != (conn == OCTANS_CONN_BLUETOOTH) || (t->conns && !(t->conns & BIT(conn))))) continue;
+        if (previous && !appeared(t, previous, previous_n)) continue;
+        if (t->type == TARGET_BT && !t->live) continue;
+        if (wireless) {
+            if (!(t->kinds & kinds) || t->type != TARGET_HID || !t->vid) continue;
+            if ((wireless->vid != t->vid || !t->conns) && !(t->hints & MODEL_HINT) &&
+                (!t->name[0] || _wcsicmp(t->name, wireless->name))) continue;
+        }
+        if (!(t->kinds & kinds) && category != OCTANS_DEV_OTHER) {
+            if (t->kinds != BIT(OCTANS_DEV_OTHER) && !(t->alternate & kinds)) continue;
+            if (!previous && !(t->hints & MODEL_HINT)) {
+                uncertain = 1;
+                continue;
+            }
+        }
+        if (!previous && ((t->hints & MODEL_REQUIRED) || t->live < 0) && !(t->hints & MODEL_HINT)) {
+            uncertain = 1;
+            continue;
+        }
+        if (!previous && category == OCTANS_DEV_OTHER && !(t->kinds & kinds) && !(t->hints & MODEL_HINT)) continue;
+        unsigned rank = previous ? 1 : 1 + t->hints;
+        if (rank > best) { winner = i; best = rank; }
+        else if (rank == best) winner = -1;
+    }
+    if (winner != -2) return winner;
+    return uncertain ? -1 : windows;
+}
+
+static void list(capture_t *c) {
+    octans_capture_t *job = c->job;
+    int retry = job->selected == -1 || job->selected == -2;
+    int old_count = job->count;
+    if (retry) memcpy(c->other, job->choices, old_count * sizeof(*c->other));
+    size_t n = inventory(c);
+    job->count = octans_capture_groups(job->choices, c->hid, c->topo, n, &job->req);
     size_t m = octans_bt_diagnose(c->bt, OCTANS_MAX_BT_DEVICES, c->evidence, NULL);
     for (size_t j = 0; j < m; ++j) {
         octans_bt_battery_t *b = c->bt + j;
@@ -315,33 +415,47 @@ static void list(capture_t *c) {
                 }
             }
         }
+        octans_target_t *t;
         if (hits == 2 && match >= 0) {
-            octans_target_t *t = &job->choices[match];
+            t = job->choices+match;
             snprintf(t->bt_group, sizeof(t->bt_group), "bt:%s", b->mac);
-            t->suggested |= octans_diag_hint_matches(L"", b->name, job->req.brand_hint, job->req.model_hint);
-            swprintf(t->label, ARRAYSIZE(t->label), L"Bluetooth   %ls   %04X:%04X  ·  %02d", b->name,
-                     t->vid, t->pid, match + 1);
-            continue;
+        } else {
+            t = &job->choices[job->count++];
+            memset(t, 0, sizeof(*t));
+            t->type = TARGET_BT;
+            snprintf(t->group, sizeof(t->group), "bt:%s", b->mac);
+            strcpy(t->bt_group, t->group);
+            t->live = c->evidence[j].pnp;
         }
-        octans_target_t *t = &job->choices[job->count++];
-        memset(t, 0, sizeof(*t));
-        t->type = TARGET_BT;
-        snprintf(t->group, sizeof(t->group), "bt:%s", b->mac);
-        strcpy(t->bt_group, t->group);
-        swprintf(t->label, ARRAYSIZE(t->label), L"Bluetooth   %ls  ·  %02d", b->name, job->count);
-        t->suggested = octans_diag_hint_matches(L"", b->name, job->req.brand_hint, job->req.model_hint);
+        t->conns = BIT(OCTANS_CONN_BLUETOOTH);
+        if (!t->kinds || t->kinds == BIT(OCTANS_DEV_OTHER))
+            t->kinds = BIT(octans_bt_infer_kind(b->name, b->class_of_device, b->is_handsfree, b->has_audio_service));
+        if (*b->name) wcscpy(t->name, b->name);
+        hints(t, &job->req, L"", b->name);
     }
     octans_target_t *t = &job->choices[job->count++];
     memset(t, 0, sizeof(*t));
     t->type = TARGET_WINDOWS;
-    t->pad = 1;
     strcpy(t->group, "xinput");
-    wcscpy(t->label, L"Windows   ·   XInput / Windows.Gaming.Input");
+    wcscpy(t->name, L"Windows");
+    job->selected = octans_capture_match(job->choices, job->count, job->category, job->req.conn_hint,
+                                         retry ? c->other : NULL, old_count, NULL);
 }
 
+static void select_target(capture_t *c, const octans_target_t *t);
+
 static void scan(capture_t *c) {
-    if (c->targets_n == 1 && c->targets->type != TARGET_HID) return;
+    octans_capture_t *job = c->job;
+    if (c->targets_n == 1 && c->targets->type != TARGET_HID && !c->linking) return;
     size_t n = inventory(c);
+    if (c->linking && c->targets_n == 1) {
+        int count = octans_capture_groups(c->other, c->hid, c->topo, n, &job->req);
+        int index = octans_capture_match(c->other, count, job->category, OCTANS_CONN_WIRED,
+                                         job->choices, job->count, c->targets);
+        if (index >= 0) select_target(c, c->other+index);
+        else if (index == -1) c->linking = 0;
+    }
+    if (c->targets_n == 1 && c->targets->type != TARGET_HID) return;
     unsigned found = 0;
     ++c->generation;
     AcquireSRWLockExclusive(&c->lock);
@@ -545,16 +659,16 @@ static void finish(capture_t *c) {
     job->length = n + c->text.len;
 }
 
-static void select_target(capture_t *c) {
+static void select_target(capture_t *c, const octans_target_t *t) {
     octans_capture_t *job = c->job;
-    const octans_target_t *t = job->choices + job->selected;
     char label[768];
-    octans_wide_to_utf8(t->label, label, sizeof(label));
+    octans_wide_to_utf8(t->name, label, sizeof(label));
     AcquireSRWLockExclusive(&c->lock);
     c->ambiguous[c->targets_n] = 1;
     c->targets[c->targets_n++] = *t;
-    c->pads |= job->category == OCTANS_DEV_GAMEPAD || t->pad;
-    write_line(c, "[target %d] %s interfaces=%d", c->targets_n - 1, label, t->count);
+    c->pads |= job->category == OCTANS_DEV_GAMEPAD || (t->kinds & BIT(OCTANS_DEV_GAMEPAD));
+    write_line(c, "[target %d] %s %04X:%04X interfaces=%d kinds=%u conns=%u hints=%u",
+               c->targets_n - 1, label, t->vid, t->pid, t->count, t->kinds, t->conns, t->hints);
     ReleaseSRWLockExclusive(&c->lock);
 }
 
@@ -578,7 +692,7 @@ static int begin(capture_t *c) {
     write_line(c, "read_only=1 stream=ReadFile control=HidD_descriptor_buffer_lengths "
                "delta=hex_offsets monitor=%s UI=visible_model_candidates",
                job->monitor ? "normal_polls_only" : "not_running");
-    select_target(c);
+    select_target(c, job->choices + job->selected);
     octans_observe(observe, c);
     return 1;
 }
@@ -596,17 +710,20 @@ DWORD WINAPI octans_capture_run(void *arg) {
                                          "plugged", "unplugged", "finish", "link"};
     while (!stopping(c)) {
         LONG cmd = read_flag(&job->command);
-        if (cmd == CAP_LIST) {
+        if (cmd == CAP_LIST && !c->targets_n) {
             list(c);
         } else if (cmd == CAP_MARK && c->targets_n) {
             AcquireSRWLockExclusive(&c->lock);
             write_line(c, "[reference] user_reported_pct=%d", job->reference);
             ReleaseSRWLockExclusive(&c->lock);
             display(c, 1);
-        } else if (cmd >= CAP_BEGIN && cmd <= CAP_LINK) {
-            if (cmd == CAP_BEGIN && !begin(c)) break;
+        } else if (cmd >= CAP_BEGIN && cmd <= CAP_FINISH) {
+            if (cmd == CAP_BEGIN && (c->targets_n || job->selected < 0 || job->selected >= job->count || !begin(c))) break;
             if (!c->targets_n) break;
-            if (cmd == CAP_LINK && c->targets_n == 1) select_target(c);
+            if (cmd == CAP_CABLE && !job->skipped && job->req.conn_hint != OCTANS_CONN_WIRED &&
+                c->targets->conns != BIT(OCTANS_CONN_WIRED))
+                c->linking = 1;
+            if (cmd == CAP_UNPLUG || cmd == CAP_FINISH) c->linking = 0;
             AcquireSRWLockExclusive(&c->lock);
             write_line(c, "[stage] %s skipped=%d", stages[cmd], job->skipped);
             ReleaseSRWLockExclusive(&c->lock);

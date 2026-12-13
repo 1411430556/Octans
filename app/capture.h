@@ -1,7 +1,13 @@
 #pragma once
 #include "../include/octans_capture.h"
+#include "../core/hid_enum.h"
 
 DWORD WINAPI octans_capture_run(void *arg);
+
+int octans_capture_groups(octans_target_t *out, const octans_hid_info_t *hid,
+                          const octans_hid_topology_t *topo, size_t n, const octans_diag_request_t *req);
+int octans_capture_match(const octans_target_t *choices, int n, int category, int conn,
+                         const octans_target_t *previous, int previous_n, const octans_target_t *wireless);
 
 /* Packet history and replay use the same lossless formatter. */
 typedef struct octans_packet {

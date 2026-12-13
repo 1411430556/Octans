@@ -10,11 +10,12 @@
 enum { CAP_LIST = 1, CAP_BEGIN, CAP_OFF, CAP_ON, CAP_CABLE, CAP_UNPLUG, CAP_FINISH, CAP_LINK, CAP_MARK };
 enum { TARGET_HID, TARGET_BT, TARGET_WINDOWS };
 typedef struct octans_target {
-    wchar_t label[176];
+    wchar_t name[128];
     char group[64], bt_group[20];
     unsigned container;
     unsigned short vid, pid;
-    int type, count, pad, suggested;
+    int type, count, live;
+    unsigned kinds, conns, hints, alternate;
 } octans_target_t;
 
 /* UI submits one command at a time. The worker publishes results by clearing
@@ -23,6 +24,7 @@ typedef struct octans_capture {
     octans_diag_request_t req;
     HANDLE thread, wake;
     volatile LONG command, cancel, refs, frames, changes, errors, limited;
+    /* CAP_LIST: -3 resets the comparison. -2 missing, -1 ambiguous, >=0 selected. */
     int category, selected, skipped, count, reference, monitor;
     volatile LONG rescan;
     volatile LONG64 io_start;

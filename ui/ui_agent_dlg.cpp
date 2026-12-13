@@ -24,7 +24,6 @@ void DrawAgentGlyph(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *brush, ID2D1Str
 namespace {
 
 constexpr int Width = 350, SummaryHeight = 410;
-constexpr int PreviewChunk = 24 * 1024;
 constexpr int CardHeight = 208, FoldedStride = 50;
 constexpr int FormHeight = 116 + CardHeight + 112;
 constexpr int MaxHeight = FormHeight + FoldedStride * 2;
@@ -46,8 +45,7 @@ struct AgentPage {
     D2D1_RECT_F track = {};
     bool loading = false;
     wchar_t *prompt = nullptr;
-    int chars = 0, part = 0;
-    int Parts() const { return (chars + PreviewChunk - 1) / PreviewChunk; }
+    int chars = 0;
     octans_agent_device_t devices[OCTANS_AGENT_MAX] = {};
     D2D1_RECT_F rect[End] = {};
     int hover = None, pressed = None, focus = None;
@@ -56,7 +54,6 @@ struct AgentPage {
     int scanned = 0;
     bool limited = false;
     bool animate = false, timer_period = false;
-    unsigned hid = 0, bt = 0, pads = 0;
     float progress = 1, previous = 1;
     float from = 0, selected = 0;
     ComPtr<ID2D1Factory> factory;
@@ -229,13 +226,14 @@ void Paint(HDC dc) {
     const StrId headings[] = {STR_AGENT_FIRST, STR_AGENT_SCAN, STR_AGENT_PROMPT};
     text(Tr(headings[s.step]), MakeRect(17,60,268,86), ink, s.title.Get());
     StrId hint = s.step == Devices ? STR_AGENT_HINT : s.step == Scanning ? STR_AGENT_LOCAL : STR_AGENT_READY;
+    if (s.step == Preview && s.limited) hint = STR_FB_DIAG_LIMIT;
     if (s.message == STR_AGENT_EMPTY || s.message == STR_AGENT_DONE || s.message == STR_AGENT_BUSY) hint = s.message;
-    text(Tr(hint), MakeRect(17,84,336,107), hint == STR_AGENT_EMPTY || hint == STR_AGENT_BUSY ? pal.ring_low : sub, s.label.Get());
+    bool warning = hint == STR_AGENT_EMPTY || hint == STR_AGENT_BUSY || hint == STR_FB_DIAG_LIMIT;
+    text(Tr(hint), MakeRect(17,84,336,107), warning ? pal.ring_low : sub, s.label.Get());
 
     wchar_t name[144];
     if (s.rect[Prev].right || s.rect[Next].right) {
-        bool preview = s.step == Preview;
-        swprintf(name, ARRAYSIZE(name), L"%d / %d", (preview ? s.part : s.index)+1, preview ? s.Parts() : s.count);
+        swprintf(name, ARRAYSIZE(name), L"%d / %d", s.index+1, s.count);
         text(name, MakeRect(247,59,307,87), sub, s.segment.Get());
         for (int id = Prev; id <= Next; ++id) if (s.rect[id].right) {
             hover(id, 7);
@@ -290,29 +288,12 @@ void Paint(HDC dc) {
         text(Tr(STR_AGENT_LOCAL), MakeRect(17,s.rect[Scan].top,202,s.rect[Scan].bottom), sub, s.label.Get());
     } else if (s.step == Scanning) {
         card(MakeRect(14,116,336,290));
-        if (s.message == STR_AGENT_FAIL) {
-            text(Tr(s.message), MakeRect(22,178,328,228), pal.ring_low);
-        } else {
-            unsigned values[] = {unsigned(s.count), s.hid, s.bt, s.pads};
-            StrId labels[] = {STR_AGENT_ADDED, STR_AGENT_HID, STR_AGENT_BT, STR_AGENT_PADS};
-            for (int i = 0; i < 4; ++i) {
-                float y = 119 + i*42.f;
-                wchar_t n[16];
-                if (Pending() && i) wcscpy(n, L"—");
-                else swprintf(n, ARRAYSIZE(n), L"%u", values[i]);
-                if (i) line(28,y,322,y,edge);
-                text(Tr(labels[i]), MakeRect(29,y,280,y+42), ink, s.label.Get());
-                text(n, MakeRect(281,y,329,y+42), sub);
-            }
-            text(Tr(s.limited ? STR_FB_DIAG_LIMIT :
-                    Pending() || s.scanned || s.hid || s.bt || s.pads ? STR_AGENT_RESULTS : STR_AGENT_MISSING),
-                 MakeRect(16,298,334,330), s.limited ? pal.ring_low : sub, s.label.Get());
-        }
-        button(Again, STR_AGENT_RESCAN);
+        text(Tr(s.message), MakeRect(22,178,328,228), Pending() ? sub : pal.ring_low);
     } else {
         card(MakeRect(14,116,336,s.height-74.f));
         button(Copy, s.message == STR_AGENT_DONE ? STR_FB_COPY_AGAIN : STR_AGENT_COPY, true);
     }
+    button(Again, STR_AGENT_RESCAN, s.step == Scanning);
     button(Scan, STR_AGENT_START, true);
     button(Back, STR_AGENT_BACK);
     if (s.focus && s.rect[s.focus].right && GetFocus() == s.hwnd) box(s.rect[s.focus], pal.text_muted, 8, true);
@@ -334,15 +315,14 @@ void Layout() {
     r[Close] = MakeRect(310,11,336,37);
     const float bottom = (s.step == Devices && TargetHeight() > s.height ? TargetHeight() : s.height)-16.f;
     auto primary = MakeRect(212,bottom-38,336,bottom);
-    auto pager = [&](int index, int count) {
-        if (index) r[Prev] = MakeRect(221,60,247,86);
-        if (index+1 < count) r[Next] = MakeRect(307,60,333,86);
-    };
     if (s.step == Devices) {
         if (s.index < s.first) s.first = s.index;
         if (s.index > s.first+2) s.first = s.index-2;
         if (s.first+3 > s.count) s.first = s.count-VisibleCards();
-        if (s.count > 3) pager(s.index, s.count);
+        if (s.count > 3) {
+            if (s.index) r[Prev] = MakeRect(221,60,247,86);
+            if (s.index+1 < s.count) r[Next] = MakeRect(307,60,333,86);
+        }
         float top = 116 + s.offset;
         for (int i = 0; i < VisibleCards(); ++i) {
             bool active = s.index == s.first+i;
@@ -361,13 +341,10 @@ void Layout() {
     } else {
         r[Back] = MakeRect(14,bottom-38,102,bottom);
         if (s.step == Preview) {
-            pager(s.part, s.Parts());
+            r[Again] = MakeRect(108,bottom-38,206,bottom);
             r[Review] = MakeRect(19,123,331,s.height-80.f);
             r[Copy] = primary;
-        } else {
-            if (s.message != STR_AGENT_FAIL) r[Scan] = primary;
-            r[Again] = s.message == STR_AGENT_FAIL ? primary : MakeRect(108,bottom-38,206,bottom);
-        }
+        } else r[Again] = primary;
     }
     for (int i = 0; i < 3; ++i) {
         auto a = r[i == 2 ? Review : Brand+i];
@@ -396,34 +373,7 @@ void FitHeight(int height) {
 void ClearPrompt() {
     if (page.prompt) HeapFree(GetProcessHeap(), 0, page.prompt);
     page.prompt = nullptr;
-    page.chars = page.part = 0;
-}
-
-// Large multiline EDITs spend seconds wrapping offscreen lines. Bound the
-// visible text while keeping one complete UTF-16 buffer for the copy button.
-bool ShowPart(int part) {
-    auto &s = page;
-    if (part < 0 || part >= s.Parts()) return false;
-    auto boundary = [&](int i) {
-        int at = i * PreviewChunk;
-        if (!i) return 0;
-        if (at >= s.chars) return s.chars;
-        int p = at;
-        while (p > at-512 && s.prompt[p-1] != '\n') --p;
-        if (p > at-512) return p;
-        return at - (s.prompt[at-1] == '\r' || IS_HIGH_SURROGATE(s.prompt[at-1]));
-    };
-    int first = boundary(part), end = boundary(part+1);
-    // The hidden control initially has zero width, which forces character-by-character wrapping.
-    if (!part && s.step == Scanning)
-        MoveWindow(s.edits[2], Px(27), Px(129), Px(296), Px(SummaryHeight-215), FALSE);
-    wchar_t saved = s.prompt[end];
-    s.prompt[end] = 0;
-    bool ok = SetWindowTextW(s.edits[2], s.prompt+first) &&
-              GetWindowTextLengthW(s.edits[2]) == end-first;
-    s.prompt[end] = saved;
-    if (ok) s.part = part;
-    return ok;
+    page.chars = 0;
 }
 
 void ShowStep(Step step, StrId msg = STR_COUNT) {
@@ -455,15 +405,12 @@ void ShowStep(Step step, StrId msg = STR_COUNT) {
     if (!s.animate) FitHeight(TargetHeight());
     Layout();
     if (GetActiveWindow() == s.hwnd)
-        Focus(step == Devices ? MissingField(s.devices[s.index]) : None);
+        Focus(step == Devices ? MissingField(s.devices[s.index]) : step == Preview ? Review : None);
 }
 
 bool AppendDiagnostic(const char *report, size_t len) {
     auto &s = page;
     if (!report || !len || len >= OCTANS_AGENT_REPORT_CAP || strlen(report) != len) return false;
-    auto counts = strstr(report, "\r\nHID=");
-    unsigned hid, bt, pads;
-    if (!counts || sscanf(counts, " HID=%u BT=%u XInput=%u", &hid, &bt, &pads) != 3) return false;
     fb_diag_summary_t summary = {};
     if (fb_parse_diag_summary(report, &summary) == 0 && summary.truncated) s.limited = true;
     size_t cap = len + 16384;
@@ -489,9 +436,6 @@ bool AppendDiagnostic(const char *report, size_t len) {
         ok = n > 1;
         if (ok) {
             s.chars += n-1;
-            s.hid += hid;
-            s.bt += bt;
-            s.pads += pads;
             ++s.scanned;
         }
     }
@@ -521,9 +465,8 @@ void Ready(int status, const char *report, size_t len) {
         ShowStep(Scanning, STR_AGENT_FAIL);
     } else if (page.scanned < page.count) {
         ScanNextDevice();
-    } else if (ShowPart(0)) {
-        page.message = STR_COUNT;
-        Repaint();
+    } else if (ShowDiagnosticText(page.edits[2], page.prompt, page.chars)) {
+        ShowStep(Preview);
     } else ShowStep(Scanning, STR_AGENT_FAIL);
 }
 
@@ -562,31 +505,16 @@ void Action(int id) {
         else if (id == Prev) --s.index;
         else if (id == Next) ++s.index;
     }
-    if (s.step == Preview && (id == Prev || id == Next)) {
-        if (!ShowPart(s.part + (id == Next ? 1 : -1))) {
-            ShowStep(Scanning, STR_AGENT_FAIL);
-            return;
-        }
-        Layout();
-        Animate();
-        return;
-    }
-    if (id == Scan && s.step == Scanning) {
-        SendMessageW(s.edits[2], EM_SETSEL, 0, 0);
-        SendMessageW(s.edits[2], WM_VSCROLL, SB_TOP, 0);
-        ShowStep(Preview);
-    } else if (id == Scan || id == Again) {
+    if (id == Scan || id == Again) {
         ShowStep(Scanning, STR_AGENT_WAIT);
         s.scanned = 0;
         s.limited = false;
-        s.hid = s.bt = s.pads = 0;
         ScanNextDevice();
     } else if (id == Copy) {
         bool ok = s.prompt && FeedbackCopyText(s.hwnd, s.prompt);
         s.message = ok ? STR_AGENT_DONE : STR_AGENT_BUSY;
         Animate();
     } else {
-        if (id == Back && s.step == Preview) { ShowStep(Scanning); return; }
         if (id == Back) CancelDiagnostics(Ready);
         ShowStep(Devices);
     }
@@ -794,11 +722,11 @@ void ShowAgentWindow(HMONITOR monitor) {
                              WS_POPUP|WS_CLIPCHILDREN,0,0,0,0,nullptr,nullptr,wc.hInstance,nullptr);
     if (!s.hwnd) return;
     for (int i = 0; i < 3; ++i) {
-        DWORD style = i == 2 ? ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|WS_VSCROLL : ES_AUTOHSCROLL;
+        DWORD style = i == 2 ? DiagnosticTextStyle : ES_AUTOHSCROLL;
         HWND edit = CreateWindowExW(0,L"EDIT",L"",WS_CHILD|style,0,0,0,0,s.hwnd,nullptr,wc.hInstance,nullptr);
         if (!edit) { AgentShutdown(); return; }
         s.edits[i] = edit;
-        SendMessageW(edit, EM_SETLIMITTEXT, i == 2 ? PreviewChunk + 512 : i == 1 ? 63 : 47, 0);
+        if (i != 2) SendMessageW(edit, EM_SETLIMITTEXT, i == 1 ? 63 : 47, 0);
         s.edit_proc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(edit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(EditProc)));
     }
     Resize(monitor, GetMonitorDpiSafe(monitor,nullptr), nullptr);

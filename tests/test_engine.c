@@ -36,6 +36,60 @@ static int g_tests_failed = 0;
     } \
 } while (0)
 
+static void test_capture_targets(void) {
+    octans_hid_info_t h[] = {
+        {.vid=0x04f3, .pid=0x026e, .group_key="usb1", .product=L"EWEADN X23 Pro",
+         .usage_page=1, .usage=2, .input_len=8, .interface_num=0},
+        {.vid=0x04f3, .pid=0x026e, .group_key="usb1", .product=L"EWEADN X23 Pro",
+         .usage_page=1, .usage=6, .interface_num=1},
+        {.vid=0x062a, .pid=0x38cf, .group_key="usb2", .product=L"USB 2.4G Keyboard Mouse",
+         .usage_page=1, .usage=6, .interface_num=0},
+        {.vid=0x062a, .pid=0x38cf, .group_key="usb2", .product=L"USB 2.4G Keyboard Mouse",
+         .usage_page=1, .usage=2, .interface_num=1},
+        {.vid=0x5e2a, .pid=0x71b4, .group_key="vhf", .product=L"HID VHF Driver", .usage_page=1, .usage=2},
+        {.group_key="system", .usage_page=1, .usage=2},
+        {.vid=0xffff, .pid=0xabab, .group_key="bt", .usage_page=1, .usage=2, .is_bluetooth=1},
+        {.vid=0x04f3, .pid=0x026e, .group_key="usb1", .product=L"EWEADN X23 Pro",
+         .usage_page=1, .usage=2, .input_len=8, .interface_num=0},
+    };
+    octans_hid_topology_t topo[] = {{.container_hash=1}, {.container_hash=1}, {.container_hash=2},
+        {.container_hash=2}, {.container_hash=3}, {.container_hash=4}, {.container_hash=5}, {.container_hash=6}};
+    octans_diag_request_t req = {0};
+    octans_target_t g[ARRAYSIZE(h)];
+    int n = octans_capture_groups(g, h, topo, ARRAYSIZE(h), &req);
+    int mouse = OCTANS_DEV_MOUSE, wire = OCTANS_CONN_WIRED, rf = OCTANS_CONN_DONGLE_24G;
+    ASSERT_TRUE(n == 6 && g[0].count == 2 && g[1].count == 2);
+    ASSERT_TRUE(octans_capture_match(g, n-1, mouse, wire, NULL, 0, NULL) == 0);
+    ASSERT_TRUE(octans_capture_match(g, n, OCTANS_DEV_KEYBOARD, rf, NULL, 0, NULL) == 1);
+    ASSERT_TRUE(octans_capture_match(g, n, mouse, OCTANS_CONN_BLUETOOTH, NULL, 0, NULL) == 4);
+    ASSERT_TRUE(octans_capture_match(g, n, mouse, wire, NULL, 0, NULL) == -1);
+    /* Unplugging one mouse must not start diagnosing the other mouse. */
+    ASSERT_TRUE(octans_capture_match(g, n-1, mouse, wire, g, n, NULL) < 0);
+    ASSERT_TRUE(octans_capture_match(g, n, mouse, wire, g, n-1, NULL) == 5);
+    ASSERT_TRUE(octans_capture_match(g, n, mouse, wire, g, 0, NULL) == -1);
+    ASSERT_TRUE(octans_capture_match(g, n, mouse, wire, g, n-1, g+1) < 0);
+    ASSERT_TRUE(octans_capture_match(g, n, mouse, wire, g, n-1, g) == 5);
+    ASSERT_TRUE(octans_capture_match(g, n, mouse, rf, NULL, 0, NULL) == -1);
+    ASSERT_TRUE(octans_capture_match(g, n, mouse, rf, g, 1, NULL) == 1);
+    ASSERT_TRUE(octans_capture_match(g, n, OCTANS_DEV_OTHER, wire, g, n-1, NULL) == 5);
+    ASSERT_TRUE(octans_capture_match(g, n, OCTANS_DEV_KEYBOARD, wire, g, n-1, NULL) < 0);
+    wcscpy(req.model_hint, L"X23 Pro");
+    wcscpy(h[7].product, L"Other Mouse Pro");
+    n = octans_capture_groups(g, h, topo, ARRAYSIZE(h), &req);
+    ASSERT_TRUE(octans_capture_match(g, n, mouse, wire, NULL, 0, NULL) == 0);
+    ASSERT_TRUE(octans_capture_match(g+5, 1, mouse, wire, NULL, 0, NULL) == -1);
+    ASSERT_TRUE(octans_capture_match(g+5, 1, mouse, wire, g, n-1, NULL) == 0);
+    ASSERT_TRUE(octans_capture_match(g, n, OCTANS_DEV_GAMEPAD, rf, NULL, 0, NULL) == -2);
+    g[n].type = TARGET_WINDOWS;
+    ASSERT_TRUE(octans_capture_match(g, n+1, OCTANS_DEV_GAMEPAD, rf, NULL, 0, NULL) == n);
+    ASSERT_TRUE(octans_capture_match(g, n+1, OCTANS_DEV_SPEAKER, rf, NULL, 0, NULL) == -2);
+    octans_target_t bt = {.type=TARGET_BT, .live=-1, .kinds=1u<<OCTANS_DEV_SPEAKER, .conns=1u<<OCTANS_CONN_BLUETOOTH};
+    ASSERT_TRUE(octans_capture_match(&bt, 1, OCTANS_DEV_SPEAKER, OCTANS_CONN_BLUETOOTH, NULL, 0, NULL) == -1);
+    octans_target_t old = bt;
+    bt.live = 1;
+    ASSERT_TRUE(octans_capture_match(&bt, 1, OCTANS_DEV_SPEAKER, OCTANS_CONN_BLUETOOTH, &old, 1, NULL) == 0);
+}
+
 static void test_capture_replay(void) {
     octans_packet_t *packets = NULL;
     char line[2048];
@@ -12128,6 +12182,7 @@ static void test_vgn_v4(void) {
 int main(void) {
     test_power_pause_and_receiver_policy();
     test_vgn_v4();
+    test_capture_targets();
     test_capture_replay();
     test_agent_prompt();
     test_feedback_diagnostics_primitives();
