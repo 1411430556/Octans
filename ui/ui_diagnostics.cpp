@@ -276,29 +276,26 @@ void Paint(HDC dc) {
             break;
         case Off:
             heading = L10n(L"关闭设备电源",L"Turn off your device");
-            hint = L10n(L"只关闭设备上的开关，其他连接保持不变。",L"Use the power switch. Leave cables in place.");
-            note = kinds[w.kind]==OCTANS_DEV_MOUSE ?
-                L10n(L"关掉鼠标后，按回车键确认。",L"Press Enter after turning off the mouse.") :
-                L10n(L"没有电源开关可以跳过。",L"Skip if there is no power switch.");
             main = L10n(L"已关闭",L"Turned off");
+            hint = L10n(L"关掉设备上的电源开关，再点击「已关闭」。",L"Switch off the device, then click “Turned off”.");
+            note = L10n(L"没有电源开关时，点击「跳过」。",L"If there’s no power switch, click “Skip”.");
             break;
         case On:
             heading = L10n(L"重新打开设备",L"Turn it back on");
-            hint = L10n(L"等设备恢复连接后再确认。",L"Wait until your device reconnects.");
+            hint = L10n(L"等设备恢复连接后，点击「已重新连接」。",L"Once connected, click “Reconnected”.");
             main = L10n(L"已重新连接",L"Reconnected");
             break;
         case Plug:
             heading = Wired() ? L10n(L"重新插入连接线",L"Reconnect the cable") : L10n(L"插入充电线",L"Connect the charging cable");
-            hint = Wired() ? L10n(L"等设备恢复连接后再确认。",L"Wait until the device reconnects.") : L10n(L"将设备接到电脑，开始充电后再确认。",L"Connect to the PC and wait for charging.");
-            if (!Wired()) note = L10n(L"不支持充电可以跳过。",L"Skip if the device can’t be charged.");
+            hint = Wired() ? L10n(L"等设备恢复连接后，点击「已插入」。",L"Once reconnected, click “Connected”.") :
+                L10n(L"将设备接到电脑，开始充电后点击「已插入」。",L"Once charging starts, click “Connected”.");
+            if (!Wired()) note = L10n(L"设备不支持充电时，点击「跳过」。",L"If the device can’t charge, click “Skip”.");
             main = L10n(L"已插入",L"Connected");
             break;
         case Unplug:
             heading = Wired() ? L10n(L"拔下连接线",L"Unplug the cable") : L10n(L"拔掉充电线",L"Unplug the charging cable");
-            hint = Wired() ? L10n(L"断开设备与电脑的连接，稍后会提示插回。",L"Disconnect it from the PC, then confirm.") :
-                L10n(L"等待设备恢复无线连接后再确认。",L"Wait for the wireless connection to return.");
-            if (Wired() && kinds[w.kind]==OCTANS_DEV_MOUSE)
-                note = L10n(L"拔下鼠标后，按回车键确认。",L"Press Enter after unplugging the mouse.");
+            hint = Wired() ? L10n(L"拔下连接线后，点击「已拔掉」。",L"Unplug the cable, then click “Unplugged”.") :
+                L10n(L"等设备恢复无线连接后，点击「已拔掉」。",L"Once wireless is back, click “Unplugged”.");
             main = L10n(L"已拔掉",L"Unplugged");
             break;
         case Extend:
@@ -323,6 +320,20 @@ void Paint(HDC dc) {
             hint = L10n(L"请检查设备连接，稍后重新诊断。",L"Check the connection and try again.");
             main = L10n(L"关闭",L"Close");
             other = nullptr;
+        }
+        if (w.step>=Off && w.step<=Unplug) {
+            if (w.pending) {
+                hint = L10n(L"正在记录，请稍候。",L"Recording, please wait.");
+                note = nullptr;
+            } else if (kinds[w.kind]==OCTANS_DEV_MOUSE && (w.step==Off || (w.step==Unplug && Wired()))) {
+                const bool enter = w.focus==None || w.focus==Primary;
+                swprintf(detail,ARRAYSIZE(detail),enter ?
+                    L10n(L"点击「%ls」或按回车键，任选一种即可。",L"Click “%ls” or press Enter.") :
+                    L10n(L"点击「%ls」即可继续。",L"Click “%ls” to continue."),main);
+                hint = w.step==Off ? L10n(L"关掉鼠标电源，其他连接保持不变。",L"Turn off the mouse. Leave cables in place.") :
+                                     L10n(L"拔下鼠标连接线，先不要插回。",L"Unplug your mouse and leave it unplugged.");
+                note = detail;
+            }
         }
         float radius = showReading ? 23.f : 30.f;
         float titleOffset = showReading ? 44.f : 53.f;
