@@ -22,6 +22,7 @@
 
 #include "octans_core.h"
 #include "octans_ui_api.h"
+#include "capture.h"
 #include "../engine/diag.h"
 #include "../core/hid_dev.h"
 #include "../engine/poll_schedule.h"
@@ -44,6 +45,8 @@ typedef struct octans_app {
     HWND ctrl_hwnd;
     HDEVNOTIFY dev_notify;
     UINT msg_show_panel;
+    UINT msg_diagnostics;
+    HANDLE capture;
     UINT msg_reload_rules;
 
     HANDLE wake_event;
@@ -240,6 +243,21 @@ static int ui_op_get_autostart(void *ctx) {
 static int ui_op_request_diagnostics(void *ctx, const octans_diag_request_t *req) {
     octans_app_t *app = (octans_app_t *)ctx;
     if (!app || !req) return -1;
+    if (req->kind == OCTANS_DIAG_CAPTURE) {
+        if (req->struct_size != sizeof(octans_capture_t)) return -1;
+        if (app->capture) {
+            if (WaitForSingleObject(app->capture, 0) != WAIT_OBJECT_0) return -1;
+            CloseHandle(app->capture);
+            app->capture = NULL;
+        }
+        octans_capture_t *job = (octans_capture_t *)req;
+        InterlockedIncrement(&job->refs);
+        job->thread = CreateThread(NULL, 0, octans_capture_run, job, 0, NULL);
+        if (!job->thread) { octans_capture_release(job); return -1; }
+        DuplicateHandle(GetCurrentProcess(), job->thread, GetCurrentProcess(), &app->capture,
+                        SYNCHRONIZE, FALSE, 0);
+        return 0;
+    }
     AcquireSRWLockExclusive(&app->cmd_lock);
     if (app->has_pending_diag || InterlockedCompareExchange(&app->diag_running, 0, 0) != 0) {
         ReleaseSRWLockExclusive(&app->cmd_lock);
@@ -315,7 +333,7 @@ static void run_pending_diagnostics(octans_app_t *app) {
     ReleaseSRWLockExclusive(&app->cmd_lock);
     if (!has) return;
 
-    size_t cap = req.kind == OCTANS_DIAG_AGENT_PROBE ? OCTANS_AGENT_REPORT_CAP : 65536u;
+    size_t cap = OCTANS_AGENT_REPORT_CAP;
     char *buf = (char *)HeapAlloc(GetProcessHeap(), 0, cap);
     int rc = -1;
     if (buf) {
@@ -451,6 +469,10 @@ static DWORD WINAPI backend_worker_proc(LPVOID param) {
 }
 
 static LRESULT CALLBACK app_ctrl_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (g_app.msg_diagnostics && msg == g_app.msg_diagnostics) {
+        octans_ui_on_diagnostics_ready(OCTANS_DIAG_SHOW, "", 0);
+        return 1;
+    }
     if (g_app.msg_show_panel != 0 && msg == g_app.msg_show_panel) {
         octans_ui_show_panel(-1, -1);
         return 0;
@@ -540,6 +562,14 @@ static LRESULT CALLBACK app_ctrl_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+static int diagnostic_navigation(MSG *msg) {
+    if (msg->message != WM_KEYDOWN || (msg->wParam != VK_TAB && msg->wParam != VK_ESCAPE)) return 0;
+    HWND root = GetAncestor(msg->hwnd, GA_ROOT);
+    wchar_t cls[48];
+    return root && GetClassNameW(root, cls, ARRAYSIZE(cls)) &&
+           !wcscmp(cls, L"OctansDiagnosticsWnd") && IsDialogMessageW(root, msg);
+}
+
 int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show) {
     (void)prev;
     (void)show;
@@ -552,7 +582,34 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show) {
                         has_arg_flag(cmdline, L"--autostart");
     g_app.smoke_ms = parse_smoke_ms(cmdline);
     g_app.msg_show_panel = RegisterWindowMessageW(L"OctansShowPanelMsg");
+    g_app.msg_diagnostics = RegisterWindowMessageW(L"OctansDiagnosticsV2");
     g_app.msg_reload_rules = RegisterWindowMessageW(L"OctansReloadRulesMsg");
+
+    if (has_arg_flag(cmdline, L"--diagnostics")) {
+        HWND existing = FindWindowW(L"OctansAppCtrlWnd", NULL);
+        DWORD_PTR shown = 0;
+        if (existing && g_app.msg_diagnostics) {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(existing, &pid);
+            AllowSetForegroundWindow(pid);
+            if (SendMessageTimeoutW(existing, g_app.msg_diagnostics, 0, 0, SMTO_ABORTIFHUNG,
+                                    2000, &shown) && shown) return 0;
+        }
+        /* No running monitor. Do not start polling, autostart, tray or updates. */
+        octans_backend_ops_t ops = {0};
+        ops.request_diagnostics = ui_op_request_diagnostics;
+        ops.request_quit = ui_op_request_quit;
+        if (octans_ui_init(&ops, &g_app)) return 2;
+        MSG msg;
+        while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+            if (diagnostic_navigation(&msg)) continue;
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (g_app.capture) CloseHandle(g_app.capture);
+        octans_ui_shutdown();
+        return 0;
+    }
 
     /* Single-instance check (skip in automated --smoke runs if desired, or keep strict) */
     HANDLE mutex = CreateMutexW(NULL, TRUE, L"Local\\OctansBatteryTraySingleInstance");
@@ -653,6 +710,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show) {
     MSG msg;
     while (!InterlockedCompareExchange(&g_app.quit_flag, 0, 0) &&
            GetMessageW(&msg, NULL, 0, 0) > 0) {
+        if (diagnostic_navigation(&msg)) continue;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
@@ -680,13 +738,17 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show) {
         g_app.wake_event = NULL;
     }
 
+    octans_ui_shutdown();
+    if (g_app.capture) {
+        if (WaitForSingleObject(g_app.capture, 500) != WAIT_OBJECT_0) ExitProcess(0);
+        CloseHandle(g_app.capture);
+    }
     if (worker_joined) {
         octans_hid_set_stop_event(NULL);
         if (g_app.suspend_event) CloseHandle(g_app.suspend_event);
         octans_engine_destroy(g_app.eng);
     }
     g_app.eng = NULL;
-    octans_ui_shutdown();
 
     if (mutex) CloseHandle(mutex);
     if (!worker_joined) {

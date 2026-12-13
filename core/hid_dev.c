@@ -9,6 +9,43 @@
 
 #include <string.h>
 
+#ifdef OCTANS_DIAG_OBSERVER
+#include "hid_enum.h"
+
+static _Thread_local const octans_hid_info_t *observed;
+static _Thread_local size_t observed_count;
+static _Thread_local octans_hid_read_observer_fn observe_read;
+
+void octans_hid_observe_reads(const octans_hid_info_t *ifaces, size_t count,
+                              octans_hid_read_observer_fn emit) {
+    observed = ifaces;
+    observed_count = count;
+    observe_read = emit;
+}
+
+void octans_hid_observe_bind(octans_hid_dev_t *dev, const wchar_t *path) {
+    dev->observed_iface = 0;
+    for (size_t i = 0; i < observed_count; ++i) {
+        if (_wcsicmp(observed[i].path, path) == 0) {
+            dev->observed_iface = (uint16_t)(i + 1);
+            break;
+        }
+    }
+}
+
+static int read_result(const octans_hid_dev_t *dev, const char *method, int rid,
+                       const uint8_t *buf, int n) {
+    if (observe_read && dev && dev->observed_iface && dev->observed_iface <= observed_count) {
+        DWORD error = GetLastError();
+        observe_read(&observed[dev->observed_iface - 1], method, rid, buf, n, n < 0 ? dev->last_error : 0);
+        SetLastError(error);
+    }
+    return n;
+}
+#else
+#define read_result(dev, method, rid, buf, n) (n)
+#endif
+
 /* Installed before worker creation, removed only after it joins. */
 static HANDLE stop_event;
 
@@ -35,6 +72,9 @@ int octans_hid_open(const wchar_t *path, int want_write, int want_read, octans_h
     out->h_write = INVALID_HANDLE_VALUE;
     out->h_out = INVALID_HANDLE_VALUE;
     out->h_read = INVALID_HANDLE_VALUE;
+#ifdef OCTANS_DIAG_OBSERVER
+    if (observe_read) octans_hid_observe_bind(out, path);
+#endif
 
     if (octans_hid_paused()) return -1;
     DWORD access = want_write ? (GENERIC_READ | GENERIC_WRITE) : 0;
@@ -61,7 +101,7 @@ int octans_hid_open(const wchar_t *path, int want_write, int want_read, octans_h
 
     if (hw == INVALID_HANDLE_VALUE) {
         out->last_error = (int)GetLastError();
-        return -1;
+        return read_result(out, "open", -1, NULL, -1);
     }
     out->h_write = hw;
 
@@ -158,9 +198,9 @@ int octans_hid_get_feature(octans_hid_dev_t *dev, uint8_t report_id, uint8_t *bu
     buf[0] = report_id;
     if (octans_hid_paused() || !HidD_GetFeature(dev->h_write, buf, (ULONG)len)) {
         dev->last_error = (int)GetLastError();
-        return -1;
+        return read_result(dev, "GetFeature", report_id, buf, -1);
     }
-    return (int)len;
+    return read_result(dev, "GetFeature", report_id, buf, (int)len);
 }
 
 int octans_hid_get_input_report(octans_hid_dev_t *dev, uint8_t report_id, uint8_t *buf, size_t len) {
@@ -169,9 +209,9 @@ int octans_hid_get_input_report(octans_hid_dev_t *dev, uint8_t report_id, uint8_
     buf[0] = report_id;
     if (octans_hid_paused() || !HidD_GetInputReport(dev->h_write, buf, (ULONG)len)) {
         dev->last_error = (int)GetLastError();
-        return -1;
+        return read_result(dev, "GetInputReport", report_id, buf, -1);
     }
-    return (int)len;
+    return read_result(dev, "GetInputReport", report_id, buf, (int)len);
 }
 
 int octans_hid_set_feature(octans_hid_dev_t *dev, const uint8_t *buf, size_t len) {
@@ -261,7 +301,7 @@ int octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_t *buf,
     return octans_hid_write_output_intr_timed(dev, buf, len, 250u);
 }
 
-int octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *buf, size_t cap, uint32_t timeout_ms) {
+static int hid_read_input_impl(octans_hid_dev_t *dev, uint8_t *buf, size_t cap, uint32_t timeout_ms) {
     if (!dev || !dev->can_read || dev->h_read == INVALID_HANDLE_VALUE || !dev->h_event || !buf || cap == 0) {
         return -1;
     }
@@ -301,6 +341,11 @@ int octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *buf, size_t cap, uint3
         return (int)bytes_read;
     }
     return 0;
+}
+
+int octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *buf, size_t cap, uint32_t timeout_ms) {
+    int n = hid_read_input_impl(dev, buf, cap, timeout_ms);
+    return read_result(dev, "ReadFile", -1, buf, n);
 }
 
 void octans_hid_drain(octans_hid_dev_t *dev, int max_packets) {

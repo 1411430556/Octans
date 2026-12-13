@@ -116,6 +116,7 @@ $uiSources = @(
     "ui\ui_updater.cpp",
     "ui\ui_about_dlg.cpp",
     "ui\ui_feedback_dlg.cpp",
+    "ui\ui_diagnostics.cpp",
     "ui\ui_agent_dlg.cpp",
     "ui\ui_feedback_send.cpp",
     "ui\ui_settings_dlg.cpp",
@@ -138,8 +139,8 @@ $cliArgs = @("-std=c11", "-Os", "-Wall", "-Wextra", "-Werror", "-ffunction-secti
 if ($LASTEXITCODE -ne 0) { throw "Failed to build build\octans-cli.exe." }
 
 Write-Host "[3/7] Building & running build\test_engine.exe..."
-$testArgs = @("-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Iinclude") +
-            $coreSources + $engineSources + @("tests\test_engine.c", "-o", "build\test_engine.exe") + $backendLibs
+$testArgs = @("-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Iinclude", "-DOCTANS_DIAG_OBSERVER") +
+            $coreSources + $engineSources + @("app\capture.c", "tests\test_engine.c", "-o", "build\test_engine.exe") + $backendLibs
 & clang @testArgs
 if ($LASTEXITCODE -ne 0) { throw "Failed to build build\test_engine.exe." }
 
@@ -178,7 +179,7 @@ $resObj = "build\obj_app\octans_res.o"
 & windres -I app -I assets app\octans.rc -O coff -o $resObj
 if ($LASTEXITCODE -ne 0) { throw "Resource compilation failed for app\octans.rc" }
 
-$cFlags = @("-std=c11", "-Wall", "-Wextra", "-Werror", "-Iinclude")
+$cFlags = @("-std=c11", "-Wall", "-Wextra", "-Werror", "-Iinclude", "-DOCTANS_DIAG_OBSERVER")
 if ($DebugBuild) {
     $cFlags += @("-O0", "-g")
 } else {
@@ -186,7 +187,7 @@ if ($DebugBuild) {
 }
 
 $appObjs = @($resObj)
-foreach ($src in ($coreSources + $engineSources + @("app\app_main.c"))) {
+foreach ($src in ($coreSources + $engineSources + @("app\capture.c", "app\app_main.c"))) {
     $name = [System.IO.Path]::GetFileNameWithoutExtension($src)
     $objPath = "build\obj_app\$name.o"
     & clang @cFlags -c $src -o $objPath
@@ -201,6 +202,7 @@ if (-not $DebugBuild) {
 $allLibs = ($backendLibs + $uiLibs) | Select-Object -Unique
 & clang++ @linkFlags @appObjs $libOut @allLibs -o "build\Octans.exe"
 if ($LASTEXITCODE -ne 0) { throw "Link failed for build\Octans.exe" }
+Copy-Item -LiteralPath "installer\Octans-Diagnostics.cmd" -Destination "build\Octans-Diagnostics.cmd" -Force
 
 # Stage private Anthropic Serif font beside executable
 $srcFont = "ui\fonts\AnthropicSerifWebText.ttf"

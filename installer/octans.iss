@@ -53,7 +53,7 @@ Source: "..\build\fonts\AnthropicSerifWebText.ttf"; DestDir: "{app}\fonts"; Flag
 
 [Icons]
 Name: "{autoprograms}\Octans\Octans"; Filename: "{app}\Octans.exe"
-Name: "{autoprograms}\Octans\{cm:DiagnosticsShortcut}"; Filename: "{cmd}"; Parameters: "/d /c .\Octans-Diagnostics.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\Octans.exe"
+Name: "{autoprograms}\Octans\{cm:DiagnosticsShortcut}"; Filename: "{app}\Octans.exe"; Parameters: "--diagnostics"; WorkingDir: "{app}"
 Name: "{autoprograms}\Octans\{cm:UninstallShortcut}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Octans"; Filename: "{app}\Octans.exe"; Tasks: desktopicon
 

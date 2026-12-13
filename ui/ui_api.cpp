@@ -10,6 +10,8 @@
 #include "ui_about_dlg.h"
 #include "ui_feedback_dlg.h"
 #include "ui_agent_dlg.h"
+#include "ui_diagnostics.h"
+#include "octans_capture.h"
 #include "ui_updater.h"
 #include "octans_version.h"
 #include <stdio.h>
@@ -1630,6 +1632,10 @@ void DiscardDiagnostic(DiagnosticHandler handler) {
 }
 
 static void DeliverDiagnostic(int status, const char *report, size_t len) {
+    if (status == OCTANS_DIAG_SHOW) {
+        OpenDiagnostics(nullptr, {}, nullptr);
+        return;
+    }
     auto handler = pending_handler;
     pending_handler = nullptr;
     if (draining_diagnostic) {
@@ -2103,6 +2109,10 @@ extern "C" int octans_ui_init_with_background_refresh(const octans_backend_ops_t
     st.last_inactive_hide_ms = 0;
     g_has_deferred = false;
     LoadUiConfig();
+    if (st.ops.request_diagnostics && st.ops.request_quit && !st.ops.request_refresh) {
+        st.initialized = true;
+        return OpenDiagnostics(nullptr, {}, nullptr) ? 0 : -1;
+    }
 
     g_msg_taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
 
@@ -2176,6 +2186,7 @@ extern "C" void octans_ui_shutdown(void) {
         g_bg_update_thread = nullptr;
     }
 
+    CancelDiagnostics(nullptr);
     AgentShutdown();
     pending_handler = nullptr;
     draining_diagnostic = false;

@@ -23,6 +23,7 @@
 #include "../include/octans_fb_fmt.h"
 #include "../include/octans_agent_prompt.h"
 #include "../include/octans_fb_hmac_win.h"
+#include "../app/capture.h"
 
 static int g_tests_run = 0;
 static int g_tests_failed = 0;
@@ -34,6 +35,31 @@ static int g_tests_failed = 0;
         ++g_tests_failed; \
     } \
 } while (0)
+
+static void test_capture_replay(void) {
+    octans_packet_t *packets = NULL;
+    char line[2048];
+    unsigned char data[136] = {0x2a};
+    data[61] = 0xa9;
+    ASSERT_TRUE(octans_capture_packet(&packets, 1, data, 62, 0, line, sizeof(line)) == 1);
+    ASSERT_TRUE(strstr(line, "len=62") && strlen(strstr(line, "data=")+5) == 124);
+    ASSERT_TRUE(!strcmp(line+strlen(line)-2, "A9"));
+    ASSERT_TRUE(octans_capture_packet(&packets, 1, data, 62, 15001, line, sizeof(line)) == 0);
+    ASSERT_TRUE(octans_capture_packet(&packets, 0, data, 62, 15002, line, sizeof(line)) == 1);
+    data[61]++;
+    ASSERT_TRUE(octans_capture_packet(&packets, 1, data, 62, 20100, line, sizeof(line)) == 2);
+    ASSERT_TRUE(strstr(line, "prev_repeat=1") && strstr(line, "last=15001ms") &&
+                strstr(line, "AA prev_len=62 delta_0based=3D,"));
+    data[0] = 0x24;
+    ASSERT_TRUE(octans_capture_packet(&packets, 1, data, 61, 21000, line, sizeof(line)) == 1);
+    data[0] = 0x9a;
+    ASSERT_TRUE(octans_capture_packet(&packets, 1, data, 64, 22000, line, sizeof(line)) == 1);
+    ASSERT_TRUE(octans_capture_packet(&packets, 1, data, sizeof(data), 23000, line, sizeof(line)) == 2);
+    ASSERT_TRUE(strstr(line, "prev_len=64") && strstr(line, "87,"));
+    ASSERT_TRUE(octans_capture_packet(&packets, 0, data, 64, 24000, line, 4) < 0);
+    octans_capture_free_packets(&packets);
+    ASSERT_TRUE(packets == NULL);
+}
 
 static void test_agent_prompt(void) {
     octans_agent_device_t dev[] = {{L" WOB ", L"Rainy75\r\n秘银", 0}, {L"A", L"B\"C", 3}};
@@ -47,6 +73,12 @@ static void test_agent_prompt(void) {
     ASSERT_TRUE(strstr(out, "【角色与目标】") == out && strstr(out, "【验收与交付】"));
     ASSERT_TRUE(strstr(out, "Rainy75") && strstr(out, "K98") && strstr(out, "GetFeature"));
     ASSERT_TRUE(!octans_agent_prompt(&tb, dev, 2, "#OCTANS-DIAG v1", 1, "zh-CN"));
+    const char v2[] = "#OCTANS-DIAG v2 ifaces=3 marked=3 ms=30899 trunc=1\r\nHID=3 BT=0 XInput=0\r\n[end]";
+    fb_diag_summary_t sum;
+    ASSERT_TRUE(!fb_parse_diag_summary(v2, &sum) && sum.ifaces == 3 && sum.truncated && sum.ms == 30899);
+    octans_tb_init(&tb, out, sizeof(out), NULL);
+    ASSERT_TRUE(octans_agent_prompt(&tb, dev, 2, v2, 1, "zh-CN") && strstr(out, v2));
+    ASSERT_TRUE(octans_agent_append_report(&tb, v2, 2) && strstr(out, "[device 2]"));
     ASSERT_TRUE(!octans_agent_field(NULL, L" \t　"));
     octans_tb_init(&tb, out, 100, NULL);
     ASSERT_TRUE(!octans_agent_prompt(&tb, dev, 2, OCTANS_AGENT_PROBE_HEADER, 0, "en"));
@@ -12096,6 +12128,7 @@ static void test_vgn_v4(void) {
 int main(void) {
     test_power_pause_and_receiver_policy();
     test_vgn_v4();
+    test_capture_replay();
     test_agent_prompt();
     test_feedback_diagnostics_primitives();
     test_feedback_fmt_and_send();

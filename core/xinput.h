@@ -34,6 +34,10 @@ int octans_xinput_map_battery(uint8_t type, uint8_t level, int *out_pct, int *ou
 size_t octans_xinput_enumerate(octans_xinput_battery_t *out, size_t max_count);
 size_t octans_xinput_enumerate_except(octans_xinput_battery_t *out, size_t max_count, unsigned skip_slots);
 
+/* Diagnostic sessions only. 0:0 means system overview. Returns UTF-8 bytes
+ * written without NUL. Short output buffers end with a truncation marker. */
+size_t octans_pad_diagnose(uint16_t vid, uint16_t pid, char *buf, size_t cap);
+
 #ifdef __cplusplus
 }
 #endif

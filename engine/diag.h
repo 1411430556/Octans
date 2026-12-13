@@ -26,6 +26,7 @@ void octans_agent_redact_names(struct octans_hid_info *it);
 /* Cached state only. Diagnostics must never trigger a protocol poll. */
 int octans_diag_cache_ready(const octans_engine_t *eng, size_t *loaded_rules);
 const char *octans_diag_power_name(octans_power_state_t state);
+void octans_diag_os_version(unsigned long *major, unsigned long *minor, unsigned long *build);
 
 /** Pure hint matcher: brand is case-insensitive substring; model words need >= 3 chars. */
 int octans_diag_hint_matches(const wchar_t *manufacturer, const wchar_t *product,

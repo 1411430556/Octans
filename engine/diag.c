@@ -20,7 +20,7 @@
 
 #define DIAG_TOTAL_BUDGET_MS 6000u
 #define DIAG_MAX_GROUPS 64
-#define DIAG_SCRATCH_BYTES 32768u
+#define DIAG_SCRATCH_BYTES (256u * 1024u)
 
 typedef struct diag_group {
     uint32_t hash;
@@ -110,7 +110,7 @@ static void safe_name(const wchar_t *in, char *out, size_t cap) {
     }
 }
 
-static void query_os_version(unsigned long *major, unsigned long *minor, unsigned long *build) {
+void octans_diag_os_version(unsigned long *major, unsigned long *minor, unsigned long *build) {
     *major = 0; *minor = 0; *build = 0;
     HMODULE mod = LoadLibraryW(L"ntdll.dll");
     if (mod) {
@@ -223,9 +223,7 @@ static void make_group_label(int index, char out[8]) {
 }
 
 static void append_hex_line(octans_textbuf_t *tb, const uint8_t *data, size_t len) {
-    size_t limit = len > 48 ? 48 : len;
-    for (size_t i = 0; i < limit; ++i) octans_tb_printf(tb, "%02X ", data[i]);
-    if (len > limit) octans_tb_printf(tb, "... omitted=%zuB", len - limit);
+    for (size_t i = 0; i < len && !tb->truncated; ++i) octans_tb_printf(tb, "%02X ", data[i]);
 }
 
 /* HID strings are supplied by firmware. Keep normal model names, but drop
@@ -343,7 +341,7 @@ int octans_engine_collect_diagnostics(octans_engine_t *eng,
     }
 
     unsigned long os_major = 0, os_minor = 0, os_build = 0;
-    query_os_version(&os_major, &os_minor, &os_build);
+    octans_diag_os_version(&os_major, &os_minor, &os_build);
     if (o->kind == OCTANS_DIAG_AGENT_PROBE) {
         octans_tb_init(&tb, buf, cap, NULL);
         octans_tb_printf(&tb, OCTANS_AGENT_PROBE_HEADER " | %s / Windows %lu.%lu.%lu\r\n"
@@ -352,8 +350,7 @@ int octans_engine_collect_diagnostics(octans_engine_t *eng,
                          n, bt_n, x_n, recognized, loaded_rules,
                          n == OCTANS_MAX_HID_IFACES ? " HID_limit" : "",
                          bt_n == OCTANS_MAX_BT_DEVICES ? " BT_limit" : "");
-        /* Same options as the installed diagnostic shortcut: probe --redact.
-           Mask names before formatting. Never request raw input or features. */
+        /* Legacy redacted probe for explicit callers. The wizard uses the scoped capture backend. */
         for (size_t i = 0; i < n; ++i) octans_agent_redact_names(&ifaces[i]);
         for (size_t i = 0; i < bt_n; ++i) wcscpy(bts[i].name, L"[redacted]");
         const octans_probe_opts_t probe = {1, 0, 1, 1};
@@ -504,7 +501,8 @@ int octans_engine_collect_diagnostics(octans_engine_t *eng,
     octans_tb_printf(&tb, "[hid]\n");
     unsigned timeout_skipped = 0, open_failed = 0, feature_ok = 0, feature_failed = 0;
     unsigned feature_skipped = 0, passive_ok = 0, passive_timeout = 0, passive_failed = 0;
-    char *scratch = (char *)HeapAlloc(GetProcessHeap(), 0, DIAG_SCRATCH_BYTES);
+    char *scratch = (char *)HeapAlloc(GetProcessHeap(), 0, DIAG_SCRATCH_BYTES + UINT16_MAX);
+    uint8_t *packet = scratch ? (uint8_t *)(scratch + DIAG_SCRATCH_BYTES) : NULL;
     if (!scratch) tb.truncated = 1;
     for (size_t idx = 0; idx < ordered; ++idx) {
         size_t i = order[idx];
@@ -532,17 +530,16 @@ int octans_engine_collect_diagnostics(octans_engine_t *eng,
                 if (!dev.preparsed) octans_tb_printf(&stb, "    CAPS unavailable\n");
                 else octans_hid_dump_caps_tb(&dev, &stb);
                 if (!it->is_system_exclusive && dev.feature_len > 0) {
-                    uint8_t feat_buf[256];
-                    size_t flen = dev.feature_len > sizeof(feat_buf) ? sizeof(feat_buf) : dev.feature_len;
-                    uint8_t rids[64];
-                    size_t rcount = octans_hid_collect_feature_rids(&dev, rids, 64u);
+                    size_t flen = dev.feature_len;
+                    uint8_t rids[256];
+                    size_t rcount = octans_hid_collect_feature_rids(&dev, rids, sizeof(rids));
                     size_t k = 0;
-                    for (; k < rcount && k < 8u; ++k) {
+                    for (; k < rcount && !stb.truncated; ++k) {
                         if (GetTickCount64() - report_start >= DIAG_TOTAL_BUDGET_MS) break;
-                        if (octans_hid_get_feature(&dev, rids[k], feat_buf, flen) >= 0) {
+                        if (octans_hid_get_feature(&dev, rids[k], packet, flen) >= 0) {
                             ++feature_ok;
                             octans_tb_printf(&stb, "    FEAT[0x%02X] (%zuB): ", (unsigned)rids[k], flen);
-                            append_hex_line(&stb, feat_buf, flen);
+                            append_hex_line(&stb, packet, flen);
                             octans_tb_printf(&stb, "\n");
                         } else {
                             ++feature_failed;
@@ -553,7 +550,7 @@ int octans_engine_collect_diagnostics(octans_engine_t *eng,
                     if (k < rcount) {
                         feature_skipped += (unsigned)(rcount - k);
                         octans_tb_printf(&stb, "    FEAT_SKIP count=%zu reason=%s\n",
-                                         rcount - k, k == 8u ? "rid_limit" : "time_budget");
+                                         rcount - k, stb.truncated ? "size_limit" : "time_budget");
                     }
                 }
                 if (want_read) {
@@ -565,14 +562,13 @@ int octans_engine_collect_diagnostics(octans_engine_t *eng,
                         ++timeout_skipped;
                         octans_tb_printf(&stb, "    PASSIVE_IN skipped=time_budget\n");
                     } else {
-                        uint8_t in_buf[128];
                         uint32_t wait = DIAG_TOTAL_BUDGET_MS - (uint32_t)used;
                         if (wait > 60u) wait = 60u;
-                        int rn = octans_hid_read_input(&dev, in_buf, sizeof(in_buf), wait);
+                        int rn = octans_hid_read_input(&dev, packet, UINT16_MAX, wait);
                         if (rn > 0) {
                             ++passive_ok;
                             octans_tb_printf(&stb, "    PASSIVE_IN (%dB): ", rn);
-                            append_hex_line(&stb, in_buf, (size_t)rn);
+                            append_hex_line(&stb, packet, (size_t)rn);
                             octans_tb_printf(&stb, "\n");
                         } else if (!rn) {
                             ++passive_timeout;

@@ -28,6 +28,11 @@
 #include <string.h>
 #include <wchar.h>
 
+#ifdef OCTANS_DIAG_OBSERVER
+#include <stdatomic.h>
+#include "diag_observer.h"
+#endif
+
 typedef struct {
     wchar_t path[512];
     octans_hid_dev_t dev;
@@ -128,6 +133,142 @@ static const char *power_to_str(octans_power_state_t p) {
     default: return "unknown";
     }
 }
+
+#ifdef OCTANS_DIAG_OBSERVER
+static SRWLOCK observer_lock = SRWLOCK_INIT;
+static octans_observer_fn observer;
+static void *observer_ctx;
+static uint64_t session_number;
+static _Atomic uint64_t active_session;
+static _Thread_local uint64_t poll_session;
+
+void octans_observe(octans_observer_fn emit, void *ctx) {
+    AcquireSRWLockExclusive(&observer_lock);
+    observer = emit;
+    observer_ctx = ctx;
+    atomic_store(&active_session, emit ? ++session_number : 0);
+    ReleaseSRWLockExclusive(&observer_lock);
+}
+
+static void observe_line(const char *group, const char *line) {
+    if (!group[0]) return;
+    AcquireSRWLockShared(&observer_lock);
+    /* A new wizard must not receive late results from an earlier session. */
+    if (observer && poll_session == session_number) observer(observer_ctx, group, line);
+    ReleaseSRWLockShared(&observer_lock);
+}
+
+static void observe_format(const char *group, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void observe_format(const char *group, const char *fmt, ...) {
+    char line[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    observe_line(group, line);
+}
+
+#define POLL_TRACE(...) do { if (poll_session) observe_format(__VA_ARGS__); } while (0)
+
+static void observe_hid_read(const octans_hid_info_t *info, const char *method, int rid,
+                              const uint8_t *data, int n, int error) {
+    if (n <= 0) {
+        observe_format(info->group_key, "HID-READ method=%s MI=%d UP=%04X:%04X request_id=%d result=%s error=%d",
+                       method, info->interface_num, info->usage_page, info->usage, rid,
+                       n ? "failed" : "timeout", error);
+        return;
+    }
+    /* Feature replies are control data. For input streams exclude ordinary
+     * controls, including gamepad buttons on the Direwolf status interface. */
+    const unsigned up = info->usage_page;
+    const int direwolf = info->vid == 0x04b5 && info->pid == 0x2413 &&
+                         up == 1 && info->usage == 5 && data[0] == 4;
+    const int telemetry = up >= 0xff00 || up == 0xa0ff || up == 6 || up == 10 ||
+                          up == 0x84 || up == 0x85 || direwolf;
+    if (strcmp(method, "GetFeature") && (info->is_system_exclusive || !telemetry)) return;
+    static const char hex[] = "0123456789ABCDEF";
+    char buf[1024];
+    size_t bytes = (size_t)n * 2u + 160u;
+    char *line = bytes <= sizeof(buf) ? buf : HeapAlloc(GetProcessHeap(), 0, bytes);
+    if (!line) {
+        observe_format(info->group_key, "HID-READ method=%s len=%d data=allocation_failed", method, n);
+        return;
+    }
+    char *p = line + snprintf(line, bytes, "HID-READ method=%s MI=%d UP=%04X:%04X request_id=%d len=%d data=",
+                              method, info->interface_num, info->usage_page, info->usage, rid, n);
+    for (int i = 0; i < n; ++i) {
+        *p++ = hex[data[i] >> 4];
+        *p++ = hex[data[i] & 15];
+    }
+    *p = '\0';
+    observe_line(info->group_key, line);
+    if (line != buf) HeapFree(GetProcessHeap(), 0, line);
+}
+
+static void observe_cache(const octans_device_slot_t *slot, const char *phase, uint64_t now) {
+    const octans_device_view_t *v = &slot->view;
+    for (unsigned bus = 0; bus < 2; ++bus) {
+        const char *group = slot->poll_group[bus];
+        if (!group[0] && !bus && !strncmp(slot->last_stable_id, "bt:", 3)) group = slot->last_stable_id;
+        if (!group[0]) continue;
+        observe_format(group, "CACHE phase=%s channel=%u bus=%s kind=%s source_link=%s percent=%d power=%s "
+                       "estimated=%u age_ms=%lld deferred=%d", phase, slot->poll_channel[bus],
+                       bus ? "wired" : "wireless", kind_to_str(v->kind), conn_to_str(v->conn),
+                       v->battery_percent, power_to_str(v->power_state), v->is_estimated,
+                       v->updated_ms ? (long long)(now - v->updated_ms) : -1LL, slot->poll_deferred);
+    }
+}
+
+static void observe_readings(const octans_proto_reading_t *readings, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        const octans_proto_reading_t *r = &readings[i];
+        const char *group = r->poll_group;
+        if (!group[0] && !strncmp(r->stable_id, "bt:", 3)) group = r->stable_id;
+        if (!group[0]) continue;
+        const char *tag = !strncmp(r->source_tag, "rule:", 5) ? "user-rule" : r->source_tag;
+        observe_format(group, "READING before_merge source=%s channel=%u kind=%s link=%s valid=%d percent=%d "
+                       "power=%s cached=%u estimated=%u mV=%u signal=%d asleep=%d offline=%d online=%u "
+                       "left=%d right=%d case=%d", tag, r->poll_channel, kind_to_str(r->kind), conn_to_str(r->conn),
+                       r->valid, r->battery_percent, power_to_str(r->power_state), r->cached_reading, r->is_estimated,
+                       r->voltage_mv, r->signal_percent, r->asleep, r->offline, r->link_online,
+                       r->battery_left, r->battery_right, r->battery_case);
+    }
+}
+
+static void observe_poll_begin(octans_engine_t *eng) {
+    poll_session = atomic_load(&active_session);
+    if (!poll_session) return;
+    octans_hid_observe_reads(eng->ifaces, eng->iface_count, observe_hid_read);
+    /* An enumeration may reorder collections while long-lived handles stay open. */
+    for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
+        octans_sc900_session_t *sc = &eng->sc900_sessions[i];
+        octans_input_session_t *in = &eng->input_sessions[i];
+        if (sc->path[0]) octans_hid_observe_bind(&sc->dev, sc->path);
+        if (in->path[0]) octans_hid_observe_bind(&in->dev, in->path);
+    }
+}
+
+static void observe_poll_coverage(const octans_engine_t *eng, const octans_proto_reading_t *readings,
+                                  size_t count, int manual, int rescanned) {
+    for (size_t i = 0; i < eng->iface_count; ++i) {
+        const char *group = eng->ifaces[i].group_key;
+        size_t k = 0;
+        while (k < i && strcmp(group, eng->ifaces[k].group_key)) ++k;
+        if (k < i) continue;
+        unsigned hits = 0;
+        for (k = 0; k < count; ++k) hits += !strcmp(readings[k].poll_group, group);
+        observe_format(group, "POLL completed manual=%d rescan=%d group_readings=%u", manual, rescanned, hits);
+    }
+}
+
+static void observe_poll_end(void) {
+    if (!poll_session) return;
+    octans_hid_observe_reads(NULL, 0, NULL);
+    poll_session = 0;
+}
+#else
+#define POLL_TRACE(...) ((void)0)
+#endif
 
 static void init_ini_path(wchar_t out_path[MAX_PATH], wchar_t out_devices_path[MAX_PATH]) {
     wchar_t appdata[MAX_PATH];
@@ -606,6 +747,9 @@ static void poll_user_rules_pass(octans_engine_t *eng,
                                                   eng->cfg.passive_listen_ms, &r, NULL, 0, NULL);
             }
             if (is_barracuda) ReleaseMutex(eng->barracuda_mutex);
+            POLL_TRACE(info->group_key, "RULE kind=%s MI=%d UP=%04X:%04X result=%s",
+                       want_auto ? "auto" : "user", info->interface_num, info->usage_page, info->usage,
+                       ok ? "matched" : "no_valid_reading");
             if (ok) {
                 strcpy(r.poll_group, info->group_key);
                 readings[(*rcount)++] = r;
@@ -735,6 +879,9 @@ static void poll_gamepad_fallback(const octans_engine_t *eng, const int *claimed
     if ((pad->vid == 0x04B5) != (r != NULL)) return;
     octans_pad_report_t report;
     int found = octans_pad_report(pad->vid, pad->pid, &report);
+    POLL_TRACE(pad->group_key, "WGI fallback found=%d percent=%d status=%d accepted=%d",
+               found, found ? report.percent : -1, found ? report.status : -1,
+               found && (!r || report.percent));
     if (eng->cfg.debug_log)
         fprintf(stderr, "[octans] Windows.Gaming.Input %04X:%04X batt=%d%% status=%d\n",
                 pad->vid, pad->pid, found ? report.percent : -1, found ? report.status : 0);
@@ -805,16 +952,28 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
     int group_hit[OCTANS_MAX_HID_IFACES];
     memset(group_hit, 0, sizeof(group_hit));
     const uint64_t poll_now_ms = GetTickCount64();
+#ifdef OCTANS_DIAG_OBSERVER
+    observe_poll_begin(eng);
+    uint32_t previous_slots = 0;
+#endif
     const octans_merge_state_t *schedule = (!manual && !force_rescan && !hp_changed && eng->interval_count)
                                          ? &eng->merge : NULL;
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         octans_device_slot_t *s = &eng->merge.slots[i];
         s->poll_deferred = schedule && s->in_use && poll_now_ms < s->poll_due_ms;
+#ifdef OCTANS_DIAG_OBSERVER
+        if (poll_session && s->in_use) {
+            previous_slots |= 1u << i;
+            observe_cache(s, "before", poll_now_ms);
+        }
+#endif
     }
     for (size_t i = 0; i < eng->iface_count; ++i) {
         const octans_hid_info_t *info = &eng->ifaces[i];
         unsigned channel = info->vid == 0x0B05u && info->pid == 0x1ACEu ? info->usage_page : 0;
         if (octans_merge_deferred(schedule, info->group_key, channel)) {
+            POLL_TRACE(info->group_key, "POLL MI=%d UP=%04X:%04X skipped=interval",
+                       info->interface_num, info->usage_page, info->usage);
             group_hit[i] = 1;
             /* A paired keyboard and mouse can have different polling intervals. */
             if (rcount < 64 && octans_razer_dual_receiver(info)) {
@@ -836,6 +995,8 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         int rainy = octans_proto_rainy75_guard(info, eng->ifaces, eng->iface_count);
         if (rainy) {
             group_hit[i] = 1;
+            POLL_TRACE(info->group_key, "POLL MI=%d UP=%04X:%04X rainy75=%s", info->interface_num,
+                       info->usage_page, info->usage, rainy == RAINY_QUERY ? "query" : "guard");
             if (rainy == RAINY_QUERY && rcount < 64 &&
                 octans_proto_query_rainy75(info, &readings[rcount])) {
                 strcpy(readings[rcount++].poll_group, info->group_key);
@@ -853,6 +1014,9 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
                                           eng->ifaces[i].group_key, poll_now_ms)) ||
             (!manual && octans_proto_is_aula_f87v2d_dongle(&eng->ifaces[i]))) {
             group_hit[i] = 1;
+            POLL_TRACE(info->group_key, "POLL MI=%d UP=%04X:%04X skipped=%s", info->interface_num,
+                       info->usage_page, info->usage,
+                       eng->keyboard_policy[i] == FA09_SKIP ? "keyboard_guard" : "policy_or_backoff");
         }
     }
 
@@ -939,6 +1103,12 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
             if (eng->keyboard_policy[i] == FA09_K98 && !is_by_fa09) continue;
             int is_barracuda = (g_protocols[p].variant == VAR_RAZER_BARRACUDA_X_RACE);
             int ok = 0;
+            POLL_TRACE(info->group_key, "MATCH MI=%d UP=%04X:%04X table=%zu %s match=%s family=%u "
+                       "variant=%u tx=%u report=%02X manual=%d passive_k98=%d", info->interface_num,
+                       info->usage_page, info->usage, p, g_protocols[p].name,
+                       is_wild ? "wildcard" : "pid", g_protocols[p].family, g_protocols[p].variant,
+                       g_protocols[p].tx, octans_dec8(g_protocols[p].report_id, 5u), manual,
+                       eng->keyboard_policy[i] == FA09_K98);
             if (is_barracuda) {
                 register_barracuda(eng, &g_protocols[p], info);
             } else if (is_sc900 || is_incott_wireless_feature) {
@@ -948,6 +1118,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
                     /* Keep the reader open. Let all siblings listen before
                      * attempting the existing Feature path, including on this HID. */
                     incott_pending[i] = 1;
+                    POLL_TRACE(info->group_key, "RESULT table=%zu pending=passive_input", p);
                     break;
                 }
             } else if (is_w8k || is_by_fa09) {
@@ -1009,6 +1180,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
                     if (!known)
                         dead_group_add(eng->dead_wired_258a_groups, eng->dead_wired_next_ms,
                                        eng->dead_wired_fails, info->group_key, GetTickCount64());
+                    POLL_TRACE(info->group_key, "RESULT table=%zu no_valid_reading backoff=%d", p, !known);
                     for (size_t k = 0; k < eng->iface_count; ++k) {
                         if (strcmp(eng->ifaces[k].group_key, info->group_key) == 0) {
                             group_hit[k] = 1;
@@ -1019,6 +1191,9 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
             }
             /* V HUB uses the unwrapped request for all V4 editions. Do not repeat
              * that command via the wildcard or fall through to VIA on a timeout. */
+            POLL_TRACE(info->group_key, "RESULT table=%zu result=%s percent=%d power=%s", p,
+                       ok ? "matched" : is_barracuda ? "async" : "no_valid_reading",
+                       ok ? r.battery_percent : -1, ok ? power_to_str(r.power_state) : "unknown");
             int is_v4 = info->vid == 0x391Du && g_protocols[p].variant == VAR_KB_LEOBOG_BYTECH &&
                         !is_wild && info->output_len == 64u;
             if (!ok && !is_rapoo_events && !is_wob && !is_v4 && !is_sc900 && !is_w8k && !is_by_fa09 && !is_barracuda && !is_incott_wireless_feature) continue;
@@ -1133,7 +1308,10 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         int pct = -1;
         int sig = -1;
         uint16_t up = 0, u = 0;
-        if (octans_hid_read_std_battery(&dev, &pct, &sig, &up, &u) == 0 && pct >= 0) {
+        int std_rc = octans_hid_read_std_battery(&dev, &pct, &sig, &up, &u);
+        POLL_TRACE(info->group_key, "STD MI=%d UP=%04X:%04X rc=%d battery_usage=%04X:%04X percent=%d signal=%d",
+                   info->interface_num, info->usage_page, info->usage, std_rc, up, u, pct, sig);
+        if (std_rc == 0 && pct >= 0) {
             octans_proto_reading_t r;
             octans_reading_init(&r);
             r.valid = 1;
@@ -1272,13 +1450,24 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         }
     }
     if (octans_hid_paused()) goto interrupted;
+#ifdef OCTANS_DIAG_OBSERVER
+    if (poll_session) observe_readings(readings, rcount);
+#endif
     octans_merge_apply(&eng->merge, readings, rcount, now_ms);
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         octans_device_slot_t *s = &eng->merge.slots[i];
+#ifdef OCTANS_DIAG_OBSERVER
+        if (poll_session && (s->in_use || (previous_slots & (1u << i))))
+            observe_cache(s, s->in_use ? "after" : "removed", now_ms);
+#endif
         if (s->in_use && !s->poll_deferred) s->poll_due_ms = now_ms + interval_for(eng, s->view.id);
         s->poll_deferred = 0;
     }
 
+#ifdef OCTANS_DIAG_OBSERVER
+    if (poll_session) observe_poll_coverage(eng, readings, rcount, manual, force_rescan || hp_changed);
+    observe_poll_end();
+#endif
     eng->last_poll_ms = now_ms;
     eng->initial_poll_done = 1;
     if (eng->poll_mutex) ReleaseMutex(eng->poll_mutex);
@@ -1287,6 +1476,9 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
     return OCTANS_OK;
 
 interrupted:
+#ifdef OCTANS_DIAG_OBSERVER
+    observe_poll_end();
+#endif
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) eng->merge.slots[i].poll_deferred = 0;
     /* Keep the last complete snapshot. Partial scans must not age devices. */
     if (eng->poll_mutex) ReleaseMutex(eng->poll_mutex);

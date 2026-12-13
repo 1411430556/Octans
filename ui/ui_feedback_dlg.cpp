@@ -1,4 +1,5 @@
 #include "ui_feedback_dlg.h"
+#include "ui_diagnostics.h"
 #include "ui_feedback_send.h"
 #include "ui_i18n.h"
 #include "ui_theme.h"
@@ -49,6 +50,8 @@ enum FbHit : int {
     FB_HIT_ERR_ACTION,
     FB_HIT_TICKET_COPY,
     FB_HIT_DONE,
+    FB_HIT_SHEET_PREV,
+    FB_HIT_SHEET_NEXT,
     FB_HIT_SHEET_COPY,
     FB_HIT_SHEET_CLOSE,
     FB_HIT_SHEET_BACKDROP,
@@ -110,8 +113,10 @@ struct FeedbackState {
     octans_diag_request_t diag_request = {};
     float diag_vis_t = 0.0f;  /* smoothed 0 idle, 1 running, 2 success */
     uint64_t diag_fail_ms = 0;
-    char report[65536] = {};
+    char *report = nullptr;
     size_t report_len = 0;
+    bool NeedsAttachment() const { return type != 2 && report_len > 60000u; }
+    int SheetPages() const { return int((report_len + SheetPageBytes - 1) / SheetPageBytes); }
     fb_diag_summary_t summary = {};
 
     bool sending = false;
@@ -178,8 +183,7 @@ struct FeedbackState {
     float theme_target = 0.0f;
     float sheet_t = 0.0f;
     float sheet_target = 0.0f;
-    uint64_t sheet_text_hash = 0;
-    bool sheet_text_loaded = false;
+    int sheet_page = 0;
     float toast_t = 0.0f;
     float toast_target = 0.0f;
     float err_t = 0.0f;
@@ -220,6 +224,8 @@ struct FeedbackState {
     D2D1_RECT_F rc_done = {};
     D2D1_RECT_F rc_sheet = {};
     D2D1_RECT_F rc_sheet_edit = {};
+    D2D1_RECT_F rc_sheet_prev = {};
+    D2D1_RECT_F rc_sheet_next = {};
     D2D1_RECT_F rc_sheet_copy = {};
     D2D1_RECT_F rc_sheet_close = {};
     D2D1_RECT_F rc_sheet_scroll = {};
@@ -250,6 +256,27 @@ struct FeedbackState {
 
 static FeedbackState g_fb;
 static FbDraft g_draft;
+
+static void ClearReport(FeedbackState &s) {
+    if (s.report) HeapFree(GetProcessHeap(), 0, s.report);
+    s.report = nullptr;
+    s.report_len = 0;
+    s.summary = {};
+    s.diag_state = FB_DIAG_IDLE;
+    s.gh_toast_kind = 0;
+}
+
+static bool StoreReport(FeedbackState &s, const char *report, size_t len) {
+    if (!report || !len || len >= OCTANS_AGENT_REPORT_CAP || memchr(report, 0, len)) return false;
+    s.report = static_cast<char *>(HeapAlloc(GetProcessHeap(), 0, len + 1));
+    if (!s.report) return false;
+    memcpy(s.report, report, len);
+    s.report[len] = '\0';
+    s.report_len = len;
+    fb_parse_diag_summary(s.report, &s.summary);
+    s.diag_state = FB_DIAG_SUCCESS;
+    return true;
+}
 
 static bool PtIn(const D2D1_RECT_F &r, float x, float y) {
     return r.right > r.left && r.bottom > r.top &&
@@ -456,14 +483,10 @@ static void RefreshValidation(FeedbackState &s) {
     /* A completed report belongs to the device and transport that requested it.
      * This also catches a draft edited while the worker was running. */
     const octans_diag_request_t &req = s.diag_request;
-    if (s.type != 2 && s.diag_state == FB_DIAG_SUCCESS && req.struct_size &&
+    if (s.diag_state == FB_DIAG_SUCCESS && req.struct_size &&
         (req.kind != f.kind || req.conn_hint != f.conn ||
          wcscmp(req.brand_hint, f.brand) || wcscmp(req.model_hint, f.model))) {
-        s.diag_state = FB_DIAG_IDLE;
-        s.report_len = 0;
-        s.report[0] = '\0';
-        s.summary = {};
-        s.gh_toast_kind = 0;
+        ClearReport(s);
     }
     s.step3_ok = (s.type >= 0 && s.type != 2 && s.confirm && s.diag_state == FB_DIAG_SUCCESS);
 }
@@ -674,6 +697,8 @@ static void LayoutFeedback(FeedbackState &s) {
     s.rc_sheet_scroll = MakeRect(s.rc_sheet_edit.right - 10.0f, s.rc_sheet_edit.top + 4.0f,
                                  s.rc_sheet_edit.right - 6.0f, s.rc_sheet_edit.bottom - 4.0f);
     float bbtn_y = s.rc_sheet.bottom - 44.0f;
+    s.rc_sheet_prev = MakeRect(24, bbtn_y, 56, bbtn_y + 30);
+    s.rc_sheet_next = MakeRect(138, bbtn_y, 170, bbtn_y + 30);
     s.rc_sheet_close = MakeRect(s.rc_sheet.right - 16.0f - 76.0f, bbtn_y,
                                 s.rc_sheet.right - 16.0f, bbtn_y + 30.0f);
     s.rc_sheet_copy = MakeRect(s.rc_sheet_close.left - 8.0f - 76.0f, bbtn_y,
@@ -1009,7 +1034,7 @@ static void StepAnim(FeedbackState &s) {
     for (int i = 0; i < 7; ++i) {
         if (changed(s.focus_t[i], s.focused_edit == i ? 1.0f : 0.0f, 0.004f)) active = true;
     }
-    if (s.diag_state == FB_DIAG_RUNNING || s.sending) active = true;
+    if (s.sending || changed(s.diag_vis_t, diag_target_t, 0.004f)) active = true;
     if (tick - s.intro_start_ms < 520u) active = true;
     if (s.shake_hit != FB_HIT_NONE && tick - s.shake_start_ms < 360u) active = true;
     if (s.diag_state == FB_DIAG_FAILED) active = true;
@@ -1462,8 +1487,8 @@ static void DrawForm(FeedbackState &s, ID2D1RenderTarget *rt, ID2D1SolidColorBru
         if (success) {
             wchar_t meta[80];
             double kb = static_cast<double>(s.report_len) / 1024.0;
-            _snwprintf(meta, 79, Tr(STR_FB_DIAG_DONE_FMT),
-                       static_cast<int>(s.summary.ifaces), kb);
+            if (s.summary.truncated) wcscpy_s(meta, Tr(STR_FB_DIAG_LIMIT));
+            else _snwprintf(meta, 79, Tr(STR_FB_DIAG_DONE_FMT), static_cast<int>(s.summary.ifaces), kb);
             meta[79] = L'\0';
             {
                 D2D1_RECT_F mr = MakeRect(dr.right + 8.0f, dr.top, s.rc_diag_view.left - 4.0f, dr.bottom);
@@ -1478,9 +1503,9 @@ static void DrawForm(FeedbackState &s, ID2D1RenderTarget *rt, ID2D1SolidColorBru
                         cut[len - 1] = L'\0';
                     }
                     wcscat_s(cut, L"\u2026");
-                    Txt(rt, b, s.fmt_hint.Get(), cut, mr, c.text2, a3, true);
+                    Txt(rt, b, s.fmt_hint.Get(), cut, mr, s.summary.truncated ? c.danger : c.text2, a3, true);
                 } else {
-                    Txt(rt, b, s.fmt_hint.Get(), meta, mr, c.text2, a3, true);
+                    Txt(rt, b, s.fmt_hint.Get(), meta, mr, s.summary.truncated ? c.danger : c.text2, a3, true);
                 }
             }
             Txt(rt, b, s.fmt_hint.Get(), Tr(STR_FB_DIAG_VIEW), s.rc_diag_view,
@@ -1554,7 +1579,8 @@ static void DrawForm(FeedbackState &s, ID2D1RenderTarget *rt, ID2D1SolidColorBru
                 MakeRect(s.rc_toast.left + 10.0f, s.rc_toast.top,
                          s.rc_toast_copy.left - 8.0f, s.rc_toast.top + line_h),
                 c.text, s.toast_t, true);
-            Txt(rt, b, s.fmt_hint.Get(), Tr(s.type == 0 ? STR_FB_GH_DEVICE_PASTE : STR_FB_GH_PASTE),
+            Txt(rt, b, s.fmt_hint.Get(), Tr(s.NeedsAttachment() ? STR_FB_GH_ATTACH :
+                                            s.type == 0 ? STR_FB_GH_DEVICE_PASTE : STR_FB_GH_PASTE),
                 MakeRect(s.rc_toast.left + 10.0f, s.rc_toast.top + line_h,
                          s.rc_toast.right - 10.0f, s.rc_toast.bottom),
                 c.text, s.toast_t, true);
@@ -1700,6 +1726,18 @@ static void DrawSheet(FeedbackState &s, ID2D1RenderTarget *rt, ID2D1SolidColorBr
         }
     }
 
+    if (s.SheetPages() > 1) {
+        wchar_t counter[32];
+        swprintf(counter, _countof(counter), L"%d / %d", s.sheet_page + 1, s.SheetPages());
+        Txt(rt, b, s.fmt_chip.Get(), counter,
+            MakeRect(s.rc_sheet_prev.right, s.rc_sheet_prev.top, s.rc_sheet_next.left, s.rc_sheet_prev.bottom),
+            c.text2, a);
+        FillRR(rt, b, s.rc_sheet_prev, 8.0f, c.field);
+        FillRR(rt, b, s.rc_sheet_next, 8.0f, c.field);
+        Txt(rt, b, s.fmt_btn.Get(), L"‹", s.rc_sheet_prev, s.sheet_page ? c.accent : c.muted, a);
+        Txt(rt, b, s.fmt_btn.Get(), L"›", s.rc_sheet_next,
+            s.sheet_page + 1 < s.SheetPages() ? c.accent : c.muted, a);
+    }
     bool copied = s.copied_until > now;
     const wchar_t *copy_label = copied ? Tr(STR_FB_COPIED) : Tr(STR_FB_SHEET_COPY);
     FillRR(rt, b, s.rc_sheet_copy, 8.0f, c.field);
@@ -1732,7 +1770,8 @@ static void DrawGhConfirm(FeedbackState &s, ID2D1RenderTarget *rt,
         MakeRect(s.rc_gh_panel.left + 20.0f, s.rc_gh_panel.top + 16.0f,
                  s.rc_gh_panel.right - 20.0f, s.rc_gh_panel.top + 44.0f),
         c.text, a, true);
-    const wchar_t *body = Tr(s.type == 0 ? STR_FB_GH_DEVICE_BODY :
+    const wchar_t *body = Tr(s.NeedsAttachment() ? STR_FB_GH_ATTACH_BODY :
+                             s.type == 0 ? STR_FB_GH_DEVICE_BODY :
                              s.type == 2 ? STR_FB_GH_DLGBODY_FULL : STR_FB_GH_DLGBODY);
     Txt(rt, b, s.fmt_gh_body.Get(), body,
         MakeRect(s.rc_gh_panel.left + 20.0f, s.rc_gh_panel.top + 50.0f,
@@ -1884,6 +1923,8 @@ static int HitTest(const FeedbackState &s, float x, float y) {
         return FB_HIT_NONE;
     }
     if (s.sheet_open) {
+        if (s.sheet_page > 0 && PtIn(s.rc_sheet_prev, x, y)) return FB_HIT_SHEET_PREV;
+        if (s.sheet_page + 1 < s.SheetPages() && PtIn(s.rc_sheet_next, x, y)) return FB_HIT_SHEET_NEXT;
         if (PtIn(s.rc_sheet_copy, x, y)) return FB_HIT_SHEET_COPY;
         if (PtIn(s.rc_sheet_close, x, y)) return FB_HIT_SHEET_CLOSE;
         if (s.sheet_edit_shown && PtIn(s.rc_sheet_scroll, x, y)) return FB_HIT_SHEET_SCROLL;
@@ -2018,12 +2059,9 @@ static void StartDiagnostic(FeedbackState &s) {
 
     s.diag_request = req;
     s.diag_state = FB_DIAG_RUNNING;
-    if (!RequestDiagnostic(req, FeedbackOnDiagnosticsReady)) {
-        s.diag_state = FB_DIAG_FAILED;
-        s.diag_fail_ms = GetTickCount64();
-        s.shake_hit = FB_HIT_DIAG;
-        s.shake_start_ms = s.diag_fail_ms;
-    }
+    s.step3_ok = false;
+    if (!OpenDiagnostics(s.hwnd, req, FeedbackOnDiagnosticsReady))
+        FeedbackOnDiagnosticsReady(-1, nullptr, 0);
     StartAnim(s);
 }
 
@@ -2098,55 +2136,21 @@ static void ConfirmGithubOpen(FeedbackState &s) {
     ClearGithubConfirmation(s);
 }
 
-static void SetSheetText(FeedbackState &s, bool force = false) {
-    if (!s.sheet) return;
-    uint64_t hash = UINT64_C(14695981039346656037);
-    for (size_t i = 0; i < s.report_len; ++i) {
-        hash ^= static_cast<unsigned char>(s.report[i]);
-        hash *= UINT64_C(1099511628211);
-    }
-    if (!force && s.sheet_text_loaded && s.sheet_text_hash == hash) return;
-    if (s.report_len == 0) {
-        s.sheet_text_loaded = SetWindowTextW(s.sheet, L"") != FALSE;
-        s.sheet_text_hash = hash;
-        return;
-    }
-    int chars = MultiByteToWideChar(CP_UTF8, 0, s.report, static_cast<int>(s.report_len), nullptr, 0);
-    if (chars <= 0) return;
-    size_t line_breaks = 0;
-    size_t char_count = static_cast<size_t>(chars);
-    wchar_t *wide = (wchar_t *)HeapAlloc(GetProcessHeap(), 0,
-                                         (char_count * 2u + 1u) * sizeof(wchar_t));
-    if (!wide) return;
-    if (!MultiByteToWideChar(CP_UTF8, 0, s.report, static_cast<int>(s.report_len), wide, chars)) {
-        HeapFree(GetProcessHeap(), 0, wide);
-        return;
-    }
-    for (int i = 0; i < chars; ++i) {
-        if (wide[i] == L'\n' && (i == 0 || wide[i - 1] != L'\r')) ++line_breaks;
-    }
-    size_t output_len = char_count + line_breaks;
-    size_t write = output_len;
-    wide[output_len] = L'\0';
-    for (int i = chars; i > 0; --i) {
-        wchar_t ch = wide[i - 1];
-        wide[--write] = ch;
-        if (ch == L'\n' && (i <= 1 || wide[i - 2] != L'\r')) wide[--write] = L'\r';
-    }
-    /* No EM_SCROLLCARET: it yanked the caret into view and flashed the
-     * text on every open. Fresh reports land at the top on their own. */
-    s.sheet_text_loaded = SetWindowTextW(s.sheet, wide) != FALSE;
-    s.sheet_text_hash = hash;
-    SendMessageW(s.sheet, EM_SETSEL, 0, 0);
-    InvalidateRect(s.sheet, nullptr, FALSE);
-    HeapFree(GetProcessHeap(), 0, wide);
+// Limit only the native EDIT's wrapping work. Copy and submission use the entire UTF-8 report.
+static void ShowSheetPage(FeedbackState &s, int page) {
+    if (!s.sheet || page < 0 || page >= s.SheetPages()) return;
+    if (SetDiagnosticPage(s.sheet, s.report, s.report_len, page)) s.sheet_page = page;
+    else SetWindowTextW(s.sheet, Tr(STR_FB_DIAG_FAIL));
+    Repaint(s);
 }
 
 static void OpenSheet(FeedbackState &s) {
     if (!s.sheet || s.sheet_open || s.gh_confirm_open || s.submitted) return;
     ShowWindow(s.sheet, SW_HIDE);
     s.sheet_edit_shown = false;
-    SetSheetText(s, true);
+    int width = MulDiv(int(s.rc_sheet_edit.right - s.rc_sheet_edit.left - 14), s.dpi, 96);
+    SetWindowPos(s.sheet, nullptr, 0, 0, width, 100, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    ShowSheetPage(s, 0);
     s.sheet_open = true;
     s.sheet_t = 0.0f;
     s.sheet_target = 1.0f;
@@ -2161,6 +2165,7 @@ static void CloseSheet(FeedbackState &s) {
     if (s.sheet) {
         if (GetFocus() == s.sheet) SetFocus(s.hwnd);
         ShowWindow(s.sheet, SW_HIDE);
+        SetWindowTextW(s.sheet, L"");
     }
     s.sheet_open = false;
     s.sheet_edit_shown = false;
@@ -2360,7 +2365,7 @@ static void OnClick(FeedbackState &s, int hit) {
             break;
         case FB_HIT_CONFIRM:
             s.confirm = !s.confirm;
-            if (!s.confirm && s.diag_state != FB_DIAG_RUNNING) s.diag_state = FB_DIAG_IDLE;
+            if (!s.confirm && s.diag_state != FB_DIAG_RUNNING) ClearReport(s);
             s.focused_hit = FB_HIT_CONFIRM;
             s.focused_edit = 0;
             SetFocus(s.hwnd);
@@ -2416,6 +2421,10 @@ static void OnClick(FeedbackState &s, int hit) {
                     StartAnim(s);
                 }
             }
+            break;
+        case FB_HIT_SHEET_PREV:
+        case FB_HIT_SHEET_NEXT:
+            ShowSheetPage(s, s.sheet_page + (hit == FB_HIT_SHEET_NEXT ? 1 : -1));
             break;
         case FB_HIT_SHEET_COPY:
             if (FeedbackCopyUtf8(s.hwnd, s.report)) {
@@ -2647,6 +2656,7 @@ static LRESULT CALLBACK FeedbackProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                                       reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_FB_SHEET)),
                                       hinst, nullptr);
             if (s.sheet) {
+                SendMessageW(s.sheet, EM_SETLIMITTEXT, 2 * (SheetPageBytes + 512), 0);
                 SendMessageW(s.sheet, WM_SETFONT, reinterpret_cast<WPARAM>(s.font_sheet), TRUE);
                 SendMessageW(s.sheet, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(8, 8));
                 WNDPROC old_sheet = reinterpret_cast<WNDPROC>(
@@ -2851,6 +2861,7 @@ static LRESULT CALLBACK FeedbackProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             }
             if (s.sheet_open) {
                 if (wp == VK_ESCAPE) CloseSheet(s);
+                if (wp == VK_LEFT || wp == VK_RIGHT) ShowSheetPage(s, s.sheet_page + (wp == VK_RIGHT ? 1 : -1));
                 return 0;
             }
             if (wp == VK_ESCAPE) {
@@ -2947,7 +2958,7 @@ static LRESULT CALLBACK FeedbackProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                     s.submitted = true;
                     s.success_start_ms = GetTickCount64();
                     s.send_error = 0;
-                    s.diag_state = FB_DIAG_IDLE;
+                    ClearReport(s);
                     ClearDraft(s);
                 } else {
                     s.send_error = res->status;
@@ -2974,7 +2985,8 @@ static LRESULT CALLBACK FeedbackProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             if (!s.sending) CloseFeedback(s, false);
             return 0;
         case WM_DESTROY:
-            DiscardDiagnostic(FeedbackOnDiagnosticsReady);
+            CancelDiagnostics(FeedbackOnDiagnosticsReady);
+            ClearReport(s);
             StopAnim(s);
             ReleaseResources(s);
             if (s.font_edit) { DeleteObject(s.font_edit); s.font_edit = nullptr; }
@@ -3037,13 +3049,7 @@ void FeedbackSeedDraftForDemo(int kind, int diag_done, int sheet_open) {
             "line: poll seq=1021 dt=149ms\n"
             "line: poll seq=1022 dt=150ms\n"
             "line: end of diagnostic output\n";
-        size_t n = strlen(kFakeReport);
-        if (n >= sizeof(s.report)) n = sizeof(s.report) - 1;
-        memcpy(s.report, kFakeReport, n);
-        s.report[n] = '\0';
-        s.report_len = n;
-        s.diag_state = FB_DIAG_SUCCESS;
-        SetSheetText(s);
+        StoreReport(s, kFakeReport, sizeof(kFakeReport) - 1);
     }
     if (sheet_open && kind != 2 && s.diag_state == FB_DIAG_SUCCESS) OpenSheet(s);
     RefreshValidation(s);
@@ -3169,22 +3175,17 @@ void FeedbackOnThemeChanged(bool dark) {
 void FeedbackOnDiagnosticsReady(int status, const char *utf8_report, size_t len) {
     FeedbackState &s = g_fb;
     if (!s.hwnd || s.diag_state != FB_DIAG_RUNNING) return;
-    if (status == 0 && utf8_report && len > 0) {
-        if (len >= sizeof(s.report)) len = sizeof(s.report) - 1u;
-        memcpy(s.report, utf8_report, len);
-        s.report[len] = '\0';
-        s.report_len = len;
-        fb_parse_diag_summary(s.report, &s.summary);
-        s.diag_state = FB_DIAG_SUCCESS;
+    if (status == -2) {
+        s.diag_state = s.report ? FB_DIAG_SUCCESS : FB_DIAG_IDLE;
     } else {
-        s.report_len = 0;
-        s.report[0] = '\0';
-        s.diag_state = FB_DIAG_FAILED;
-        s.diag_fail_ms = GetTickCount64();
-        s.shake_hit = FB_HIT_DIAG;
-        s.shake_start_ms = s.diag_fail_ms;
+        ClearReport(s);
+        if (status != 0 || !StoreReport(s, utf8_report, len)) {
+            s.diag_state = FB_DIAG_FAILED;
+            s.diag_fail_ms = GetTickCount64();
+            s.shake_hit = FB_HIT_DIAG;
+            s.shake_start_ms = s.diag_fail_ms;
+        }
     }
-    SetSheetText(s);
     RefreshValidation(s);
     StartAnim(s);
     Repaint(s);

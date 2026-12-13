@@ -72,17 +72,10 @@ body:
     attributes:
       label: 设备诊断（必填） / Device Diagnostics (Required)
       description: |
-        如果从 Octans 反馈页跳转过来，直接在下方按 **Ctrl+V** 粘贴已复制的诊断报告。手动获取报告请按以下步骤操作。
+        从 Octans 工单页面跳转后，请按 **Ctrl+V** 粘贴报告。报告较长时，请将保存的完整 .txt 文件拖到这里作为附件。
+        手动诊断请在 Windows 开始菜单搜索「设备诊断」，打开 **Octans 设备诊断 (Diagnostics)**。选择目标设备，按提示完成操作，检查后复制全文或另存为文件。旧版若打开记事本，请全选并复制。
 
-        1. 保持出现问题时的连接方式，按 **Windows 键**，搜索 **设备诊断**。
-        2. 在搜索结果中选择 **Octans 设备诊断 (Diagnostics)**。请勿直接搜索完整名称，否则可能找不到。
-        3. 在打开的记事本中按 **Ctrl+A** 全选、**Ctrl+C** 复制，再回到这里按 **Ctrl+V** 粘贴。
-
-        If you came from Octans, paste the copied report below with **Ctrl+V**. To get a report manually, follow these steps.
-
-        1. Keep the device connected as it was when the issue occurred. Press the **Windows key** and search for **设备诊断**.
-        2. Select **Octans 设备诊断 (Diagnostics)** in the results. Searching for the full name may return no results.
-        3. In Notepad, press **Ctrl+A**, then **Ctrl+C**. Return here and paste with **Ctrl+V**.
-      render: text
+        Paste the report copied by Octans with **Ctrl+V**, or drag the full .txt file here for a large report.
+        To collect it manually, search the Windows Start menu for **设备诊断**, open **Octans 设备诊断 (Diagnostics)**, select your device and follow the prompts. Review and copy or save the report. For older versions, copy all text from Notepad.
     validations:
       required: true

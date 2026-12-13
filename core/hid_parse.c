@@ -127,11 +127,11 @@ void octans_hid_dump_caps_tb(octans_hid_dev_t *dev, octans_textbuf_t *tb) {
         USHORT cnt = 0;
         HidP_GetValueCaps(types[t].rtype, NULL, &cnt, (PHIDP_PREPARSED_DATA)dev->preparsed);
         if (cnt > 0) {
-            HIDP_VALUE_CAPS caps[64];
-            USHORT n = cnt > 64 ? 64 : cnt;
-            if (HidP_GetValueCaps(types[t].rtype, caps, &n, (PHIDP_PREPARSED_DATA)dev->preparsed) ==
+            HIDP_VALUE_CAPS *caps = HeapAlloc(GetProcessHeap(), 0, cnt * sizeof(*caps));
+            USHORT n = cnt;
+            if (caps && HidP_GetValueCaps(types[t].rtype, caps, &n, (PHIDP_PREPARSED_DATA)dev->preparsed) ==
                 HIDP_STATUS_SUCCESS) {
-                for (USHORT i = 0; i < n; ++i) {
+                for (USHORT i = 0; i < n && !tb->truncated; ++i) {
                     const HIDP_VALUE_CAPS *c = &caps[i];
                     uint16_t umin = c->IsRange ? c->Range.UsageMin : c->NotRange.Usage;
                     uint16_t umax = c->IsRange ? c->Range.UsageMax : c->NotRange.Usage;
@@ -147,17 +147,18 @@ void octans_hid_dump_caps_tb(octans_hid_dev_t *dev, octans_textbuf_t *tb) {
                             (long)c->LogicalMin,
                             (long)c->LogicalMax);
                 }
-            }
+            } else octans_tb_printf(tb, "    %s value caps unavailable count=%u\n", types[t].label, cnt);
+            if (caps) HeapFree(GetProcessHeap(), 0, caps);
         }
 
         USHORT bcnt = 0;
         HidP_GetButtonCaps(types[t].rtype, NULL, &bcnt, (PHIDP_PREPARSED_DATA)dev->preparsed);
         if (bcnt > 0) {
-            HIDP_BUTTON_CAPS bcaps[64];
-            USHORT bn = bcnt > 64 ? 64 : bcnt;
-            if (HidP_GetButtonCaps(types[t].rtype, bcaps, &bn, (PHIDP_PREPARSED_DATA)dev->preparsed) ==
+            HIDP_BUTTON_CAPS *bcaps = HeapAlloc(GetProcessHeap(), 0, bcnt * sizeof(*bcaps));
+            USHORT bn = bcnt;
+            if (bcaps && HidP_GetButtonCaps(types[t].rtype, bcaps, &bn, (PHIDP_PREPARSED_DATA)dev->preparsed) ==
                 HIDP_STATUS_SUCCESS) {
-                for (USHORT i = 0; i < bn; ++i) {
+                for (USHORT i = 0; i < bn && !tb->truncated; ++i) {
                     const HIDP_BUTTON_CAPS *b = &bcaps[i];
                     uint16_t umin = b->IsRange ? b->Range.UsageMin : b->NotRange.Usage;
                     uint16_t umax = b->IsRange ? b->Range.UsageMax : b->NotRange.Usage;
@@ -169,7 +170,8 @@ void octans_hid_dump_caps_tb(octans_hid_dev_t *dev, octans_textbuf_t *tb) {
                             (unsigned)umin,
                             (unsigned)umax);
                 }
-            }
+            } else octans_tb_printf(tb, "    %s button caps unavailable count=%u\n", types[t].label, bcnt);
+            if (bcaps) HeapFree(GetProcessHeap(), 0, bcaps);
         }
     }
 }

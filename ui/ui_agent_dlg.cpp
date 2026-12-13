@@ -1,10 +1,12 @@
 #include "ui_agent_dlg.h"
+#include "ui_diagnostics.h"
 #include "ui_feedback_send.h"
 #include "ui_fonts.h"
 #include "ui_i18n.h"
 #include "ui_menu.h"
 #include "ui_theme.h"
 #include "octans_agent_prompt.h"
+#include "octans_fb_fmt.h"
 #include <windowsx.h>
 #include <mmsystem.h>
 
@@ -50,7 +52,9 @@ struct AgentPage {
     D2D1_RECT_F rect[End] = {};
     int hover = None, pressed = None, focus = None;
     StrId message = STR_COUNT;
-    ULONGLONG start = 0, deadline = 0;
+    ULONGLONG start = 0;
+    int scanned = 0;
+    bool limited = false;
     bool animate = false, timer_period = false;
     unsigned hid = 0, bt = 0, pads = 0;
     float progress = 1, previous = 1;
@@ -300,8 +304,9 @@ void Paint(HDC dc) {
                 text(Tr(labels[i]), MakeRect(29,y,280,y+42), ink, s.label.Get());
                 text(n, MakeRect(281,y,329,y+42), sub);
             }
-            text(Tr(Pending() || s.hid || s.bt || s.pads ? STR_AGENT_RESULTS : STR_AGENT_MISSING),
-                 MakeRect(16,298,334,330), sub, s.label.Get());
+            text(Tr(s.limited ? STR_FB_DIAG_LIMIT :
+                    Pending() || s.scanned || s.hid || s.bt || s.pads ? STR_AGENT_RESULTS : STR_AGENT_MISSING),
+                 MakeRect(16,298,334,330), s.limited ? pal.ring_low : sub, s.label.Get());
         }
         button(Again, STR_AGENT_RESCAN);
     } else {
@@ -453,11 +458,14 @@ void ShowStep(Step step, StrId msg = STR_COUNT) {
         Focus(step == Devices ? MissingField(s.devices[s.index]) : None);
 }
 
-bool MakePreview(const char *report, size_t len) {
+bool AppendDiagnostic(const char *report, size_t len) {
     auto &s = page;
-    if (!report || !len || len >= OCTANS_AGENT_REPORT_CAP) return false;
+    if (!report || !len || len >= OCTANS_AGENT_REPORT_CAP || strlen(report) != len) return false;
     auto counts = strstr(report, "\r\nHID=");
-    if (!counts || sscanf(counts, " HID=%u BT=%u XInput=%u", &s.hid, &s.bt, &s.pads) != 3) return false;
+    unsigned hid, bt, pads;
+    if (!counts || sscanf(counts, " HID=%u BT=%u XInput=%u", &hid, &bt, &pads) != 3) return false;
+    fb_diag_summary_t summary = {};
+    if (fb_parse_diag_summary(report, &summary) == 0 && summary.truncated) s.limited = true;
     size_t cap = len + 16384;
     for (size_t i = 0; i < len; ++i)
         if (report[i] == '\n' && (!i || report[i-1] != '\r')) ++cap;
@@ -468,22 +476,52 @@ bool MakePreview(const char *report, size_t len) {
     auto lang = GetState().language;
     char code[48] = {};
     WideCharToMultiByte(CP_UTF8, 0, GetLanguageNativeName(lang), -1, code, sizeof(code), nullptr, nullptr);
-    bool ok = octans_agent_prompt(&tb, s.devices, s.count, report, lang <= UI_LANG_ZH_TW, code);
+    bool ok = s.scanned ? octans_agent_append_report(&tb, report, s.scanned + 1)
+                        : octans_agent_prompt(&tb, s.devices, s.count, report, lang <= UI_LANG_ZH_TW, code);
     if (ok) {
-        s.prompt = static_cast<wchar_t *>(HeapAlloc(GetProcessHeap(), 0, (tb.len+1)*sizeof(wchar_t)));
-        int n = s.prompt ? MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, out, -1, s.prompt, int(tb.len+1)) : 0;
-        s.chars = n ? n-1 : 0;
+        // Grow only while the user scans, keeping each previous device's entire report.
+        size_t bytes = (s.chars + tb.len + 1) * sizeof(wchar_t);
+        void *next = s.prompt ? HeapReAlloc(GetProcessHeap(), 0, s.prompt, bytes)
+                              : HeapAlloc(GetProcessHeap(), 0, bytes);
+        if (next) s.prompt = static_cast<wchar_t *>(next);
+        int n = next ? MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, out, -1,
+                                           s.prompt + s.chars, int(tb.len+1)) : 0;
         ok = n > 1;
+        if (ok) {
+            s.chars += n-1;
+            s.hid += hid;
+            s.bt += bt;
+            s.pads += pads;
+            ++s.scanned;
+        }
     }
     HeapFree(GetProcessHeap(), 0, out);
-    return ok && ShowPart(0);
+    return ok;
+}
+
+void Ready(int status, const char *report, size_t len);
+
+void ScanNextDevice() {
+    auto &s = page;
+    const auto &device = s.devices[s.scanned];
+    octans_diag_request_t req = {};
+    req.struct_size = sizeof(req);
+    req.kind = OCTANS_DIAG_AGENT_PROBE;
+    wcscpy_s(req.brand_hint, device.brand);
+    wcscpy_s(req.model_hint, device.model);
+    req.conn_hint = static_cast<uint8_t>(device.connection + 1);
+    if (!OpenDiagnostics(s.hwnd, req, Ready)) Ready(-1, nullptr, 0);
 }
 
 void Ready(int status, const char *report, size_t len) {
     if (!page.hwnd || !Pending()) return;
-    KillTimer(page.hwnd, 2);
-    if (!status && MakePreview(report, len)) {
-        // Keep the current page and focus. Only the counts and button states change.
+    if (status == -2) {
+        ShowStep(Devices);
+    } else if (status || !AppendDiagnostic(report, len)) {
+        ShowStep(Scanning, STR_AGENT_FAIL);
+    } else if (page.scanned < page.count) {
+        ScanNextDevice();
+    } else if (ShowPart(0)) {
         page.message = STR_COUNT;
         Repaint();
     } else ShowStep(Scanning, STR_AGENT_FAIL);
@@ -539,22 +577,17 @@ void Action(int id) {
         ShowStep(Preview);
     } else if (id == Scan || id == Again) {
         ShowStep(Scanning, STR_AGENT_WAIT);
-        octans_diag_request_t req = {};
-        req.struct_size = sizeof(req);
-        req.kind = OCTANS_DIAG_AGENT_PROBE;
-        s.deadline = GetTickCount64() + 20000;
-        SetTimer(s.hwnd, 2, 20000, nullptr);
-        if (!RequestDiagnostic(req, Ready)) Ready(-1, nullptr, 0);
+        s.scanned = 0;
+        s.limited = false;
+        s.hid = s.bt = s.pads = 0;
+        ScanNextDevice();
     } else if (id == Copy) {
         bool ok = s.prompt && FeedbackCopyText(s.hwnd, s.prompt);
         s.message = ok ? STR_AGENT_DONE : STR_AGENT_BUSY;
         Animate();
     } else {
         if (id == Back && s.step == Preview) { ShowStep(Scanning); return; }
-        if (id == Back) {
-            KillTimer(s.hwnd, 2);
-            DiscardDiagnostic(Ready);
-        }
+        if (id == Back) CancelDiagnostics(Ready);
         ShowStep(Devices);
     }
 }
@@ -649,10 +682,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_TIMER:
-        if (wp == 2 && Pending() && GetTickCount64() >= s.deadline) {
-            DiscardDiagnostic(Ready);
-            Ready(-1, nullptr, 0);
-        } else if (wp == 1) {
+        if (wp == 1) {
             auto now = AnimationMs();
             if (s.height != TargetHeight() || s.offset) {
                 float t = ClampF((now-s.resize_start)/160.f, 0.f, 1.f);
@@ -736,7 +766,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_NCDESTROY:
         StopAnimation();
         ClearPrompt();
-        DiscardDiagnostic(Ready);
+        CancelDiagnostics(Ready);
         if (s.font) DeleteObject(s.font);
         s = AgentPage{};
         ScheduleIdleCleanup();

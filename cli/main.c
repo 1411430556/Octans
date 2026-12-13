@@ -563,9 +563,10 @@ int main(int argc, char **argv) {    SetConsoleOutputCP(CP_UTF8);
         opts.model_hint = wmodel;
         opts.conn_hint = diag_conn;
         opts.ble_listen_ms = diag_conn == 2 ? 3000 : 0;
-        char report[65536];
-        int rc = octans_engine_collect_diagnostics(eng, &opts, report, sizeof(report));
+        char *report = malloc(OCTANS_AGENT_REPORT_CAP);
+        int rc = report ? octans_engine_collect_diagnostics(eng, &opts, report, OCTANS_AGENT_REPORT_CAP) : -1;
         if (rc >= 0) fputs(report, stdout);
+        free(report);
         octans_engine_destroy(eng);
         return rc >= 0 ? 0 : 1;
     }

@@ -59,6 +59,14 @@ octans_device_kind_t octans_bt_infer_kind(const wchar_t *name,
  */
 size_t octans_bt_enumerate(octans_bt_battery_t *out, size_t max_count);
 
+typedef struct octans_bt_evidence {
+    int winrt, classic, pnp, raw;
+    uint32_t container;
+} octans_bt_evidence_t;
+/* With evidence, NULL target lists metadata only. Never start a lookup for unrelated peers. */
+size_t octans_bt_diagnose(octans_bt_battery_t *out, size_t max_count, octans_bt_evidence_t *evidence,
+                          const char *target);
+
 #ifdef __cplusplus
 }
 #endif

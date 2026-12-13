@@ -192,7 +192,7 @@ static inline size_t fb_ticket_format(int year, int month, int day, const uint8_
 
 static inline const char *fb_find_token(const char *line, const char *key, size_t key_len) {
     if (!line || !key) return NULL;
-    for (const char *p = line; *p; ++p) {
+    for (const char *p = line; *p && *p != '\r' && *p != '\n'; ++p) {
         if (strncmp(p, key, key_len) == 0) return p + key_len;
     }
     return NULL;
@@ -205,7 +205,8 @@ static inline int fb_parse_diag_summary(const char *report, fb_diag_summary_t *o
     out->bytes = strlen(report);
     const char *eol = strchr(report, '\n');
     size_t line_len = eol ? (size_t)(eol - report) : strlen(report);
-    if (line_len < 18u || strncmp(report, "#OCTANS-DIAG v1", 15u) != 0) return -1;
+    if (line_len < 18u || (strncmp(report, "#OCTANS-DIAG v1 ", 16u) != 0 &&
+                          strncmp(report, "#OCTANS-DIAG v2 ", 16u) != 0)) return -1;
 
     const char *p = NULL;
     if ((p = fb_find_token(report, " ifaces=", 8u)) != NULL) out->ifaces = (size_t)strtoull(p, NULL, 10);

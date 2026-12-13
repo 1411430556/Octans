@@ -162,7 +162,6 @@ typedef struct octans_com_btle_dev_vtbl {
 struct octans_com_btle_dev { const octans_com_btle_dev_vtbl_t *v; };
 
 typedef struct bt_dyn_apis {
-    int loaded;
     pfn_RoInitialize ro_init;
     pfn_RoUninitialize ro_uninit;
     pfn_RoGetActivationFactory ro_factory;
@@ -172,9 +171,10 @@ typedef struct bt_dyn_apis {
 
 static bt_dyn_apis_t g_bt_apis = {0};
 
-static void bt_load_dyn_apis(void) {
-    if (g_bt_apis.loaded) return;
-    g_bt_apis.loaded = 1;
+static BOOL CALLBACK bt_init_dyn_apis(PINIT_ONCE once, PVOID param, PVOID *result) {
+    (void)once;
+    (void)param;
+    (void)result;
 
     HMODULE hcom = LoadLibraryW(L"combase.dll");
     if (hcom) {
@@ -188,6 +188,12 @@ static void bt_load_dyn_apis(void) {
     if (hbth) {
         g_bt_apis.bt_get_info = (pfn_BluetoothGetDeviceInfo)(void *)GetProcAddress(hbth, "BluetoothGetDeviceInfo");
     }
+    return TRUE;
+}
+
+static void bt_load_dyn_apis(void) {
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    InitOnceExecuteOnce(&once, bt_init_dyn_apis, NULL, NULL);
 }
 
 static uint64_t parse_mac_u64(const char *mac) {
@@ -549,6 +555,7 @@ typedef struct bt_pnp_group {
     int is_handsfree;
     int has_audio_service;
     uint32_t class_of_device;
+    uint32_t container;
 } bt_pnp_group_t;
 
 static bt_pnp_group_t *find_or_add_group(bt_pnp_group_t *groups,
@@ -603,7 +610,8 @@ static int find_out_dup(const octans_bt_battery_t *arr,
     return -1;
 }
 
-size_t octans_bt_enumerate(octans_bt_battery_t *out, size_t max_count) {
+size_t octans_bt_diagnose(octans_bt_battery_t *out, size_t max_count, octans_bt_evidence_t *evidence,
+                          const char *target) {
     if (!out || max_count == 0) return 0;
 
     bt_pnp_group_t *groups = (bt_pnp_group_t *)calloc(OCTANS_BT_MAX_GROUPS, sizeof(*groups));
@@ -654,6 +662,19 @@ size_t octans_bt_enumerate(octans_bt_battery_t *out, size_t max_count) {
 
             bt_pnp_group_t *g = find_or_add_group(groups, &gcount, mac, inst_id);
             if (!g) continue;
+            if (evidence && !g->container) {
+                static const DEVPROPKEY key = {
+                    {0x8C7ED206,0x3F8A,0x4827,{0xB3,0xAB,0xAE,0x9E,0x1F,0xAE,0xFC,0x6C}},2
+                };
+                GUID guid = {0};
+                DEVPROPTYPE type;
+                if (SetupDiGetDevicePropertyW(hdev,&info,&key,&type,(PBYTE)&guid,sizeof(guid),NULL,0) &&
+                    type == DEVPROP_TYPE_GUID && guid.Data1) {
+                    uint32_t hash = 2166136261u;
+                    for (size_t k = 0; k < sizeof(guid); ++k) hash = (hash ^ ((BYTE *)&guid)[k]) * 16777619u;
+                    g->container = hash;
+                }
+            }
 
             int is_ble_root = (_wcsnicmp(inst_id, L"BTHLE\\DEV_", 10) == 0);
             int is_classic_root = (_wcsnicmp(inst_id, L"BTHENUM\\DEV_", 12) == 0);
@@ -729,13 +750,14 @@ size_t octans_bt_enumerate(octans_bt_battery_t *out, size_t max_count) {
     size_t count = 0;
     for (size_t i = 0; i < gcount && count < max_count; ++i) {
         bt_pnp_group_t *g = &groups[i];
-        if (!g->has_battery || g->battery_val <= 0) continue;
+        if (target && strcmp(target, g->mac)) continue;
+        if (!evidence && (!g->has_battery || g->battery_val <= 0)) continue;
 
         int pnp_conn = g->has_pnp_conn ? (g->pnp_connected ? 1 : 0) : -1;
         int winrt_conn = -1;
         int classic_conn = -1;
 
-        uint64_t addr = parse_mac_u64(g->mac);
+        uint64_t addr = evidence && !target ? 0 : parse_mac_u64(g->mac);
         if (addr != 0) {
             if (g->is_ble_root || (g->is_ble && !g->is_classic_root)) {
                 winrt_conn = bt_winrt_query_conn(addr, 1, NULL);
@@ -759,15 +781,14 @@ size_t octans_bt_enumerate(octans_bt_battery_t *out, size_t max_count) {
             }
         }
 
-        if (!octans_bt_is_live_connected(winrt_conn, classic_conn, pnp_conn, g->battery_val)) {
-            continue;
-        }
+        int live = octans_bt_is_live_connected(winrt_conn, classic_conn, pnp_conn, g->battery_val);
+        if (!live && !evidence) continue;
 
         const wchar_t *display_name = g->root_name[0]
             ? g->root_name
             : (g->batt_name[0] ? g->batt_name : L"Bluetooth Device");
 
-        if (find_out_dup(out, count, g->mac, display_name) >= 0) continue;
+        if (!evidence && find_out_dup(out, count, g->mac, display_name) >= 0) continue;
 
         octans_bt_battery_t item;
         memset(&item, 0, sizeof(item));
@@ -777,17 +798,26 @@ size_t octans_bt_enumerate(octans_bt_battery_t *out, size_t max_count) {
         item.mac[sizeof(item.mac) - 1] = '\0';
         wcsncpy(item.name, display_name, 63);
         item.name[63] = L'\0';
-        item.has_property = 1;
+        item.has_property = g->has_battery;
         item.is_handsfree = g->is_handsfree;
-        item.is_connected = 1;
+        item.is_connected = live;
         item.is_ble = g->is_ble;
         item.has_audio_service = g->has_audio_service;
         item.class_of_device = g->class_of_device;
         item.battery_percent = (int8_t)(g->battery_val <= 100 ? g->battery_val : 100);
 
+        if (evidence) {
+            evidence[count] = (octans_bt_evidence_t){winrt_conn, classic_conn, pnp_conn,
+                                                    g->has_battery ? g->battery_val : -1, g->container};
+            if (!live) item.battery_percent = -1;
+        }
         out[count++] = item;
     }
 
     free(groups);
     return count;
+}
+
+size_t octans_bt_enumerate(octans_bt_battery_t *out, size_t max_count) {
+    return octans_bt_diagnose(out, max_count, NULL, NULL);
 }

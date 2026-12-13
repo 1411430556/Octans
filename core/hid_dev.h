@@ -30,10 +30,23 @@ typedef struct octans_hid_dev {
     uint16_t input_len;
     uint16_t output_len;
     uint16_t feature_len;
+#ifdef OCTANS_DIAG_OBSERVER
+    uint16_t observed_iface; /* One-based enumeration index within this poll. */
+#endif
     int can_write;
     int can_read;
     int last_error;
 } octans_hid_dev_t;
+
+#ifdef OCTANS_DIAG_OBSERVER
+struct octans_hid_info;
+typedef void (*octans_hid_read_observer_fn)(const struct octans_hid_info *info, const char *method,
+                                           int rid, const uint8_t *data, int count, int error);
+/* Only the calling thread's reads are reported, excluding separate diagnostic handles. */
+void octans_hid_observe_reads(const struct octans_hid_info *ifaces, size_t count,
+                              octans_hid_read_observer_fn emit);
+void octans_hid_observe_bind(octans_hid_dev_t *dev, const wchar_t *path);
+#endif
 
 /**
  * Open a HID interface.
