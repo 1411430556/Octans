@@ -4613,6 +4613,97 @@ static void test_v1219_vgn_vhub_suite(void) {
     ASSERT_EQ_INT((int)VAR_KB_LEOBOG_BYTECH, first_matching_variant(0x391Du, 0x2A03u, 0xFF60u, 0x0061u, 3));
 }
 
+/* LEOBOG LB-M1Pro (LX TECH 088D:052F dongle / 052E wired): CBMouse 0x0F Feature 33B. */
+static void test_leobog_lbm1pro(void) {
+    octans_proto_reading_t r;
+    octans_hid_info_t info;
+
+    /* Same VID on 062E must stay with the AULA SC580 variant. */
+    ASSERT_EQ_INT((int)VAR_INDEP_AULA_SC580, first_matching_variant(0x088Du, 0x062Eu, 0xFF00u, 0x0001u, 1));
+
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x088Du; info.pid = 0x052Fu; info.usage_page = 0xFF00u; info.usage = 0x0001u;
+    info.interface_num = 1; info.feature_len = 33u;
+    ASSERT_EQ_INT(VAR_INDEP_LBM1PRO, first_matching_variant_info(&info));
+    info.pid = 0x052Eu;
+    ASSERT_EQ_INT(VAR_INDEP_LBM1PRO, first_matching_variant_info(&info));
+    info.feature_len = 65u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.feature_len = 33u;
+    info.is_bluetooth = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+
+    /* Real hardware frame: 87% discharging. */
+    const uint8_t lb[33] = {0x0F, 0x00, 0x30, 0x00, 0x10, 0x01, 0x10, 0x4D, 0x35, 0x33, 0x36,
+                            0x01, 0x06, 0x4C, 0x58, 0x11, 0x25, 0x02, 0x57, 0x00, 0xFF, 0x01,
+                            0xFF, 0xD0, 0x00, 0x0C, 0x31, 0x7B, 0x00, 0x5B, 0x81, 0x2C, 0xC8};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_lbm1pro(lb, sizeof(lb), &r));
+    ASSERT_EQ_INT(87, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    uint8_t m[33];
+    memcpy(m, lb, sizeof(m));
+    m[19] = 0x01u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_lbm1pro(m, sizeof(m), &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    m[3] = 0x02u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_lbm1pro(m, sizeof(m), &r));
+    ASSERT_EQ_INT(1, r.offline);
+
+    m[3] = 0x01u; /* busy must not publish */
+    ASSERT_EQ_INT(0, octans_proto_parse_lbm1pro(m, sizeof(m), &r));
+
+    m[3] = 0x00u; m[18] = 0x00u;
+    ASSERT_EQ_INT(0, octans_proto_parse_lbm1pro(m, sizeof(m), &r));
+    m[18] = 0x65u; /* 101 out of range */
+    ASSERT_EQ_INT(0, octans_proto_parse_lbm1pro(m, sizeof(m), &r));
+
+    m[18] = 0x57u; m[2] = 0x31u; /* wrong command echo */
+    ASSERT_EQ_INT(0, octans_proto_parse_lbm1pro(m, sizeof(m), &r));
+
+    memcpy(m, lb, sizeof(m));
+    ASSERT_TRUE(!octans_proto_parse_lbm1pro(m, 32, &r));
+    m[7] ^= 1;
+    ASSERT_TRUE(!octans_proto_parse_lbm1pro(m, 33, &r));
+    m[7] ^= 1;
+    m[19] = 2;
+    ASSERT_TRUE(!octans_proto_parse_lbm1pro(m, 33, &r));
+    m[19] = 1;
+    m[18] = 100;
+    octans_reading_init(&r);
+    ASSERT_TRUE(octans_proto_parse_lbm1pro(m, 33, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    octans_reading_init(&r);
+    ASSERT_TRUE(octans_proto_parse_lbm1pro(lb, 33, &r));
+    octans_lbm1pro_track(1, lb, 1000, &r);
+    octans_lbm1pro_track(1, lb, 90999, &r);
+    ASSERT_TRUE(!r.asleep);
+    octans_lbm1pro_track(1, lb, 91000, &r);
+    ASSERT_TRUE(r.asleep && r.cached_reading && !r.offline);
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
+    ASSERT_EQ_INT(87, r.battery_percent);
+    octans_reading_init(&r);
+    ASSERT_TRUE(octans_proto_parse_lbm1pro(lb, 33, &r));
+    octans_lbm1pro_track(2, lb, 92000, &r);
+    ASSERT_TRUE(!r.asleep);
+    memcpy(m, lb, sizeof(m));
+    m[21] ^= 1;
+    octans_lbm1pro_track(1, m, 93000, &r);
+    ASSERT_TRUE(!r.asleep);
+    r.offline = 1;
+    octans_lbm1pro_track(1, m, 94000, &r);
+    r.offline = 0;
+    octans_lbm1pro_track(1, m, 195000, &r);
+    ASSERT_TRUE(!r.asleep);
+    for (unsigned i = 3; i < 12; ++i) octans_lbm1pro_track(i, m, 200000+i, &r);
+    octans_lbm1pro_track(1, m, 300000, &r);
+    ASSERT_TRUE(!r.asleep);
+}
+
 static void test_v1219_bugs_keychron_sc580_rk_atk(void) {
     octans_proto_reading_t r;
     octans_hid_info_t info;
@@ -11854,6 +11945,7 @@ int main(void) {
     test_v1219_vgn_vhub_suite();
     test_v1219_inphic_in10_and_beken();
     test_v1219_bugs_keychron_sc580_rk_atk();
+    test_leobog_lbm1pro();
     test_v1220_mchose_gamesir_weikav();
     test_v1221_issues_batch();
     test_v1222_issues_batch();

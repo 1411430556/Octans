@@ -4820,6 +4820,53 @@ int octans_proto_parse_aula_sc580(const uint8_t *buf, size_t len, octans_proto_r
     return 1;
 }
 
+/* CBMouse 20240903 MS.ini identifies M536. Validate the complete #187
+ * captured layout, since SC580 uses different offsets for the same command. */
+int octans_proto_parse_lbm1pro(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    if (!buf || !out || len != 33u || buf[0] != 0x0Fu || buf[2] != 0x30u) return 0;
+    if (buf[3] == 2u) {
+        out->valid = 0;
+        out->offline = 1;
+        out->power_state = OCTANS_PWR_OFFLINE;
+        return 1;
+    }
+    if (buf[3] || buf[5] != 1u || buf[6] != 0x10u || memcmp(buf + 7, "M536", 4u) ||
+        !buf[18] || buf[18] > 100u || buf[19] > 1u) return 0;
+    out->battery_percent = (int8_t)buf[18];
+    out->power_state = !buf[19] ? OCTANS_PWR_DISCHARGING :
+                       (buf[18] == 100u ? OCTANS_PWR_FULL : OCTANS_PWR_CHARGING);
+    out->valid = 1;
+    return 1;
+}
+
+/* A sleeping receiver replays the entire packet, including the live toggle.
+ * Hash the existing physical group key. No path copies or extra polls. */
+void octans_lbm1pro_track(uint32_t id, const uint8_t frame[33], uint64_t now,
+                          octans_proto_reading_t *out) {
+    typedef struct { uint64_t since, seen; uint32_t id; uint8_t last[33]; } sample_t;
+    static sample_t samples[4];
+    if (!id || !frame || !out) return;
+    sample_t *slot = samples;
+    for (size_t i = 0; i < sizeof(samples) / sizeof(samples[0]); ++i) {
+        if (samples[i].id == id) { slot = &samples[i]; break; }
+        if (!samples[i].id || samples[i].seen < slot->seen) slot = &samples[i];
+    }
+    if (out->offline || out->power_state != OCTANS_PWR_DISCHARGING) {
+        if (slot->id == id) slot->id = 0;
+        return;
+    }
+    if (slot->id != id || now - slot->seen > 310000u || memcmp(slot->last, frame, 33u)) {
+        slot->id = id;
+        slot->since = now;
+        memcpy(slot->last, frame, 33u);
+    } else if (now - slot->since >= 90000u) {
+        out->asleep = 1;
+        out->cached_reading = 1;
+        out->power_state = OCTANS_PWR_SLEEPING;
+    }
+    slot->seen = now;
+}
+
 /* ---- Exact-receiver vendor status readers ----
  * Pure builders/parsers for one-shot, read-only vendor status exchanges. Every
  * parser validates the reply tag, the length and the value range before it
@@ -6329,6 +6376,7 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     /* Leadjoy Xeno Pro: the controller's FF80:0001 MI_03 65B collection is the only one
      * that answers 0x0E queries. Never probe the keyboard/mouse siblings or the R20
      * receiver's identity-only collection (4131:8008). */
+    if (e->variant == VAR_INDEP_LBM1PRO && (info->is_bluetooth || info->feature_len != 33u)) return 0;
     if (e->variant == VAR_INDEP_LEADJOY_XENO &&
         (info->is_bluetooth || info->is_system_exclusive || info->interface_num != 3 ||
          info->usage_page != 0xFF80u || info->usage != 0x0001u ||
@@ -10483,6 +10531,24 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                     else if (n >= 4 && resp[0] == 0x0Fu && resp[3] != 0x01u) break;
                 }
             }
+        } else if (e->variant == VAR_INDEP_LBM1PRO && dev.feature_len == 33u) {
+            const uint8_t query[33] = {0x0F, 0, 0x30, 0, 0x10, 1};
+            if (octans_hid_set_feature(&dev, query, sizeof(query)) == 0) {
+                for (int a = 0; a < 3 && !ok; ++a) {
+                    Sleep(a == 0 ? 20u : 100u);
+                    int n = octans_hid_get_feature(&dev, 0x0Fu, resp, sizeof(query));
+                    if (n != 33 || resp[0] != 0x0Fu || resp[2] != 0x30u) break;
+                    if (resp[3] == 1u) continue; /* busy */
+                    ok = octans_proto_parse_lbm1pro(resp, (size_t)n, out);
+                    if (ok && !(e->flags & PROTO_F_WIRED) && info->group_key[0]) {
+                        uint32_t id = 2166136261u;
+                        for (const char *p = info->group_key; *p; ++p)
+                            id = (id ^ (uint8_t)*p) * 16777619u;
+                        octans_lbm1pro_track(id, resp, GetTickCount64(), out);
+                    }
+                    break;
+                }
+            }
         } else if (e->variant == VAR_INDEP_CHAOS_M2 && dev.output_len >= 33u && dev.can_read) {
             size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 33u;
             req[0] = 0x02u; req[1] = 0x11u;
@@ -10798,7 +10864,8 @@ int octans_proto_query_iface_ex(const proto_entry_t *e,
          e->variant == VAR_INDEP_ASTRO_LEGACY || e->variant == VAR_INDEP_MSI_GM41 ||
          e->variant == VAR_INDEP_MCHOSE_BLK || e->variant == VAR_INDEP_AULA_A7PRO ||
          e->variant == VAR_INDEP_NICEBOY_MW400 || e->variant == VAR_INDEP_FANTECH_RAIGOR ||
-         e->variant == VAR_INDEP_8BITDO_ULT2 || e->variant == VAR_INDEP_LEADJOY_XENO) &&
+         e->variant == VAR_INDEP_8BITDO_ULT2 || e->variant == VAR_INDEP_LEADJOY_XENO ||
+         e->variant == VAR_INDEP_LBM1PRO) &&
         !octans_proto_matches_iface(e, info)) return 0;
     /* Auto-discovery can call the old template directly after the exact query
      * times out. Do not report the PHANTOM's ACK as a battery reading. */

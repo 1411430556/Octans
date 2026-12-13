@@ -258,7 +258,9 @@ typedef enum octans_proto_variant {
     VAR_INDEP_MS4000,
     /* Leadjoy (动感指尖) 天剑Pro / Xeno Pro: 65B A5-TLV telemetry on 2.4G. */
     VAR_INDEP_LEADJOY_XENO,
-    VAR_RAPOO_AESCO_BA
+    VAR_RAPOO_AESCO_BA,
+    /* LEOBOG (凌豹) LB-M1Pro CBMouse receiver: 0x0F Feature 33B, cmd 0x30. */
+    VAR_INDEP_LBM1PRO
 } octans_proto_variant_t;
 
 enum {
@@ -1096,6 +1098,16 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("AULA", "AULA SC580 (Wired)", 0x088D, 0x062E, 0xFF00, 0x0001, -1,
      OCTANS_DEV_MOUSE, OCTANS_CONN_WIRED, FAM_INDEP, VAR_INDEP_AULA_SC580,
      TX_FEATURE, 0x0F, 33, 0x30, CURVE_NONE, PROTO_F_RETRY2 | PROTO_F_WIRED),
+    /* LEOBOG LB-M1Pro (LX TECH receiver): same CBMouse envelope, but the vendor app
+     * uses the M536 reply layout, with power at [18]/[19].
+     * The wired row keeps the bare model name so a dual-mode card never reads
+     * "LB-M1Pro (Wired)" while the 2.4G receiver is still connected. */
+    OCTANS_PROTO("LEOBOG", "LB-M1Pro", 0x088D, 0x052F, 0xFF00, 0x0001, -1,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_LBM1PRO,
+     TX_FEATURE, 0x0F, 33, 0x30, CURVE_NONE, PROTO_F_FORCE_NAME),
+    OCTANS_PROTO("LEOBOG", "LB-M1Pro", 0x088D, 0x052E, 0xFF00, 0x0001, -1,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_WIRED, FAM_INDEP, VAR_INDEP_LBM1PRO,
+     TX_FEATURE, 0x0F, 33, 0x30, CURVE_NONE, PROTO_F_WIRED | PROTO_F_FORCE_NAME),
     /* S9 Windows driver Feature path; this receiver serves multiple S9 models. */
     OCTANS_PROTO("EWEADN", "EWEADN S9", 0x372E, 0x1026, 0xFF00, 0x0001, 2,
      OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_EWEADN_S9,

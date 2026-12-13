@@ -364,6 +364,9 @@ int octans_proto_parse_vgn_siren_v2(const uint8_t *buf, size_t len, int is_wired
 int octans_proto_parse_vgn_king(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_vgn_ldms(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_aula_sc580(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_lbm1pro(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_lbm1pro_track(uint32_t id, const uint8_t frame[33], uint64_t now,
+                          octans_proto_reading_t *out);
 
 int octans_proto_parse_indep(const uint8_t *buf,
                              size_t len,
