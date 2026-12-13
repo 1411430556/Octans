@@ -315,7 +315,8 @@ static void run_pending_diagnostics(octans_app_t *app) {
     ReleaseSRWLockExclusive(&app->cmd_lock);
     if (!has) return;
 
-    char *buf = (char *)HeapAlloc(GetProcessHeap(), 0, 65536u);
+    size_t cap = req.kind == OCTANS_DIAG_AGENT_PROBE ? OCTANS_AGENT_REPORT_CAP : 65536u;
+    char *buf = (char *)HeapAlloc(GetProcessHeap(), 0, cap);
     int rc = -1;
     if (buf) {
         octans_diag_opts_t opts;
@@ -325,12 +326,13 @@ static void run_pending_diagnostics(octans_app_t *app) {
         opts.conn_hint = req.conn_hint;
         opts.kind = req.kind;
         opts.ble_listen_ms = (req.conn_hint == 2) ? 3000 : 0;
-        rc = octans_engine_collect_diagnostics(app->eng, &opts, buf, 65536u);
+        rc = octans_engine_collect_diagnostics(app->eng, &opts, buf, cap);
     }
 
-    octans_ui_on_diagnostics_ready(rc >= 0 ? 0 : -1, buf ? buf : "", buf ? strlen(buf) : 0);
-    if (buf) HeapFree(GetProcessHeap(), 0, buf);
+    /* The UI can submit a deferred retry as soon as this result arrives. */
     InterlockedExchange(&app->diag_running, 0);
+    octans_ui_on_diagnostics_ready(rc >= 0 ? 0 : -1, rc >= 0 ? buf : "", rc >= 0 ? (size_t)rc : 0);
+    if (buf) HeapFree(GetProcessHeap(), 0, buf);
 }
 
 static void startup_settle(octans_app_t *app, DWORD total_ms) {

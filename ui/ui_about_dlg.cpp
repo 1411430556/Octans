@@ -40,7 +40,7 @@ struct AboutState {
     bool ready_for_dismiss = false;
     uint64_t shown_ms = 0;
     UINT dpi = 96;
-    float logical_w = 376.0f;
+    float logical_w = 264.f * sqrtf(2.f);
     float logical_h = 264.0f;
 
     AboutPhase phase = ABOUT_IDLE;
@@ -154,8 +154,8 @@ static void EnsureAboutAnimTimer(AboutState &st) {
 static void UpdateAboutLayoutForPhase(AboutState &st, bool reposition_window) {
     bool wide = (st.phase == ABOUT_AVAILABLE);
     if (!reposition_window) st.expansion = wide ? 1.f : 0.f;
-    st.logical_w = 376 + 36 * st.expansion;
     st.logical_h = 264 + 88 * st.expansion;
+    st.logical_w = st.logical_h * sqrtf(2.f);
     st.card_rc = MakeRect(20, 102, st.logical_w - 20, st.logical_h - 68);
     st.notes_rc = wide
         ? MakeRect(st.card_rc.left + 16.0f, st.card_rc.top + 50.0f,

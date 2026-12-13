@@ -9,6 +9,7 @@
 #include "ui_rename_dlg.h"
 #include "ui_about_dlg.h"
 #include "ui_feedback_dlg.h"
+#include "ui_agent_dlg.h"
 #include "ui_updater.h"
 #include "octans_version.h"
 #include <stdio.h>
@@ -1393,6 +1394,13 @@ void ActionSetTrayScale(float scale) {
     }
 }
 
+void ActionResetPanelPosition() {
+    if (!g_state.has_custom_panel_pos) return;
+    g_state.has_custom_panel_pos = false;
+    g_state.custom_panel_x = g_state.custom_panel_y = 0;
+    SaveUiConfig();
+}
+
 void ActionSavePanelPosition(int x, int y) {
     g_state.has_custom_panel_pos = true;
     g_state.custom_panel_x = x;
@@ -1486,6 +1494,7 @@ void ActionSetThemeMode(ThemeMode mode) {
     if (dark != g_state.is_dark) {
         g_state.is_dark = dark;
         PanelOnThemeChanged(dark);
+        AgentOnThemeChanged();
         if (g_state.active_menu_hwnd && IsWindow(g_state.active_menu_hwnd)) {
             BOOL dark_val = dark ? TRUE : FALSE;
             DwmSetWindowAttribute(g_state.active_menu_hwnd, 20, &dark_val, sizeof(dark_val));
@@ -1540,6 +1549,7 @@ void ApplyDisplay(const char *id, const DisplayPrefs &prefs, unsigned fields) {
         g_state.system_dark = DetectSystemDarkMode();
         g_state.is_dark = ResolveEffectiveDarkMode(g_state.theme_mode);
         PanelOnThemeChanged(g_state.is_dark);
+        AgentOnThemeChanged();
         if (g_state.active_menu_hwnd) {
             BOOL dark = DeviceDark(id);
             DwmSetWindowAttribute(g_state.active_menu_hwnd, 20, &dark, sizeof(dark));
@@ -1553,12 +1563,50 @@ void ActionSetLanguage(UiLanguage lang) {
     if (static_cast<uint8_t>(lang) >= UI_LANG_COUNT) lang = UI_LANG_ZH_CN;
     if (g_state.language == lang) return;
     g_state.language = lang;
+    AgentOnThemeChanged();
     SaveUiConfig();
     PanelOnPinnedChanged();
     TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
     if (g_state.active_menu_hwnd && IsWindow(g_state.active_menu_hwnd)) {
         InvalidateRect(g_state.active_menu_hwnd, nullptr, FALSE);
     }
+}
+
+// The backend returns one untagged result at a time. After cancellation
+// discard that result before starting a fresh scan for the new window.
+static DiagnosticHandler pending_handler;
+static bool draining_diagnostic;
+static octans_diag_request_t next_diagnostic;
+
+bool RequestDiagnostic(const octans_diag_request_t &req, DiagnosticHandler handler) {
+    auto &st = GetState();
+    if (pending_handler || !handler || !st.ops.request_diagnostics) return false;
+    pending_handler = handler;
+    if (draining_diagnostic) {
+        next_diagnostic = req;
+        return true;
+    }
+    if (st.ops.request_diagnostics(st.backend_ctx, &req) == 0) return true;
+    pending_handler = nullptr;
+    return false;
+}
+
+void DiscardDiagnostic(DiagnosticHandler handler) {
+    if (pending_handler != handler) return;
+    pending_handler = nullptr;
+    draining_diagnostic = true;
+    next_diagnostic = {};
+}
+
+static void DeliverDiagnostic(int status, const char *report, size_t len) {
+    auto handler = pending_handler;
+    pending_handler = nullptr;
+    if (draining_diagnostic) {
+        draining_diagnostic = false;
+        auto req = next_diagnostic;
+        next_diagnostic = {};
+        if (handler && !RequestDiagnostic(req, handler)) handler(-1, nullptr, 0);
+    } else if (handler) handler(status, report, len);
 }
 
 void ActionShowFeedbackWindow(HMONITOR monitor) {
@@ -1659,7 +1707,7 @@ static void MaybeAutoRefreshEmptyPanelOnShow(bool was_visible) {
     }
 }
 
-void ActionTaskbarLeftClick(int anchor_x, int anchor_y) {
+void ActionTaskbarLeftClick(int anchor_x, int anchor_y, const char *device_id) {
     if (g_state.active_menu_hwnd && IsWindow(g_state.active_menu_hwnd)) {
         SendMessageW(g_state.active_menu_hwnd, WM_CANCELMODE, 0, 0);
         return;
@@ -1670,7 +1718,7 @@ void ActionTaskbarLeftClick(int anchor_x, int anchor_y) {
         return;
     }
     bool was_vis = PanelIsVisible();
-    PanelShow(anchor_x, anchor_y, true);
+    PanelShow(anchor_x, anchor_y, true, 0, device_id);
     MaybeAutoRefreshEmptyPanelOnShow(was_vis);
 }
 
@@ -1811,14 +1859,14 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 bool was_vis = PanelIsVisible();
                 POINT anchor = TrayGetAnchorPoint(clicked_uid);
-                PanelShow(anchor.x, anchor.y, true);
+                PanelShow(anchor.x, anchor.y, true, clicked_uid);
                 MaybeAutoRefreshEmptyPanelOnShow(was_vis);
                 return 0;
             }
             if (ev == NIN_BALLOONUSERCLICK) {
                 bool was_vis = PanelIsVisible();
                 POINT anchor = TrayGetAnchorPoint(clicked_uid);
-                PanelShow(anchor.x, anchor.y, false);
+                PanelShow(anchor.x, anchor.y, false, clicked_uid);
                 MaybeAutoRefreshEmptyPanelOnShow(was_vis);
                 return 0;
             }
@@ -1882,6 +1930,7 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 g_state.is_dark = dark;
                 PanelOnThemeChanged(dark);
                 FeedbackOnThemeChanged(dark);
+                AgentOnThemeChanged();
             }
             TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
             return 0;
@@ -1914,10 +1963,8 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_APP_DIAG_READY: {
             char *report = reinterpret_cast<char *>(lp);
-            if (report) {
-                FeedbackOnDiagnosticsReady(static_cast<int>(wp), report, strlen(report));
-                HeapFree(GetProcessHeap(), 0, report);
-            }
+            DeliverDiagnostic(static_cast<int>(wp), report, report ? strlen(report) : 0);
+            if (report) HeapFree(GetProcessHeap(), 0, report);
             return 0;
         }
 
@@ -1928,6 +1975,7 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     bool dark = g_state.system_dark;
                     g_state.is_dark = dark;
                     PanelOnThemeChanged(dark);
+                    AgentOnThemeChanged();
                 }
             } else if (wp != SPI_SETWORKAREA || !IsTaskbarBatteryActive()) {
                 return 0;
@@ -2084,6 +2132,14 @@ extern "C" void octans_ui_shutdown(void) {
         g_bg_update_thread = nullptr;
     }
 
+    AgentShutdown();
+    pending_handler = nullptr;
+    draining_diagnostic = false;
+    next_diagnostic = {};
+    MSG msg;
+    while (PeekMessageW(&msg, st.host_hwnd, WM_APP_DIAG_READY, WM_APP_DIAG_READY, PM_REMOVE)) {
+        if (msg.lParam) HeapFree(GetProcessHeap(), 0, reinterpret_cast<void *>(msg.lParam));
+    }
     FeedbackShutdown();
     TrayShutdown();
     PanelShutdown();
@@ -2155,19 +2211,27 @@ extern "C" void octans_ui_on_diagnostics_ready(int status, const char *utf8_repo
     using namespace octans_ui;
     UiState &st = GetState();
     if (!st.initialized || !st.host_hwnd) return;
-    if (len > 256u * 1024u) len = 256u * 1024u;
+    if (len >= OCTANS_AGENT_REPORT_CAP) {
+        status = -1;
+        len = 0;
+    }
     char *copy = (char *)HeapAlloc(GetProcessHeap(), 0, len + 1u);
-    if (!copy) return;
-    if (utf8_report && len) memcpy(copy, utf8_report, len);
-    copy[len] = '\0';
+    if (!copy || !utf8_report) {
+        status = -1;
+        len = 0;
+    }
+    if (len) memcpy(copy, utf8_report, len);
+    if (copy) copy[len] = '\0';
 
     if (GetCurrentThreadId() == st.ui_thread_id) {
-        FeedbackOnDiagnosticsReady(status, copy, len);
-        HeapFree(GetProcessHeap(), 0, copy);
+        DeliverDiagnostic(status, copy, len);
+        if (copy) HeapFree(GetProcessHeap(), 0, copy);
     } else {
         if (!PostMessageW(st.host_hwnd, WM_APP_DIAG_READY,
                           static_cast<WPARAM>(status), reinterpret_cast<LPARAM>(copy))) {
-            HeapFree(GetProcessHeap(), 0, copy);
+            if (copy) HeapFree(GetProcessHeap(), 0, copy);
+            // A full posted-message queue must not permanently block both windows.
+            SendNotifyMessageW(st.host_hwnd, WM_APP_DIAG_READY, static_cast<WPARAM>(-1), 0);
         }
     }
 }
@@ -2182,6 +2246,7 @@ extern "C" void octans_ui_on_theme_changed(int is_dark_mode) {
             st.is_dark = (is_dark_mode != 0);
             PanelOnThemeChanged(st.is_dark);
             FeedbackOnThemeChanged(st.is_dark);
+            AgentOnThemeChanged();
         }
         TraySyncAll(st.devices, st.device_count, st.pinned_ids, st.pinned_count, st.tray_style, st.tray_scale);
     } else if (st.host_hwnd) {

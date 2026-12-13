@@ -116,6 +116,7 @@ $uiSources = @(
     "ui\ui_updater.cpp",
     "ui\ui_about_dlg.cpp",
     "ui\ui_feedback_dlg.cpp",
+    "ui\ui_agent_dlg.cpp",
     "ui\ui_feedback_send.cpp",
     "ui\ui_settings_dlg.cpp",
     "ui\ui_menu.cpp",

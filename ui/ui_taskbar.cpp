@@ -1578,7 +1578,7 @@ static LRESULT CALLBACK WidgetWindowProc(HWND window, UINT msg, WPARAM wp, LPARA
                 int ay = widget.vertical
                     ? ((cap_rc.top + cap_rc.bottom) / 2)
                     : ((widget.bar_rect.top < mon_mid_y) ? cap_rc.bottom : cap_rc.top);
-                ActionTaskbarLeftClick(ax, ay);
+                ActionTaskbarLeftClick(ax, ay, widget.items[idx].device_id);
             }
             return 0;
         }
@@ -1793,7 +1793,19 @@ static bool WidgetAnchor(TaskbarWidget &widget, POINT *out_pt) {
     return true;
 }
 
-bool TaskbarGetAnchorPoint(POINT *out_pt) {
+bool TaskbarGetAnchorPoint(POINT *out_pt, const char *device_id) {
+    if (device_id && *device_id) {
+        for (auto *w : widgets) {
+            if (!w || !w->available || !w->has_layout) continue;
+            for (size_t i = 0; i < w->visible; ++i) {
+                const auto &item = w->items[i];
+                if (strcmp(item.device_id, device_id) || IsRectEmpty(&item.cell)) continue;
+                *out_pt = { (item.cell.left + item.cell.right) / 2,
+                            (item.cell.top + item.cell.bottom) / 2 };
+                return true;
+            }
+        }
+    }
     for (auto *w : widgets) if (w && WidgetAnchor(*w, out_pt)) return true;
     return false;
 }

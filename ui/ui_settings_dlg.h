@@ -21,8 +21,7 @@ struct ThemeSelector {
  * Returns true when the calling menu should also close. */
 bool ShowSettingsDialog(HWND owner, const char *device_id = nullptr);
 
-/* Monitor captured when the user opens a ticket, or null if none is pending. */
-HMONITOR ConsumePendingFeedbackMonitor();
+void ShowPendingSettingsPage();
 
 } /* namespace octans_ui */
 

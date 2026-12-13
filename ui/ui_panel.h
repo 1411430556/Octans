@@ -9,7 +9,8 @@ bool PanelInit();
 void PanelShutdown();
 
 /* Show or toggle floating panel anchored near (anchor_x, anchor_y) in physical screen px. */
-void PanelShow(int anchor_x, int anchor_y, bool toggle_if_visible = false);
+void PanelShow(int anchor_x, int anchor_y, bool toggle_if_visible = false,
+               UINT tray_uid = 0, const char *taskbar_device = nullptr);
 
 /* Dismiss floating panel with smooth exit transition. */
 void PanelHide(bool shared_clock = false);

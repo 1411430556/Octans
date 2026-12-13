@@ -267,11 +267,11 @@ static const wchar_t * const kStrings[STR_COUNT][UI_LANG_COUNT] = {
     /* STR_AUTOSTART */
     { L"\u5f00\u673a\u81ea\u542f\u52a8", L"\u958b\u6a5f\u81ea\u52d5\u555f\u52d5", L"Launch at startup", L"Windows \u8d77\u52d5\u6642\u306b\u5b9f\u884c", L"\uc2dc\uc791 \uc2dc \uc790\ub3d9 \uc2e4\ud589", L"\u0410\u0432\u0442\u043e\u0437\u0430\u043f\u0443\u0441\u043a" },
     /* STR_AUTOSTART_DESC */
-    { L"\u767b\u5f55 Windows \u65f6\u9759\u9ed8\u5e38\u9a7b\u6258\u76d8", L"\u767b\u5165 Windows \u6642\u975c\u9ed8\u5e38\u99d0\u5de5\u4f5c\u5217", L"Start silently in taskbar tray", L"\u30ed\u30b0\u30a4\u30f3\u6642\u306b\u30c8\u30ec\u30a4\u3078\u9759\u304b\u306b\u5e38\u99d0", L"\ub85c\uadf8\uc778 \uc2dc \ud2b8\ub808\uc774\uc5d0\uc11c \uc870\uc6a9\ud788 \uc2e4\ud589", L"\u0422\u0438\u0445\u0438\u0439 \u0437\u0430\u043f\u0443\u0441\u043a \u0432 \u0441\u0438\u0441\u0442\u0435\u043c\u043d\u043e\u043c \u0442\u0440\u0435\u0435" },
+    { L"登录后静默启动到托盘", L"登入後靜默啟動至工作列", L"Start quietly in the tray", L"ログイン時にトレイに常駐", L"로그인 시 트레이에서 시작", L"Запуск в трее при входе" },
     /* STR_AUTO_UPDATE */
-    { L"\u81ea\u52a8\u68c0\u67e5\u66f4\u65b0", L"\u81ea\u52d5\u6aa2\u67e5\u66f4\u65b0", L"Auto-check updates", L"\u81ea\u52d5\u30a2\u30c3\u30d7\u30c7\u30fc\u30c8\u78ba\u8a8d", L"\uc790\ub3d9 \uc5c5\ub370\uc774\ud2b8 \ud655\uc778", L"\u0410\u0432\u0442\u043e\u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0439" },
+    { L"\u81ea\u52a8\u68c0\u67e5\u66f4\u65b0", L"\u81ea\u52d5\u6aa2\u67e5\u66f4\u65b0", L"Auto-check updates", L"\u81ea\u52d5\u30a2\u30c3\u30d7\u30c7\u30fc\u30c8\u78ba\u8a8d", L"\uc790\ub3d9 \uc5c5\ub370\uc774\ud2b8 \ud655\uc778", L"Проверять версии" },
     /* STR_AUTO_UPDATE_DESC */
-    { L"\u6bcf\u65e5\u4ec5\u53ea\u8bfb\u67e5\u8be2\u7248\u672c\u53f7\uff0c\u4e0d\u9759\u9ed8\u4e0b\u8f7d", L"\u6bcf\u65e5\u50c5\u552f\u8b80\u67e5\u8a62\u7248\u672c\u865f\uff0c\u4e0d\u975c\u9ed8\u4e0b\u8f09", L"Daily read-only check, no downloads", L"1\u65e51\u56de\u30d0\u30fc\u30b8\u30e7\u30f3\u306e\u307f\u78ba\u8a8d", L"\ub9e4\uc77c \ubc84\uc804\ub9cc \ud655\uc778 \u00b7 \uc790\ub3d9 \ub2e4\uc6b4 \uc5c6\uc74c", L"\u0420\u0430\u0437 \u0432 \u0434\u0435\u043d\u044c, \u0431\u0435\u0437 \u0430\u0432\u0442\u043e\u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0438" },
+    { L"每日检查，不自动下载", L"每日檢查，不自動下載", L"Daily check, no downloads", L"毎日確認・自動取得なし", L"매일 확인 · 자동 다운로드 안 함", L"Ежедневно без загрузки" },
     /* STR_TASKBAR_BATTERY */
     { L"\u663e\u793a\u4f4d\u7f6e", L"\u986f\u793a\u4f4d\u7f6e", L"Display location", L"\u8868\u793a\u4f4d\u7f6e", L"\ud45c\uc2dc \uc704\uce58", L"\u0420\u0430\u0441\u043f\u043e\u043b\u043e\u0436\u0435\u043d\u0438\u0435" },
     /* STR_TASKBAR_MONITOR */
@@ -453,7 +453,32 @@ static const wchar_t * const kStrings[STR_COUNT][UI_LANG_COUNT] = {
     /* STR_FB_GH_DLGBODY */ { L"1.  \u786e\u8ba4\u540e\u5c06\u590d\u5236\u8bca\u65ad\u5e76\u6253\u5f00 GitHub\u3002\n2.  \u5728\u6b63\u6587\u672b\u5c3e\u7684\u300c\u8bbe\u5907\u8bca\u65ad\u300d\u4e0b\u6309 Ctrl+V\u3002\n3.  \u6838\u5bf9\u5185\u5bb9\uff0c\u70b9\u51fb\u300cCreate\u300d\u63d0\u4ea4\u3002", L"1.  \u78ba\u8a8d\u5f8c\u6703\u8907\u88fd\u8a3a\u65b7\u4e26\u958b\u555f GitHub\u3002\n2.  \u5728\u6b63\u6587\u672b\u5c3e\u7684\u300c\u8a2d\u5099\u8a3a\u65b7\u300d\u4e0b\u6309 Ctrl+V\u3002\n3.  \u6838\u5c0d\u5167\u5bb9\uff0c\u6309\u300cCreate\u300d\u9001\u51fa\u3002", L"1.  Confirm to copy diagnostics and open GitHub.\n2.  Paste under Device Diagnostics (Ctrl+V).\n3.  Review and click Create.", L"1.  \u78ba\u8a8d\u3059\u308b\u3068\u8a3a\u65ad\u3092\u30b3\u30d4\u30fc\u3057 GitHub \u3092\u958b\u304d\u307e\u3059\u3002\n2.  Device Diagnostics \u306e\u4e0b\u306b\u8cbc\u308a\u4ed8\u3051\u307e\u3059\uff08Ctrl+V\uff09\u3002\n3.  \u78ba\u8a8d\u3057\u3066 Create \u3092\u62bc\u3057\u307e\u3059\u3002", L"1.  \ud655\uc778\ud558\uba74 \uc9c4\ub2e8\uc744 \ubcf5\uc0ac\ud558\uace0 GitHub\ub97c \uc5fd\ub2c8\ub2e4.\n2.  Device Diagnostics \uc544\ub798\uc5d0 \ubd99\uc5ec\ub123\uc73c\uc138\uc694(Ctrl+V).\n3.  \ud655\uc778 \ud6c4 Create\ub97c \ub204\ub974\uc138\uc694.", L"1.  \u041d\u0430\u0436\u043c\u0438\u0442\u0435 OK \u0434\u043b\u044f \u043a\u043e\u043f\u0438\u0440\u043e\u0432\u0430\u043d\u0438\u044f \u0438 \u043e\u0442\u043a\u0440\u044b\u0442\u0438\u044f GitHub.\n2.  \u0412\u0441\u0442\u0430\u0432\u044c\u0442\u0435 \u043f\u043e\u0434 Device Diagnostics (Ctrl+V).\n3.  \u041f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u0438 \u043d\u0430\u0436\u043c\u0438\u0442\u0435 Create." },
     /* STR_FB_GH_DLGBODY_FULL */ { L"1.  \u786e\u8ba4\u540e\u5c06\u6253\u5f00 GitHub\u3002\n2.  \u6838\u5bf9\u6807\u9898\u548c\u5efa\u8bae\u5185\u5bb9\u3002\n3.  \u70b9\u51fb\u300cCreate\u300d\u63d0\u4ea4\u3002", L"1.  \u78ba\u8a8d\u5f8c\u6703\u958b\u555f GitHub\u3002\n2.  \u6838\u5c0d\u6a19\u984c\u548c\u5efa\u8b70\u5167\u5bb9\u3002\n3.  \u6309\u300cCreate\u300d\u9001\u51fa\u3002", L"1.  Confirm to open GitHub.\n2.  Review your title and suggestion.\n3.  Click Create to submit.", L"1.  \u78ba\u8a8d\u3059\u308b\u3068 GitHub \u3092\u958b\u304d\u307e\u3059\u3002\n2.  \u30bf\u30a4\u30c8\u30eb\u3068\u63d0\u6848\u5185\u5bb9\u3092\u78ba\u8a8d\u3057\u307e\u3059\u3002\n3.  Create \u3092\u62bc\u3057\u307e\u3059\u3002", L"1.  \ud655\uc778\ud558\uba74 GitHub\ub97c \uc5fd\ub2c8\ub2e4.\n2.  \uc81c\ubaa9\uacfc \uc81c\uc548 \ub0b4\uc6a9\uc744 \ud655\uc778\ud558\uc138\uc694.\n3.  Create\ub97c \ub204\ub974\uc138\uc694.", L"1.  \u041d\u0430\u0436\u043c\u0438\u0442\u0435 OK, \u0447\u0442\u043e\u0431\u044b \u043e\u0442\u043a\u0440\u044b\u0442\u044c GitHub.\n2.  \u041f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u0437\u0430\u0433\u043e\u043b\u043e\u0432\u043e\u043a \u0438 \u0442\u0435\u043a\u0441\u0442.\n3.  \u041d\u0430\u0436\u043c\u0438\u0442\u0435 Create." },
     /* STR_FB_OK */ { L"\u597d\u7684", L"\u597d\u7684", L"OK", L"OK", L"\ud655\uc778", L"OK" },
-    /* STR_FB_CANCEL */ { L"\u53d6\u6d88", L"\u53d6\u6d88", L"Cancel", L"\u30ad\u30e3\u30f3\u30bb\u30eb", L"\ucde8\uc18c", L"\u041e\u0442\u043c\u0435\u043d\u0430" }
+    /* STR_FB_CANCEL */ { L"\u53d6\u6d88", L"\u53d6\u6d88", L"Cancel", L"\u30ad\u30e3\u30f3\u30bb\u30eb", L"\ucde8\uc18c", L"\u041e\u0442\u043c\u0435\u043d\u0430" },
+    { L"AI 适配助手", L"AI 適配助手", L"AI device setup", L"AI 対応アシスタント", L"AI 기기 도우미", L"Помощник ИИ" },
+    { L"新设备", L"新裝置", L"New device", L"新しい機器", L"새 기기", L"Новое устройство" },
+    { L"第二步 · 核对检测结果", L"第二步 · 核對偵測結果", L"Step 2 · Check the results", L"ステップ 2 · 検出結果", L"2단계 · 검색 결과 확인", L"Шаг 2 · Результаты" },
+    { L"第三步 · 复制提示词", L"第三步 · 複製提示詞", L"Step 3 · Copy the prompt", L"ステップ 3 · コピー", L"3단계 · 프롬프트 복사", L"Шаг 3 · Копирование" },
+    { L"＋ 添加设备", L"＋ 新增裝置", L"＋ Add device", L"＋ 追加", L"＋ 기기 추가", L"＋ Добавить" },
+    { L"已添加", L"已新增", L"Added", L"追加済み", L"추가됨", L"Добавлено" },
+    { L"连接要适配的设备，填写下方信息。", L"連接要適配的裝置，填寫下方資訊。", L"Connect your devices and enter their details.", L"機器を接続して情報を入力します。", L"기기를 연결하고 정보를 입력하세요.", L"Подключите устройства и заполните поля." },
+    { L"本机只读检测，不上传", L"本機唯讀偵測，不上傳", L"Read-only · No uploads", L"読取専用・送信なし", L"읽기 전용 · 업로드 없음", L"Без отправки данных" },
+    { L"下一步", L"下一步", L"Next", L"次へ", L"다음", L"Далее" },
+    { L"正在读取设备信息…", L"正在讀取裝置資訊…", L"Reading device information…", L"デバイス情報を取得中…", L"기기 정보 읽는 중…", L"Чтение данных…" },
+    { L"检测未完成，请稍后重试", L"檢測未完成，請稍後重試", L"Scan incomplete. Please retry.", L"再度お試しください", L"다시 시도하세요", L"Повторите проверку" },
+    { L"请填写厂商和设备名称", L"請填寫廠商與裝置名稱", L"Enter a brand and device name", L"メーカーと製品名を入力", L"제조사 및 기기 이름 입력", L"Укажите бренд и модель" },
+    { L"上一步", L"上一步", L"Back", L"戻る", L"이전", L"Назад" },
+    { L"重新检测", L"重新檢測", L"Scan again", L"再検出", L"다시 검색", L"Повторить" },
+    { L"复制提示词", L"複製提示詞", L"Copy prompt", L"コピー", L"프롬프트 복사", L"Копировать" },
+    { L"已附脱敏的完整诊断，请核对后复制。", L"已附去識別的完整診斷，請核對後複製。", L"Review the redacted report before copying.", L"匿名化した診断内容を確認してコピーします。", L"개인정보를 가린 진단 내용을 확인하고 복사하세요.", L"Проверьте обезличенный отчёт перед копированием." },
+    { L"已复制，粘贴到编程 Agent 即可", L"已複製，請貼到程式設計 Agent", L"Copied. Paste into your coding agent.", L"コピー済み。AI に貼り付けてください", L"복사됨 · 코딩 에이전트에 붙여넣으세요", L"Скопировано. Вставьте в чат с ИИ" },
+    { L"剪贴板被占用，请重试", L"剪貼簿忙碌，請重試", L"Clipboard busy. Please retry.", L"コピーできません。再試行してください", L"클립보드 사용 중 · 다시 시도하세요", L"Буфер обмена занят. Повторите попытку" },
+    { L"第一步 · 添加设备", L"第一步 · 新增裝置", L"Step 1 · Add devices", L"ステップ 1 · 機器を追加", L"1단계 · 기기 추가", L"Шаг 1 · Устройства" },
+    { L"一台设备可能对应多个接口。", L"一台裝置可能對應多個介面。", L"One device may expose several interfaces.", L"1 台で複数の項目が表示されることがあります。", L"한 기기에 여러 인터페이스가 있을 수 있어요.", L"У устройства может быть несколько интерфейсов." },
+    { L"HID 接口", L"HID 介面", L"HID interfaces", L"HID インターフェース", L"HID 인터페이스", L"Интерфейсы HID" },
+    { L"蓝牙设备", L"藍牙裝置", L"Bluetooth devices", L"Bluetooth デバイス", L"블루투스 기기", L"Устройства Bluetooth" },
+    { L"XInput 手柄", L"XInput 控制器", L"XInput controllers", L"XInput コントローラー", L"XInput 컨트롤러", L"Геймпады XInput" },
+    { L"已添加设备", L"已新增裝置", L"Devices added", L"追加した機器", L"추가된 기기", L"Добавлено устройств" },
+    { L"没有检测到设备，请检查连接后重新检测。", L"沒有偵測到裝置，請檢查連線後重新偵測。", L"No devices found. Reconnect and scan again.", L"接続して再検出してください。", L"기기를 다시 연결하고 검색하세요.", L"Подключите устройства и повторите проверку." },
 };
 
 const wchar_t *Tr(StrId id) {

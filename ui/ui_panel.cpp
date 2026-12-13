@@ -57,6 +57,12 @@ struct PanelContext {
     int anchor_y = 0;
     bool has_anchor = false;
     bool anchor_from_top = false;
+    UINT tray_uid = 0;
+    char taskbar_device[64] = {};
+    bool from_taskbar = false;
+    bool scan_pending = false;
+    POINT dock_start = {};
+    float dock_t = 1.f;
 
     /* Drag-to-move state (hold any non-interactive area) */
     bool dragging = false;
@@ -600,6 +606,18 @@ static void ComputeTargetPosition(int ax, int ay) {
     g_panel.target_y = y;
 }
 
+static POINT PanelFramePosition(int slide_px) {
+    POINT pos = { g_panel.target_x, g_panel.target_y };
+    if (g_panel.dock_t < 1.f) {
+        const float t = g_panel.dock_t;
+        const float ease = t * t * (3.f - 2.f * t);
+        pos.x = g_panel.dock_start.x + lroundf((pos.x - g_panel.dock_start.x) * ease);
+        pos.y = g_panel.dock_start.y + lroundf((pos.y - g_panel.dock_start.y) * ease);
+    }
+    pos.y += g_panel.anchor_from_top ? -slide_px : slide_px;
+    return pos;
+}
+
 static void ApplyWindowBoundsForAnim() {
     if (!g_panel.hwnd) return;
     float scale = static_cast<float>(g_panel.dpi) / 96.0f;
@@ -612,13 +630,13 @@ static void ApplyWindowBoundsForAnim() {
         float ease = EaseOutQuint(g_panel.panel_t);
         slide_px = static_cast<int>(roundf((1.0f - ease) * 16.0f * scale));
     }
-    int cur_y = g_panel.anchor_from_top ? (g_panel.target_y - slide_px) : (g_panel.target_y + slide_px);
+    const POINT pos = PanelFramePosition(slide_px);
 
     SetWindowPos(
         g_panel.hwnd,
         HWND_TOPMOST,
-        g_panel.target_x,
-        cur_y,
+        pos.x,
+        pos.y,
         px_w,
         px_h,
         SWP_NOACTIVATE
@@ -638,13 +656,13 @@ static void ApplyWindowBoundsAtomic() {
         float ease = EaseOutQuint(g_panel.panel_t);
         slide_px = static_cast<int>(roundf((1.0f - ease) * 16.0f * scale));
     }
-    int cur_y = g_panel.anchor_from_top ? (g_panel.target_y - slide_px) : (g_panel.target_y + slide_px);
+    const POINT pos = PanelFramePosition(slide_px);
 
     SetWindowPos(
         g_panel.hwnd,
         HWND_TOPMOST,
-        g_panel.target_x,
-        cur_y,
+        pos.x,
+        pos.y,
         px_w,
         px_h,
         SWP_NOACTIVATE | SWP_NOREDRAW
@@ -1706,6 +1724,12 @@ static void StepAnimations() {
         g_panel.panel_t = 1.0f;
     }
 
+    if (g_panel.dock_t < 1.f) {
+        g_panel.dock_t = ClampF(g_panel.dock_t + dt / .34f, 0.f, 1.f);
+        ApplyWindowBoundsForAnim();
+        any_active = true;
+    }
+
     /* 2. Per-card staggered entrance, bounded ease-out battery ring sweep, hover lift & click pulse */
     const UiState &st = GetState();
     float hover_alpha = 1.0f - expf(-dt * 16.0f);
@@ -1993,6 +2017,9 @@ static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 int ddy = cur.y - g_panel.drag_start_cursor.y;
                 if (!g_panel.drag_moved && (abs(ddx) >= 3 || abs(ddy) >= 3)) {
                     g_panel.drag_moved = true;
+                    // A new drag during a scan supersedes its pending return animation.
+                    g_panel.scan_pending = false;
+                    g_panel.dock_t = 1.f;
                     g_panel.panel_t = 1.0f;
                 }
                 if (g_panel.drag_moved) {
@@ -2194,7 +2221,7 @@ static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 int px_w = static_cast<int>(ceilf(g_panel.logical_w * scale));
                 int px_h = static_cast<int>(ceilf(g_panel.logical_h * scale));
                 SetWindowPos(hwnd, HWND_TOPMOST, g_panel.target_x, g_panel.target_y, px_w, px_h, SWP_NOACTIVATE);
-            } else if (g_panel.has_anchor) {
+            } else if (g_panel.has_anchor && g_panel.dock_t >= 1.f) {
                 ComputeTargetPosition(g_panel.anchor_x, g_panel.anchor_y);
                 ApplyWindowBoundsForAnim();
             }
@@ -2281,7 +2308,8 @@ void PanelShutdown() {
     }
 }
 
-void PanelShow(int anchor_x, int anchor_y, bool toggle_if_visible) {
+void PanelShow(int anchor_x, int anchor_y, bool toggle_if_visible,
+               UINT tray_uid, const char *taskbar_device) {
     if (!g_panel.hwnd) return;
     if (toggle_if_visible && g_panel.want_visible && IsWindowVisible(g_panel.hwnd)) {
         PanelHide();
@@ -2304,6 +2332,10 @@ void PanelShow(int anchor_x, int anchor_y, bool toggle_if_visible) {
             }
         }
     }
+    g_panel.dock_t = 1.f;
+    g_panel.tray_uid = tray_uid;
+    g_panel.from_taskbar = taskbar_device != nullptr;
+    snprintf(g_panel.taskbar_device, sizeof(g_panel.taskbar_device), "%s", taskbar_device ? taskbar_device : "");
     ComputeTargetPosition(anchor_x, anchor_y);
     g_panel.theme_blend = g_panel.theme_blend_target = GetState().is_dark ? 1.0f : 0.0f;
     g_panel.backdrop_supported = ApplyWin11Backdrop(g_panel.hwnd, GetState().is_dark);
@@ -2470,9 +2502,28 @@ void PanelOnStyleChanged() {
     }
 }
 
+static void DockPanelAfterScan() {
+    RECT start = {}, icon = {};
+    if (!GetWindowRect(g_panel.hwnd, &start)) return;
+    POINT anchor = {};
+    if (g_panel.tray_uid && TrayGetIconRectForUid(g_panel.tray_uid, &icon)) {
+        anchor = { (icon.left + icon.right) / 2, icon.top };
+    } else if (!g_panel.from_taskbar || !TaskbarGetAnchorPoint(&anchor, g_panel.taskbar_device)) {
+        anchor = ResolvePanelTaskbarAnchor();
+    }
+    ActionResetPanelPosition();
+    ComputeTargetPosition(anchor.x, anchor.y);
+    g_panel.dock_start = { start.left, start.top };
+    g_panel.dock_t = (start.left == g_panel.target_x && start.top == g_panel.target_y) ? 1.f : 0.f;
+    ApplyWindowBoundsAtomic();
+    // Anchor lookup and saving the old position must not eat the first animation frames.
+    if (g_panel.dock_t < 1.f) QueryPerformanceCounter(&g_panel.last_qpc);
+}
+
 void PanelOnScanStateChanged() {
     const UiState &st = GetState();
     if (st.scan_phase == SCAN_ACTIVE) {
+        g_panel.scan_pending = true;
         g_panel.scan_from_empty = st.device_count == 0;
         float cur_grid_h = g_panel.grid_hit_rc.bottom - g_panel.grid_hit_rc.top;
         if (g_panel.logical_w >= 200.0f && cur_grid_h >= kCardH) {
@@ -2501,9 +2552,13 @@ void PanelOnScanStateChanged() {
     float prev_w = g_panel.logical_w;
     float prev_h = g_panel.logical_h;
     ComputeLayoutMetrics();
-    // Keep the panel in place through the return animation. Only resize for a changed grid.
+    // Only a user scan initiates docking, after the completion overlay releases the grid.
+    const bool finished = g_panel.scan_pending && st.scan_phase == SCAN_IDLE;
+    if (finished) g_panel.scan_pending = false;
     if (PanelIsVisible()) {
-        if ((fabsf(prev_w - g_panel.logical_w) > 0.5f || fabsf(prev_h - g_panel.logical_h) > 0.5f) &&
+        if (finished && !g_panel.dragging) {
+            DockPanelAfterScan();
+        } else if ((fabsf(prev_w - g_panel.logical_w) > 0.5f || fabsf(prev_h - g_panel.logical_h) > 0.5f) &&
             g_panel.has_anchor) {
             ComputeTargetPosition(g_panel.anchor_x, g_panel.anchor_y);
             ApplyWindowBoundsAtomic();

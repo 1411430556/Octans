@@ -136,6 +136,7 @@ $LibSources = @(
     "ui_updater.cpp",
     "ui_about_dlg.cpp",
     "ui_feedback_dlg.cpp",
+    "ui_agent_dlg.cpp",
     "ui_feedback_send.cpp",
     "ui_settings_dlg.cpp",
     "ui_menu.cpp",

@@ -1486,9 +1486,19 @@ int octans_probe_run_tb(const octans_probe_opts_t *opts, octans_textbuf_t *tb) {
 
     octans_hid_info_t ifaces[OCTANS_MAX_HID_IFACES];
     size_t n = octans_hid_enumerate(ifaces, OCTANS_MAX_HID_IFACES);
+    octans_bt_battery_t bts[OCTANS_MAX_BT_DEVICES];
+    size_t bt_n = o->include_bluetooth ? octans_bt_enumerate(bts, OCTANS_MAX_BT_DEVICES) : 0;
+    return octans_probe_write_tb(o, tb, ifaces, n, bts, bt_n);
+}
+
+int octans_probe_write_tb(const octans_probe_opts_t *o, octans_textbuf_t *tb,
+                          const octans_hid_info_t *ifaces, size_t n,
+                          const octans_bt_battery_t *bts, size_t bt_n) {
     octans_tb_printf(tb, "Octans HID Probe: %zu interface(s) enumerated\n", n);
 
     for (size_t i = 0; i < n; ++i) {
+        if (octans_hid_paused()) return OCTANS_ERR_TIMEOUT;
+        if (tb->truncated) return OCTANS_ERR_BUFFER_TOO_SMALL;
         const octans_hid_info_t *it = &ifaces[i];
         char prod[192], mfr[192];
         octans_wide_to_utf8(it->product, prod, sizeof(prod));
@@ -1550,8 +1560,6 @@ int octans_probe_run_tb(const octans_probe_opts_t *opts, octans_textbuf_t *tb) {
     }
 
     if (o->include_bluetooth) {
-        octans_bt_battery_t bts[OCTANS_MAX_BT_DEVICES];
-        size_t bt_n = octans_bt_enumerate(bts, OCTANS_MAX_BT_DEVICES);
         octans_tb_printf(tb, "\nOctans Bluetooth Probe: %zu device(s) with DEVPKEY_Bluetooth_Battery\n", bt_n);
         for (size_t i = 0; i < bt_n; ++i) {
             char name_u8[192];
@@ -1568,7 +1576,7 @@ int octans_probe_run_tb(const octans_probe_opts_t *opts, octans_textbuf_t *tb) {
         }
     }
 
-    return OCTANS_OK;
+    return tb->truncated ? OCTANS_ERR_BUFFER_TOO_SMALL : OCTANS_OK;
 }
 
 int octans_probe_run(const octans_probe_opts_t *opts, FILE *out) {

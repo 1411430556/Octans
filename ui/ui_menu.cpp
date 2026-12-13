@@ -71,7 +71,7 @@ struct MenuState {
     HWND owner = nullptr;
     UINT dpi = 96;
     MenuMode mode = MENU_MODE_TRAY;
-    float logical_w = 252.0f;
+    float logical_w = DeviceMenuWidth;
     float logical_h = 320.0f;
     int device_index = -1;
     char device_id[64] = {};
@@ -389,6 +389,57 @@ static D2D1_COLOR_F LerpColor(const D2D1_COLOR_F &a, const D2D1_COLOR_F &b, floa
     );
 }
 
+void LayoutFourSegments(D2D1_RECT_F track, D2D1_RECT_F *segments) {
+    const float width = (track.right - track.left - 5.f) / 4;
+    for (int i = 0; i < 4; ++i) {
+        const float left = track.left + 2.5f + width * i;
+        segments[i] = MakeRect(left, track.top + 2.5f, left + width, track.bottom - 2.5f);
+    }
+}
+
+void DrawFourSegments(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *brush, IDWriteTextFormat *font,
+                      const ThemePalette &pal, bool dk, float tb, float position, D2D1_RECT_F track,
+                      const D2D1_RECT_F *segments, const wchar_t *const *names) {
+    brush->SetColor(dk ? MakeColor(1, 1, 1, 0.08f) : MakeColor(0, 0, 0, 0.06f));
+    rt->FillRoundedRectangle(MakeRoundedRect(track, 9.0f, 9.0f), brush);
+
+    float sp = ClampF(position, 0.0f, 3.0f);
+    float seg_w = segments[0].right - segments[0].left;
+    float pill_l = segments[0].left + sp * seg_w;
+    D2D1_RECT_F pill_rc = MakeRect(pill_l, segments[0].top, pill_l + seg_w, segments[0].bottom);
+
+    brush->SetColor(MakeColor(0, 0, 0, dk ? 0.28f : 0.07f));
+    rt->FillRoundedRectangle(
+        MakeRoundedRect(MakeRect(pill_rc.left, pill_rc.top + 0.8f, pill_rc.right, pill_rc.bottom + 0.8f), 7.0f, 7.0f),
+        brush
+    );
+    brush->SetColor(LerpColor(HexColor(0xFFFFFF, 1), HexColor(0x3A3A40, 1), tb));
+    rt->FillRoundedRectangle(MakeRoundedRect(pill_rc, 7.0f, 7.0f), brush);
+    brush->SetColor(dk ? MakeColor(1, 1, 1, 0.12f) : MakeColor(0, 0, 0, 0.07f));
+    rt->DrawRoundedRectangle(MakeRoundedRect(pill_rc, 7.0f, 7.0f), brush, 0.8f);
+
+    for (int i = 0; i < 4; ++i) {
+        float dist = fabsf(sp - static_cast<float>(i));
+        float active_w = ClampF(1.0f - dist, 0.0f, 1.0f);
+        brush->SetColor(LerpColor(pal.text_secondary, pal.text_primary, active_w));
+        rt->DrawText(names[i], static_cast<UINT32>(wcslen(names[i])), font, segments[i], brush);
+    }
+}
+
+void DrawDeleteRow(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *brush, ID2D1StrokeStyle *stroke,
+                   IDWriteTextFormat *font, D2D1_RECT_F row, bool dark, bool hovered) {
+    auto red = HexColor(dark ? 0xFF453A : 0xFF3B30);
+    if (hovered) {
+        brush->SetColor(MakeColor(red.r, red.g, red.b, dark ? .16f : .11f));
+        rt->FillRoundedRectangle(MakeRoundedRect(row, 8, 8), brush);
+    }
+    brush->SetColor(red);
+    DrawTrashIcon(rt, brush, stroke, row.left + 16, (row.top + row.bottom) * .5f, 5.4f);
+    const auto *label = Tr(STR_DELETE_DEVICE);
+    rt->DrawText(label, static_cast<UINT32>(wcslen(label)), font,
+                 MakeRect(row.left+32, row.top, row.right-8, row.bottom), brush);
+}
+
 static void LayoutMenu(MenuState &m) {
     const UiState &st = GetState();
     bool valid_dev = (m.device_index >= 0 && static_cast<size_t>(m.device_index) < st.device_count);
@@ -439,7 +490,7 @@ static void LayoutMenu(MenuState &m) {
         m.has_demo              = (st.demo_hooks.on_action != nullptr);
     }
 
-    m.logical_w = m.has_dev_card ? 252.0f : ((m.has_style_size || m.has_demo) ? 220.0f : 192.0f);
+    m.logical_w = m.has_dev_card ? DeviceMenuWidth : ((m.has_style_size || m.has_demo) ? GlobalMenuWidth : 192.0f);
 
     float w = m.logical_w;
     float y = 8.0f;
@@ -530,17 +581,7 @@ static void LayoutMenu(MenuState &m) {
         y += 19.0f;
         float seg_h = 30.0f;
         m.rc_seg_wrap = MakeRect(inner_l, y, inner_r, y + seg_h);
-        float s_inner_l = m.rc_seg_wrap.left + 2.5f;
-        float s_inner_r = m.rc_seg_wrap.right - 2.5f;
-        float seg_w = (s_inner_r - s_inner_l) / 4.0f;
-        for (int i = 0; i < 4; ++i) {
-            m.rc_seg[i] = MakeRect(
-                s_inner_l + seg_w * static_cast<float>(i),
-                m.rc_seg_wrap.top + 2.5f,
-                s_inner_l + seg_w * static_cast<float>(i + 1),
-                m.rc_seg_wrap.bottom - 2.5f
-            );
-        }
+        LayoutFourSegments(m.rc_seg_wrap, m.rc_seg);
         y += seg_h + 11.0f;
 
         /* Live Tray Size Slider Section */
@@ -989,31 +1030,9 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
                 rt->DrawText(style_hdr, static_cast<UINT32>(wcslen(style_hdr)), m.fmt_small.Get(),
                              MakeRect(lbl_l, m.style_label_y, lbl_r, m.style_label_y + 18.0f), b.Get());
 
-                b->SetColor(dk ? MakeColor(1, 1, 1, 0.08f) : MakeColor(0, 0, 0, 0.06f));
-                rt->FillRoundedRectangle(MakeRoundedRect(m.rc_seg_wrap, 9.0f, 9.0f), b.Get());
-
-                float sp = ClampF(m.seg_pos, 0.0f, 3.0f);
-                float seg_w = m.rc_seg[0].right - m.rc_seg[0].left;
-                float pill_l = m.rc_seg[0].left + sp * seg_w;
-                D2D1_RECT_F pill_rc = MakeRect(pill_l, m.rc_seg[0].top, pill_l + seg_w, m.rc_seg[0].bottom);
-
-                b->SetColor(MakeColor(0, 0, 0, dk ? 0.28f : 0.07f));
-                rt->FillRoundedRectangle(
-                    MakeRoundedRect(MakeRect(pill_rc.left, pill_rc.top + 0.8f, pill_rc.right, pill_rc.bottom + 0.8f), 7.0f, 7.0f),
-                    b.Get()
-                );
-                b->SetColor(LerpColor(HexColor(0xFFFFFF, 1), HexColor(0x3A3A40, 1), tb));
-                rt->FillRoundedRectangle(MakeRoundedRect(pill_rc, 7.0f, 7.0f), b.Get());
-                b->SetColor(dk ? MakeColor(1, 1, 1, 0.12f) : MakeColor(0, 0, 0, 0.07f));
-                rt->DrawRoundedRectangle(MakeRoundedRect(pill_rc, 7.0f, 7.0f), b.Get(), 0.8f);
-
                 static const wchar_t *kStyleNames[4] = { L"Octans", L"Nebula", L"Pulsar", L"Quasar" };
-                for (int i = 0; i < 4; ++i) {
-                    float dist = fabsf(sp - static_cast<float>(i));
-                    float active_w = ClampF(1.0f - dist, 0.0f, 1.0f);
-                    b->SetColor(LerpColor(pal.text_secondary, pal.text_primary, active_w));
-                    rt->DrawText(kStyleNames[i], static_cast<UINT32>(wcslen(kStyleNames[i])), m.fmt_seg.Get(), m.rc_seg[i], b.Get());
-                }
+                DrawFourSegments(rt, b.Get(), m.fmt_seg.Get(), pal, dk, tb, m.seg_pos,
+                                 m.rc_seg_wrap, m.rc_seg, kStyleNames);
 
                 /* Live Continuous Tray Size Slider */
                 b->SetColor(pal.text_secondary);
@@ -1064,13 +1083,8 @@ static void RenderMenuToDC(MenuState &m, HDC target_dc) {
                 if (m.div_dev_del_y > 0.0f) {
                     draw_div(m.div_dev_del_y);
                 }
-                draw_row_bg(m.rc_delete, HIT_DELETE_DEVICE, true);
-                b->SetColor(red_col);
-                DrawTrashIcon(rt, b.Get(), m.round_stroke.Get(),
-                              m.rc_delete.left + 16.0f, (m.rc_delete.top + m.rc_delete.bottom) * 0.5f, 5.4f);
-                const wchar_t *del_lbl = Tr(STR_DELETE_DEVICE);
-                rt->DrawText(del_lbl, static_cast<UINT32>(wcslen(del_lbl)), m.fmt_item.Get(),
-                             MakeRect(m.rc_delete.left + 32.0f, m.rc_delete.top, m.rc_delete.right - 8.0f, m.rc_delete.bottom), b.Get());
+                DrawDeleteRow(rt, b.Get(), m.round_stroke.Get(), m.fmt_item.Get(),
+                              m.rc_delete, dk, m.hover_zone == HIT_DELETE_DEVICE);
             }
 
             if (m.style_size_per_device || m.mode == MENU_MODE_PANEL_GENERAL) {
@@ -1592,7 +1606,6 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                         if (closing_settings || m->child_modal_open) break;
                         m->child_modal_open = true;
                         bool close_all = ShowSettingsDialog(hwnd, m->device_id);
-                        HMONITOR feedback_monitor = ConsumePendingFeedbackMonitor();
                         m->submodal_closed_ms = GetTickCount64();
                         m->child_modal_open = false;
                         if (close_all) {
@@ -1600,9 +1613,7 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                             if (PanelIsVisible()) {
                                 PanelHide();
                             }
-                            if (feedback_monitor) {
-                                ShowFeedbackWindow(feedback_monitor);
-                            }
+                            ShowPendingSettingsPage();
                             break;
                         }
                         if (!m->done) {

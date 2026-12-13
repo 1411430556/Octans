@@ -2009,7 +2009,6 @@ static void StartDiagnostic(FeedbackState &s) {
         ShakeFirstIncomplete(s);
         return;
     }
-    const UiState &st = GetState();
     octans_diag_request_t req = {};
     req.struct_size = sizeof(req);
     GetEditText(s.brand, req.brand_hint, 48);
@@ -2017,15 +2016,13 @@ static void StartDiagnostic(FeedbackState &s) {
     req.conn_hint = static_cast<uint8_t>(ShowConnection(s) && s.conn >= 0 ? s.conn + 1 : 0);
     req.kind = static_cast<uint8_t>(s.type == 1 ? 1 : 0);
 
-    if (!st.ops.request_diagnostics ||
-        st.ops.request_diagnostics(st.backend_ctx, &req) != 0) {
+    s.diag_request = req;
+    s.diag_state = FB_DIAG_RUNNING;
+    if (!RequestDiagnostic(req, FeedbackOnDiagnosticsReady)) {
         s.diag_state = FB_DIAG_FAILED;
         s.diag_fail_ms = GetTickCount64();
         s.shake_hit = FB_HIT_DIAG;
         s.shake_start_ms = s.diag_fail_ms;
-    } else {
-        s.diag_request = req;
-        s.diag_state = FB_DIAG_RUNNING;
     }
     StartAnim(s);
 }
@@ -2977,6 +2974,7 @@ static LRESULT CALLBACK FeedbackProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             if (!s.sending) CloseFeedback(s, false);
             return 0;
         case WM_DESTROY:
+            DiscardDiagnostic(FeedbackOnDiagnosticsReady);
             StopAnim(s);
             ReleaseResources(s);
             if (s.font_edit) { DeleteObject(s.font_edit); s.font_edit = nullptr; }

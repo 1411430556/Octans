@@ -228,6 +228,31 @@ static void append_hex_line(octans_textbuf_t *tb, const uint8_t *data, size_t le
     if (len > limit) octans_tb_printf(tb, "... omitted=%zuB", len - limit);
 }
 
+/* HID strings are supplied by firmware. Keep normal model names, but drop
+   free-form Bluetooth aliases and fields containing identifiers or paths. */
+static int private_label(const wchar_t *s, const wchar_t *serial) {
+    if (contains_ci(s, serial) || wcspbrk(s, L"@\\/\"#:{}") ||
+        contains_ci(s, L"serial") || contains_ci(s, L"序列号") || contains_ci(s, L"序號") ||
+        contains_ci(s, L"BTHENUM") || contains_ci(s, L"BTHLE")) return 1;
+    unsigned hex = 0;
+    const wchar_t *start = s;
+    for (; *s; ++s) {
+        if ((s == start || wcschr(L" _-([", s[-1])) && !_wcsnicmp(s, L"SN", 2) &&
+            s[2] && wcschr(L" =_-.0123456789", s[2])) return 1;
+        if (*s < 32 || (*s >= 127 && *s <= 160) || (*s >= 0x200b && *s <= 0x202f) ||
+            (*s >= 0x2060 && *s <= 0x206f) || *s == 0xfeff) return 1;
+        if (wcschr(L"0123456789abcdefABCDEF", *s)) {
+            if (++hex >= 12) return 1;
+        } else if (*s != '-' && *s != '.' && *s != ' ' && *s != '_') hex = 0;
+    }
+    return 0;
+}
+
+void octans_agent_redact_names(octans_hid_info_t *it) {
+    if (private_label(it->manufacturer, it->serial)) wcscpy(it->manufacturer, L"[redacted]");
+    if (it->is_bluetooth || private_label(it->product, it->serial)) wcscpy(it->product, L"[redacted]");
+}
+
 int octans_engine_collect_diagnostics(octans_engine_t *eng,
                                       const octans_diag_opts_t *opts,
                                       char *buf,
@@ -242,14 +267,17 @@ int octans_engine_collect_diagnostics(octans_engine_t *eng,
 
     const size_t summary_reserve = 320u;
     const size_t body_cap = cap - summary_reserve;
-    char *body = (char *)HeapAlloc(GetProcessHeap(), 0, body_cap);
-    if (!body) return OCTANS_ERR_NOMEM;
     octans_textbuf_t tb;
-    octans_tb_init(&tb, body, body_cap, NULL);
 
     HANDLE mutex = CreateMutexW(NULL, FALSE, L"Local\\OctansHidPollMutex");
     DWORD lock = mutex ? octans_hid_wait(mutex, 5000u) : WAIT_FAILED;
     int lock_ok = lock == WAIT_OBJECT_0 || lock == WAIT_ABANDONED;
+
+    if (o->kind == OCTANS_DIAG_AGENT_PROBE && (!lock_ok || octans_hid_paused())) {
+        if (lock_ok) ReleaseMutex(mutex);
+        if (mutex) CloseHandle(mutex);
+        return OCTANS_ERR_TIMEOUT;
+    }
 
     octans_hid_info_t ifaces[OCTANS_MAX_HID_IFACES];
     size_t n = octans_hid_enumerate(ifaces, OCTANS_MAX_HID_IFACES);
@@ -316,6 +344,54 @@ int octans_engine_collect_diagnostics(octans_engine_t *eng,
 
     unsigned long os_major = 0, os_minor = 0, os_build = 0;
     query_os_version(&os_major, &os_minor, &os_build);
+    if (o->kind == OCTANS_DIAG_AGENT_PROBE) {
+        octans_tb_init(&tb, buf, cap, NULL);
+        octans_tb_printf(&tb, OCTANS_AGENT_PROBE_HEADER " | %s / Windows %lu.%lu.%lu\r\n"
+                         "HID=%zu BT=%zu XInput=%zu cached=%zu rules=%zu%s%s\r\n",
+                         arch_name(), os_major, os_minor, os_build,
+                         n, bt_n, x_n, recognized, loaded_rules,
+                         n == OCTANS_MAX_HID_IFACES ? " HID_limit" : "",
+                         bt_n == OCTANS_MAX_BT_DEVICES ? " BT_limit" : "");
+        /* Same options as the installed diagnostic shortcut: probe --redact.
+           Mask names before formatting. Never request raw input or features. */
+        for (size_t i = 0; i < n; ++i) octans_agent_redact_names(&ifaces[i]);
+        for (size_t i = 0; i < bt_n; ++i) wcscpy(bts[i].name, L"[redacted]");
+        const octans_probe_opts_t probe = {1, 0, 1, 1};
+        octans_tb_printf(&tb, "Octans v%s\n", OCTANS_VERSION_STR);
+        int rc = octans_probe_write_tb(&probe, &tb, ifaces, n, bts, bt_n);
+        ReleaseMutex(mutex);
+        CloseHandle(mutex);
+        if (rc != OCTANS_OK) return rc;
+        if (octans_hid_paused()) return OCTANS_ERR_TIMEOUT;
+
+        octans_tb_printf(&tb, "\n[interface groups]\n");
+        for (size_t i = 0; i < n; ++i) {
+            const octans_hid_info_t *it = &ifaces[i];
+            octans_tb_printf(&tb, "[%02zu] group=%s rev=%04X open_error=%d\n", i,
+                             iface_group[i] < 0 ? "?" : groups[iface_group[i]].label,
+                             it->version, it->open_error);
+        }
+        octans_tb_printf(&tb, "[local state]\n");
+        for (size_t i = 0; i < recognized; ++i)
+            octans_tb_printf(&tb, "cached %04X:%04X %s %s %d %s%s\r\n", views[i].vid, views[i].pid,
+                             view_conn_name(views[i].conn), device_kind_name(views[i].kind),
+                             (int)views[i].battery_percent, octans_diag_power_name(views[i].power_state),
+                             views[i].is_estimated ? " estimated" : "");
+        for (size_t i = 0; i < bt_n; ++i)
+            octans_tb_printf(&tb, "[BT %zu] live=%d\n", i, bts[i].is_connected);
+        for (size_t i = 0; i < x_n; ++i)
+            octans_tb_printf(&tb, "XInput slot=%u wired=%d batt=%d\r\n",
+                             xdev[i].slot, xdev[i].is_wired, (int)xdev[i].battery_percent);
+        return tb.truncated ? OCTANS_ERR_BUFFER_TOO_SMALL : (int)tb.len;
+    }
+
+    char *body = (char *)HeapAlloc(GetProcessHeap(), 0, body_cap);
+    if (!body) {
+        if (lock_ok) ReleaseMutex(mutex);
+        if (mutex) CloseHandle(mutex);
+        return OCTANS_ERR_NOMEM;
+    }
+    octans_tb_init(&tb, body, body_cap, NULL);
     wchar_t locale_w[64] = {};
     query_locale(locale_w, 64);
     char locale[80];

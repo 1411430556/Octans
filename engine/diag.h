@@ -14,6 +14,15 @@ typedef struct octans_diag_opts {
     int ble_listen_ms;
 } octans_diag_opts_t;
 
+struct octans_hid_info;
+struct octans_bt_battery;
+
+/* Same read-only probe and formatter for CLI and pre-enumerated UI devices. */
+int octans_probe_write_tb(const octans_probe_opts_t *opts, octans_textbuf_t *tb,
+                          const struct octans_hid_info *ifaces, size_t n,
+                          const struct octans_bt_battery *bts, size_t bt_n);
+void octans_agent_redact_names(struct octans_hid_info *it);
+
 /* Cached state only. Diagnostics must never trigger a protocol poll. */
 int octans_diag_cache_ready(const octans_engine_t *eng, size_t *loaded_rules);
 const char *octans_diag_power_name(octans_power_state_t state);

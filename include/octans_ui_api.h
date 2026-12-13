@@ -76,13 +76,18 @@ typedef struct octans_device_view {
     uint8_t reserved_pad[3];           /**< Keeps the struct word-aligned for future additions. */
 } octans_device_view_t;
 
-/** One read-only diagnostic request queued from the UI feedback window. */
+#define OCTANS_DIAG_AGENT_PROBE 2
+#define OCTANS_AGENT_PROBE_HEADER "Octans probe --redact v1"
+/* Upper bound for 128 interfaces x 3 report types x 64 value + button caps. */
+#define OCTANS_AGENT_REPORT_CAP (6u * 1024u * 1024u)
+
+/** One read-only diagnostic request queued by a UI window. */
 typedef struct octans_diag_request {
     uint32_t struct_size;
     wchar_t brand_hint[48];
     wchar_t model_hint[64];
     uint8_t conn_hint;   /**< 0 unknown, 1 2.4G, 2 Bluetooth, 3 Wired. */
-    uint8_t kind;        /**< 0 device adaptation, 1 bug report. */
+    uint8_t kind;        /**< 0 device adaptation, 1 bug report, 2 full redacted local probe. */
     uint8_t reserved[2];
 } octans_diag_request_t;
 

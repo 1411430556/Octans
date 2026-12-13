@@ -21,6 +21,7 @@
 #include "../engine/poll_schedule.h"
 #include "../include/octans_textbuf.h"
 #include "../include/octans_fb_fmt.h"
+#include "../include/octans_agent_prompt.h"
 #include "../include/octans_fb_hmac_win.h"
 
 static int g_tests_run = 0;
@@ -33,6 +34,52 @@ static int g_tests_failed = 0;
         ++g_tests_failed; \
     } \
 } while (0)
+
+static void test_agent_prompt(void) {
+    octans_agent_device_t dev[] = {{L" WOB ", L"Rainy75\r\n秘银", 0}, {L"A", L"B\"C", 3}};
+    octans_textbuf_t tb;
+    char out[8192];
+    octans_tb_init(&tb, out, sizeof(out), NULL);
+    ASSERT_TRUE(octans_agent_prompt(&tb, dev, 2, OCTANS_AGENT_PROBE_HEADER, 1, "zh-CN"));
+    ASSERT_TRUE(strstr(out, "brand=\"WOB\" model=\"Rainy75 秘银\" link=2.4G") != NULL);
+    ASSERT_TRUE(strstr(out, "model=\"B\\\"C\" link=NearLink") != NULL);
+    ASSERT_TRUE(strstr(out, "CancelIoEx") && strstr(out, "build.ps1"));
+    ASSERT_TRUE(strstr(out, "【角色与目标】") == out && strstr(out, "【验收与交付】"));
+    ASSERT_TRUE(strstr(out, "Rainy75") && strstr(out, "K98") && strstr(out, "GetFeature"));
+    ASSERT_TRUE(!octans_agent_prompt(&tb, dev, 2, "#OCTANS-DIAG v1", 1, "zh-CN"));
+    ASSERT_TRUE(!octans_agent_field(NULL, L" \t　"));
+    octans_tb_init(&tb, out, 100, NULL);
+    ASSERT_TRUE(!octans_agent_prompt(&tb, dev, 2, OCTANS_AGENT_PROBE_HEADER, 0, "en"));
+    octans_tb_init(&tb, out, sizeof(out), NULL);
+    dev[0].connection = 1;
+    dev[1].connection = 2;
+    ASSERT_TRUE(octans_agent_prompt(&tb, dev, 2, OCTANS_AGENT_PROBE_HEADER, 0, "en"));
+    ASSERT_TRUE(strstr(out, "link=Bluetooth") && strstr(out, "link=USB"));
+    octans_agent_device_t full[OCTANS_AGENT_MAX] = {0};
+    for (int i = 0; i < OCTANS_AGENT_MAX; ++i) {
+        wmemset(full[i].brand, L'厂', 47);
+        wmemset(full[i].model, L'型', 63);
+        full[i].connection = (unsigned)i % 4;
+    }
+    char padded[16384 + sizeof(OCTANS_AGENT_PROBE_HEADER)];
+    octans_tb_init(&tb, padded, sizeof(padded), NULL);
+    ASSERT_TRUE(octans_agent_prompt(&tb, full, OCTANS_AGENT_MAX, OCTANS_AGENT_PROBE_HEADER, 1, "简体中文"));
+    ASSERT_TRUE(strstr(padded, "16. brand=") && strstr(padded, OCTANS_AGENT_PROBE_HEADER));
+    ASSERT_TRUE(!octans_agent_prompt(&tb, full, OCTANS_AGENT_MAX+1, OCTANS_AGENT_PROBE_HEADER, 1, "简体中文"));
+    size_t size = 300000;
+    char *report = malloc(size + 64), *prompt = malloc(size + 16384);
+    ASSERT_TRUE(report && prompt);
+    if (report && prompt) {
+        memset(report, 'x', size);
+        memcpy(report, OCTANS_AGENT_PROBE_HEADER, sizeof(OCTANS_AGENT_PROBE_HEADER)-1);
+        strcpy(report + size, "\n    FEAT cap: rid=0x15\r\n[local state]\n");
+        octans_tb_init(&tb, prompt, size + 16384, NULL);
+        ASSERT_TRUE(octans_agent_prompt(&tb, dev, 2, report, 1, "zh-CN"));
+        ASSERT_TRUE(strstr(prompt, "\r\n    FEAT cap: rid=0x15\r\n[local state]\r\n") && !strstr(prompt, "\r\r\n"));
+    }
+    free(report);
+    free(prompt);
+}
 
 static void test_feedback_diagnostics_primitives(void) {
     char small[8];
@@ -71,6 +118,43 @@ static void test_feedback_diagnostics_primitives(void) {
     ASSERT_TRUE(strstr(report, "BTHLE") == NULL);
     ASSERT_TRUE(strstr(report, "USB\\VID_") == NULL);
     ASSERT_TRUE(strstr(report, "\\Device\\") == NULL);
+    opts.kind = OCTANS_DIAG_AGENT_PROBE;
+    char *probe = malloc(OCTANS_AGENT_REPORT_CAP);
+    ASSERT_TRUE(probe != NULL);
+    if (!probe) return;
+    int bytes = octans_engine_collect_diagnostics(NULL, &opts, probe, OCTANS_AGENT_REPORT_CAP);
+    ASSERT_TRUE(bytes > 0 && (size_t)bytes == strlen(probe));
+    ASSERT_TRUE(strstr(probe, OCTANS_AGENT_PROBE_HEADER) == probe);
+    ASSERT_TRUE(strstr(probe, "Octans v") && strstr(probe, "Octans HID Probe:"));
+    ASSERT_TRUE(strstr(probe, "Octans Bluetooth Probe:") && strstr(probe, "[local state]"));
+    ASSERT_TRUE(!strstr(probe, " id=") && !strstr(probe, "PASSIVE_IN") && !strstr(probe, "FEAT["));
+    ASSERT_TRUE(!strstr(probe, "\\\\?\\") && !strstr(probe, "[ble]"));
+    free(probe);
+
+    octans_hid_info_t hid = {.vid = 0xabcd, .pid = 0x0123, .product = L"Rainy75 秘银",
+                             .manufacturer = L"WOB", .serial = L"SNsecret", .path = L"hidden"};
+    octans_bt_battery_t bt = {.instance_id = L"private", .name = L"[redacted]", .battery_percent = 75};
+    octans_agent_redact_names(&hid);
+    const octans_probe_opts_t safe = {1, 0, 1, 1};
+    octans_tb_init(&tb, report, sizeof(report), NULL);
+    ASSERT_TRUE(octans_probe_write_tb(&safe, &tb, &hid, 1, &bt, 1) == OCTANS_OK);
+    ASSERT_TRUE(strstr(report, "VID=ABCD PID=0123") && strstr(report, "MFR=\"WOB\" PROD=\"Rainy75 秘银\""));
+    ASSERT_TRUE(strstr(report, "batt=75%") && !strstr(report, "hidden") && !strstr(report, "private"));
+    const wchar_t *labels[] = {L"Mouse snSECRET", L"01:AB:23:CD:45:EF", L"01-AB-23-CD-45-EF",
+        L"ABCD01234567", L"Test\nforged", L"user@example.org", L"C:\\Users\\private", L"Mouse SN=1234",
+        L"Mouse sn_AB12XY34", L"SN123XYZ", L"Mouse 序列号 XY1234", L"01_AB_23_CD_45_EF"};
+    for (size_t i = 0; i < sizeof(labels)/sizeof(*labels); ++i) {
+        wcscpy(hid.manufacturer, labels[i]);
+        wcscpy(hid.product, labels[i]);
+        octans_agent_redact_names(&hid);
+        ASSERT_TRUE(!wcscmp(hid.manufacturer, L"[redacted]") && !wcscmp(hid.product, L"[redacted]"));
+    }
+    hid.is_bluetooth = 1;
+    wcscpy(hid.product, L"Personal headphones");
+    octans_agent_redact_names(&hid);
+    ASSERT_TRUE(!wcscmp(hid.product, L"[redacted]"));
+    octans_tb_init(&tb, small, sizeof(small), NULL);
+    ASSERT_TRUE(octans_probe_write_tb(&safe, &tb, &hid, 1, &bt, 1) == OCTANS_ERR_BUFFER_TOO_SMALL);
 }
 
 static void bytes_to_hex(const unsigned char *in, size_t len, char *out) {
@@ -11723,6 +11807,7 @@ static void test_vgn_v4(void) {
 int main(void) {
     test_power_pause_and_receiver_policy();
     test_vgn_v4();
+    test_agent_prompt();
     test_feedback_diagnostics_primitives();
     test_feedback_fmt_and_send();
     test_dav3_langtu_and_cloud_flight();

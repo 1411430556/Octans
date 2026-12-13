@@ -1,5 +1,7 @@
 #include "ui_settings_dlg.h"
 #include "ui_taskbar.h"
+#include "ui_agent_dlg.h"
+#include "ui_feedback_dlg.h"
 #include "ui_panel.h"
 #include "ui_i18n.h"
 #include "ui_theme.h"
@@ -38,16 +40,22 @@ enum SettingsHit : int {
     SET_HIT_RADIUS,
     SET_HIT_TRANSPARENCY,
     SET_HIT_LANGUAGE,
+    SET_HIT_AGENT,
     SET_HIT_FEEDBACK
 };
 
-static HMONITOR g_pending_feedback_monitor = nullptr;
+static HMONITOR g_page_monitor;
+static bool g_agent_page;
 
-HMONITOR ConsumePendingFeedbackMonitor() {
-    HMONITOR m = g_pending_feedback_monitor;
-    g_pending_feedback_monitor = nullptr;
-    return m;
+void ShowPendingSettingsPage() {
+    HMONITOR m = g_page_monitor;
+    g_page_monitor = nullptr;
+    if (!m) return;
+    if (g_agent_page) ShowAgentWindow(m);
+    else ShowFeedbackWindow(m);
 }
+
+static constexpr float GlobalSettingsWidth = 252.f;
 
 struct SettingsState {
     char id[64] = {};
@@ -60,7 +68,8 @@ struct SettingsState {
     HWND hwnd = nullptr;
     HWND owner = nullptr;
     UINT dpi = 96;
-    float logical_w = 280.0f;
+    float logical_w = GlobalSettingsWidth;
+    float width_scale = 1;
     float logical_h = 396.0f;
 
     bool ready_for_dismiss = false;
@@ -75,11 +84,12 @@ struct SettingsState {
     bool dismiss_panel = false;
     bool fading_stack = false;
     ULONGLONG fade_start = 0;
-    bool open_feedback = false;
+    bool open_page = false;
     bool done = false;
     bool mouse_tracked = false;
     int focused_hit = SET_HIT_NONE;
     int hover_zone = SET_HIT_NONE;
+    float row_hover[3] = {};
 
     bool anim_active = false;
     bool anim_period_active = false;
@@ -120,6 +130,7 @@ struct SettingsState {
     D2D1_RECT_F rc_poll_interval = {};
     D2D1_RECT_F rc_lang_card = {};
     D2D1_RECT_F rc_details = {}, rc_mode_track = {}, rc_numbers = {}, rc_bold = {};
+    D2D1_RECT_F rc_agent_row = {};
     D2D1_RECT_F rc_feedback_row = {};
 
     ComPtr<ID2D1Factory> d2d_factory;
@@ -157,10 +168,10 @@ static bool UsesNebula(const char *id) {
 }
 
 static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
-    const float w = 280.0f;
+    const float w = (s.id[0] ? DeviceMenuWidth : GlobalSettingsWidth) * s.width_scale;
     s.logical_w = w;
 
-    const bool compact = max_logical_h > 0 && max_logical_h < (s.id[0] ? 620 : 852);
+    const bool compact = max_logical_h > 0 && max_logical_h < (s.id[0] ? 620 : 908);
 
     float header_h = compact ? 38.0f : 46.0f;
     float close_sz = compact ? 24.0f : 28.0f;
@@ -168,17 +179,17 @@ static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
     s.rc_header = MakeRect(0.0f, 0.0f, w, header_h);
     s.rc_close  = MakeRect(w - 10.0f - close_sz, close_y, w - 10.0f, close_y + close_sz);
 
-    const float pad_x = 14.0f;
+    const float pad_x = 8.0f;
     const float card_l = pad_x;
     const float card_r = w - pad_x;
 
     float y = s.id[0] ? header_h : (compact ? 56.0f : 66.0f);
     float theme_h = compact ? 54.0f : 62.0f;
-    const float tr_l = card_l + 12, tr_r = card_r - 12;
+    const float tr_l = card_l + 8, tr_r = card_r - 8;
     const float first_h = s.id[0] ? (compact ? 38.f : 44.f) : theme_h;
     const float first_end = y + first_h;
     if (s.id[0]) {
-        s.rc_alert = MakeRect(18, y + 4, w - 18, first_end - 2);
+        s.rc_alert = MakeRect(card_l + 4, y + 4, card_r - 4, first_end - 2);
         const float cy = (s.rc_alert.top + s.rc_alert.bottom) * .5f;
         const float right = s.rc_alert.right - 54;
         s.rc_step = MakeRect(right - 74, cy - 11, right, cy + 11);
@@ -191,34 +202,34 @@ static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
     }
     const float dropdown = compact ? 44 : 50;
     float gen_y = first_end + dropdown * s.nebula_pos;
-    s.rc_nebula = MakeRect(18, first_end + 3, w - 18, first_end + dropdown - 3);
+    s.rc_nebula = MakeRect(card_l + 4, first_end + 3, card_r - 4, first_end + dropdown - 3);
     float row_h = compact ? 44.0f : 52.0f;
     float mode_y = gen_y + row_h * 2.0f;
-    s.rc_autostart = MakeRect(18, gen_y + 2, w - 18, gen_y + row_h - 2);
-    s.rc_auto_update = MakeRect(18, gen_y + row_h + 2, w - 18, mode_y - 2);
+    s.rc_autostart = MakeRect(card_l + 4, gen_y + 2, card_r - 4, gen_y + row_h - 2);
+    s.rc_auto_update = MakeRect(card_l + 4, gen_y + row_h + 2, card_r - 4, mode_y - 2);
     s.rc_gen_card = MakeRect(card_l, y, card_r, (s.id[0] ? gen_y : mode_y) + 2);
     mode_y = s.rc_gen_card.bottom + (compact ? 8 : 12);
-    s.rc_display_mode = MakeRect(18, mode_y + 3, w - 18, mode_y + theme_h - 3);
+    s.rc_display_mode = MakeRect(card_l + 4, mode_y + 3, card_r - 4, mode_y + theme_h - 3);
     s.rc_mode_track = MakeRect(tr_l, mode_y + (compact ? 22 : 26), tr_r, s.rc_display_mode.bottom - 2);
     const float small = compact ? 32 : 38;
     const float slider = (compact ? 26 : 32) * s.fixed_pos;
     const float top = mode_y + theme_h + 2;
     const float radius_h = (compact ? 26 : 32) * s.background_pos;
     const float height = dropdown * 2 + small * (2 + s.numbers_pos) + slider + 2 * radius_h;
-    s.rc_details = MakeRect(21, top, w - 21, top + height * s.expanded);
-    auto detail = [&](float y0, float h) { return MakeRect(24, y0 + 3, w - 24, y0 + h - 3); };
+    s.rc_details = MakeRect(16, top, w - 16, top + height * s.expanded);
+    auto detail = [&](float y0, float h) { return MakeRect(19, y0 + 3, w - 19, y0 + h - 3); };
     s.rc_taskbar_monitor = detail(top, dropdown);
     s.rc_anchor = detail(top + dropdown, dropdown);
     const float sy = top + dropdown * 2;
-    s.rc_slider = MakeRect(30, sy, w - 30, sy + slider);
+    s.rc_slider = MakeRect(22, sy, w - 22, sy + slider);
     s.rc_numbers = detail(sy + slider, small);
     s.rc_bold = detail(sy + slider + small, small);
     const float bg_y = sy + slider + small * (1 + s.numbers_pos);
     s.rc_background = detail(bg_y, small);
-    s.rc_radius = MakeRect(30, bg_y + small, w - 30, bg_y + small + radius_h);
-    s.rc_transparency = MakeRect(30, s.rc_radius.bottom, w - 30, s.rc_radius.bottom + radius_h);
+    s.rc_radius = MakeRect(22, bg_y + small, w - 22, bg_y + small + radius_h);
+    s.rc_transparency = MakeRect(22, s.rc_radius.bottom, w - 22, s.rc_radius.bottom + radius_h);
     const float poll_y = s.rc_details.bottom + 6 * s.expanded;
-    s.rc_poll_interval = MakeRect(18, poll_y + 4, w - 18, poll_y + dropdown - 4);
+    s.rc_poll_interval = MakeRect(card_l + 4, poll_y + 4, card_r - 4, poll_y + dropdown - 4);
     s.rc_display_card = MakeRect(card_l, mode_y, card_r, poll_y + dropdown);
     if (s.id[0]) {
         s.logical_h = s.rc_display_card.bottom + (compact ? 10 : 16);
@@ -227,7 +238,9 @@ static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
     y = s.rc_display_card.bottom + (compact ? 8 : 12);
     s.rc_lang_card = MakeRect(card_l, y, card_r, y + small + 4);
     float fb_y = s.rc_lang_card.bottom + (compact ? 8 : 12);
-    float fb_h = compact ? 38.0f : 44.0f;
+    float fb_h = small + 4;
+    s.rc_agent_row = MakeRect(card_l, fb_y, card_r, fb_y + fb_h);
+    fb_y += fb_h + (compact ? 8 : 12);
     s.rc_feedback_row = MakeRect(card_l, fb_y, card_r, fb_y + fb_h);
 
     s.logical_h = s.rc_feedback_row.bottom + (compact ? 10.0f : 16.0f);
@@ -1201,12 +1214,12 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                     const auto *status = Tr(STR_PER_DEVICE);
                     b->SetColor(pal.text_secondary);
                     rt->DrawText(status, static_cast<UINT32>(wcslen(status)), s.fmt_pill.Get(),
-                                 MakeRect(147, s.rc_theme_row.top, 252, s.theme.track.top), b.Get());
+                                 MakeRect(s.logical_w - 108, s.rc_theme_row.top, s.theme.track.right, s.theme.track.top), b.Get());
                 }
                 const wchar_t *th_lbl = Tr(STR_THEME_MODE);
                 b->SetColor(pal.text_primary);
                 rt->DrawText(th_lbl, static_cast<UINT32>(wcslen(th_lbl)), s.fmt_item.Get(),
-                             MakeRect(s.rc_theme_row.left + 10.0f, s.rc_theme_row.top + 1.0f, s.rc_theme_row.right - 10.0f, s.theme.track.top - 1.0f), b.Get());
+                             MakeRect(s.rc_theme_row.left + 10.0f, s.rc_theme_row.top + 1.0f, custom_theme ? s.logical_w - 108 : s.theme.track.right, s.theme.track.top - 1.0f), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 
                 s.theme.Draw(rt, b.Get(), s.d2d_factory.Get(), s.round_stroke.Get(), s.dwrite.Get(),
                              s.fmt_sub.Get(), tb, s.hover_zone - SET_HIT_THEME_AUTO,
@@ -1335,7 +1348,7 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
             const auto *label = Tr(STR_TASKBAR_BATTERY);
             b->SetColor(pal.text_primary);
             rt->DrawText(label, static_cast<UINT32>(wcslen(label)), s.fmt_item.Get(),
-                         MakeRect(28, s.rc_display_mode.top, track.right, track.top), b.Get());
+                         MakeRect(22, s.rc_display_mode.top, track.right, track.top), b.Get());
             b->SetColor(LerpColorS(MakeColor(0,0,0,0.055f), MakeColor(1,1,1,0.068f), tb));
             rt->FillRoundedRectangle(MakeRoundedRect(track, 8, 8), b.Get());
             auto segment_rect = [&](float i) {
@@ -1441,59 +1454,48 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
             draw_dropdown_row(s.rc_poll_interval, SET_HIT_POLL_INTERVAL, Tr(STR_POLL_INTERVAL),
                               !s.id[0] && HasCustomField(DISP_POLL) ? Tr(STR_PER_DEVICE) : poll_interval);
             if (!s.id[0]) {
-                draw_card(s.rc_lang_card);
-                const auto &lr = s.rc_lang_card;
-                if (s.hover_zone == SET_HIT_LANGUAGE || s.open_dropdown_hit == SET_HIT_LANGUAGE) {
-                    b->SetColor(row_hov);
-                    rt->FillRoundedRectangle(MakeRoundedRect(lr, 10, 10), b.Get());
-                }
-                if (s.keyboard_focus && s.focused_hit == SET_HIT_LANGUAGE) {
-                    b->SetColor(accent);
-                    rt->DrawRoundedRectangle(MakeRoundedRect(lr, 10, 10), b.Get(), 1);
-                }
-                const auto *title = Tr(STR_SETTINGS_LANGUAGE);
-                const auto *native = GetLanguageNativeName(st.language);
-                b->SetColor(pal.text_primary);
-                rt->DrawText(title, static_cast<UINT32>(wcslen(title)), s.fmt_item.Get(),
-                             MakeRect(28, lr.top, 152, lr.bottom), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                b->SetColor(pal.text_secondary);
-                rt->DrawText(native, static_cast<UINT32>(wcslen(native)), s.fmt_pill.Get(),
-                             MakeRect(152, lr.top, 239, lr.bottom), b.Get());
-                float cy = (lr.top + lr.bottom) / 2;
-                rt->DrawLine(MakePt(244, cy + 2), MakePt(248, cy - 2), b.Get(), 1.3f, s.round_stroke.Get());
-                rt->DrawLine(MakePt(248, cy - 2), MakePt(252, cy + 2), b.Get(), 1.3f, s.round_stroke.Get());
-
-                /* Support ticket entry card */
-                {
-                    draw_card(s.rc_feedback_row);
-                    bool fb_hov = (s.hover_zone == SET_HIT_FEEDBACK);
-                    if (fb_hov) {
+                const D2D1_RECT_F rows[] = {s.rc_lang_card, s.rc_agent_row, s.rc_feedback_row};
+                const StrId labels[] = {STR_SETTINGS_LANGUAGE, STR_AGENT_TITLE, STR_SETTINGS_FEEDBACK};
+                for (int i = 0; i < 3; ++i) {
+                    const auto &row = rows[i];
+                    const int entry = SET_HIT_LANGUAGE + i;
+                    const float hot = s.open_dropdown_hit == entry ? 1.f : s.row_hover[i];
+                    draw_card(row);
+                    if (s.hover_zone == entry || s.open_dropdown_hit == entry) {
                         b->SetColor(row_hov);
-                        rt->FillRoundedRectangle(
-                            MakeRoundedRect(MakeRect(s.rc_feedback_row.left + 2.0f, s.rc_feedback_row.top + 2.0f,
-                                                     s.rc_feedback_row.right - 2.0f, s.rc_feedback_row.bottom - 2.0f),
-                                            8.0f, 8.0f), b.Get());
+                        rt->FillRoundedRectangle(MakeRoundedRect(row, 10, 10), b.Get());
                     }
-                    if (s.keyboard_focus && s.focused_hit == SET_HIT_FEEDBACK) {
-                        b->SetColor(MakeColor(accent.r, accent.g, accent.b, 0.85f));
-                        rt->DrawRoundedRectangle(
-                            MakeRoundedRect(MakeRect(s.rc_feedback_row.left + 1.5f, s.rc_feedback_row.top + 1.5f,
-                                                     s.rc_feedback_row.right - 1.5f, s.rc_feedback_row.bottom - 1.5f),
-                                            8.5f, 8.5f), b.Get(), 1.2f);
+                    if (s.keyboard_focus && s.focused_hit == entry) {
+                        b->SetColor(accent);
+                        rt->DrawRoundedRectangle(MakeRoundedRect(row, 10, 10), b.Get(), 1);
                     }
-                    float fcy = (s.rc_feedback_row.top + s.rc_feedback_row.bottom) * 0.5f;
+                    const float cx = row.left + 18, cy = (row.top + row.bottom)*.5f;
+                    auto line = [&](float x, float y, float end_x, float end_y) {
+                        rt->DrawLine(MakePt(x,y), MakePt(end_x,end_y), b.Get(), 1.3f, s.round_stroke.Get());
+                    };
                     b->SetColor(accent);
-                    DrawFeedbackGlyph(rt, b.Get(), s.round_stroke.Get(), s.rc_feedback_row.left + 22.0f, fcy, 6.6f);
-                    b->SetColor(fb_hov ? pal.text_primary : pal.text_secondary);
-                    const wchar_t *fb_txt = Tr(STR_SETTINGS_FEEDBACK);
-                    rt->DrawText(fb_txt, static_cast<UINT32>(wcslen(fb_txt)), s.fmt_item.Get(),
-                                 MakeRect(s.rc_feedback_row.left + 40.0f, s.rc_feedback_row.top,
-                                          s.rc_feedback_row.right - 30.0f, s.rc_feedback_row.bottom),
-                                 b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                    float ax = s.rc_feedback_row.right - 16.0f + (fb_hov ? 2.0f : 0.0f);
-                    b->SetColor(fb_hov ? pal.text_primary : pal.text_muted);
-                    rt->DrawLine(MakePt(ax - 2.5f, fcy - 4.0f), MakePt(ax + 1.5f, fcy), b.Get(), 1.35f, s.round_stroke.Get());
-                    rt->DrawLine(MakePt(ax + 1.5f, fcy), MakePt(ax - 2.5f, fcy + 4.0f), b.Get(), 1.35f, s.round_stroke.Get());
+                    if (entry == SET_HIT_LANGUAGE) {
+                        rt->DrawEllipse(MakeEllipse(cx, cy, 6.5f, 6.5f), b.Get(), 1.25f);
+                        rt->DrawEllipse(MakeEllipse(cx, cy, 2.8f, 6.5f), b.Get(), 1.1f);
+                        line(cx-6, cy, cx+6, cy);
+                    } else if (entry == SET_HIT_AGENT) {
+                        DrawAgentGlyph(rt, b.Get(), s.round_stroke.Get(), cx, cy);
+                    } else DrawFeedbackGlyph(rt, b.Get(), s.round_stroke.Get(), cx, cy, 6.6f);
+                    b->SetColor(pal.text_primary);
+                    const auto *label_text = Tr(labels[i]);
+                    rt->DrawText(label_text, static_cast<UINT32>(wcslen(label_text)), s.fmt_item.Get(),
+                                 MakeRect(cx+15, row.top, row.right-28, row.bottom), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    float ax = row.right - 17;
+                    b->SetColor(LerpColorS(pal.text_muted, pal.text_primary, hot));
+                    if (entry == SET_HIT_LANGUAGE) {
+                        const float dy = s.open_dropdown_hit == entry ? 2.f : -2.f;
+                        line(ax-4, cy+dy, ax, cy-dy);
+                        line(ax, cy-dy, ax+4, cy+dy);
+                    } else {
+                        ax += hot * 2;
+                        line(ax-2, cy-3.5f, ax+1.5f, cy);
+                        line(ax+1.5f, cy, ax-2, cy+3.5f);
+                    }
                 }
             }
         }
@@ -1575,6 +1577,8 @@ static void StepSettingsAnim(SettingsState &s) {
     resize(s.position, s.fixed_pos, s.prefs.capsule_anchor == ANCHOR_CUSTOM);
     resize(s.nebula, s.nebula_pos, UsesNebula(s.id));
     step_val(s.bold_pos, s.prefs.capsule_bold ? 1.f : 0.f, k_fast, 0.004f);
+    for (int i = 0; i < 3; ++i)
+        step_val(s.row_hover[i], s.hover_zone == SET_HIT_LANGUAGE+i ? 1.f : 0.f, k_fast, .004f);
     step_val(s.close_ht, (s.hover_zone == SET_HIT_CLOSE) ? 1.0f : 0.0f, k_fast, 0.004f);
     step_val(s.theme.pos, s.theme.target, k_seg, 0.002f);
     step_val(s.theme_blend, s.theme_blend_target, k_col, 0.002f);
@@ -1643,6 +1647,7 @@ static int HitTestSettings(const SettingsState &s, float dx, float dy) {
         if (s.prefs.capsule_numbers && dy < s.rc_background.top - 3 && PtInS(s.rc_bold, dx, dy)) return SET_HIT_BOLD;
     }
     if (!s.id[0] && PtInS(s.rc_lang_card, dx, dy)) return SET_HIT_LANGUAGE;
+    if (!s.id[0] && PtInS(s.rc_agent_row, dx, dy)) return SET_HIT_AGENT;
     if (!s.id[0] && PtInS(s.rc_feedback_row, dx, dy)) return SET_HIT_FEEDBACK;
     return SET_HIT_NONE;
 }
@@ -1774,7 +1779,7 @@ static void DismissSettings(SettingsState &s) {
     if (s.done || s.fading_stack) return;
     EndSliderDrag(s);
     // AnimateWindow blocks the calling thread. Share a clock with the menu and device panel.
-    if (s.close_parent_chain && !s.open_feedback && s.owner && IsWindowVisible(s.owner)) {
+    if (s.close_parent_chain && !s.open_page && s.owner && IsWindowVisible(s.owner)) {
         s.fading_stack = true;
         s.ready_for_dismiss = false;
         StopSettingsAnim(s);
@@ -1795,6 +1800,14 @@ static void DismissSettings(SettingsState &s) {
         FadePopup(s.hwnd, false);
         PostMessageW(s.hwnd, WM_NULL, 0, 0);
     }
+}
+
+static void OpenSettingsPage(SettingsState &s, int hit) {
+    g_agent_page = hit == SET_HIT_AGENT;
+    g_page_monitor = MonitorFromWindow(s.hwnd, MONITOR_DEFAULTTONEAREST);
+    s.open_page = true;
+    s.close_parent_chain = true;
+    DismissSettings(s);
 }
 
 static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1890,7 +1903,7 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     int prev = s->hover_zone;
                     s->hover_zone = hz;
                     SetCursor(LoadCursorW(nullptr, (hz != SET_HIT_NONE) ? IDC_HAND : IDC_ARROW));
-                    if (prev == SET_HIT_CLOSE || hz == SET_HIT_CLOSE) {
+                    if (prev == SET_HIT_CLOSE || hz == SET_HIT_CLOSE || prev >= SET_HIT_LANGUAGE || hz >= SET_HIT_LANGUAGE) {
                         StartSettingsAnim(*s);
                     }
                     RepaintSettings(*s);
@@ -1904,7 +1917,7 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 if (s->hover_zone != SET_HIT_NONE) {
                     int prev = s->hover_zone;
                     s->hover_zone = SET_HIT_NONE;
-                    if (prev == SET_HIT_CLOSE) StartSettingsAnim(*s);
+                    if (prev == SET_HIT_CLOSE || prev >= SET_HIT_LANGUAGE) StartSettingsAnim(*s);
                     RepaintSettings(*s);
                 }
             }
@@ -2011,11 +2024,8 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     ToggleCapsuleOption(*s, hz);
                 } else if (hz == SET_HIT_LANGUAGE) {
                     ShowLanguageDropdown(*s);
-                } else if (hz == SET_HIT_FEEDBACK) {
-                    s->open_feedback = true;
-                    s->close_parent_chain = true;
-                    g_pending_feedback_monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                    DismissSettings(*s);
+                } else if (hz == SET_HIT_AGENT || hz == SET_HIT_FEEDBACK) {
+                    OpenSettingsPage(*s, hz);
                 }
             }
             return 0;
@@ -2063,6 +2073,8 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 } else if (s->focused_hit == SET_HIT_POLL_INTERVAL) {
                     s->focused_hit = s->id[0] ? SET_HIT_NONE : SET_HIT_LANGUAGE;
                 } else if (s->focused_hit == SET_HIT_LANGUAGE) {
+                    s->focused_hit = SET_HIT_AGENT;
+                } else if (s->focused_hit == SET_HIT_AGENT) {
                     s->focused_hit = SET_HIT_FEEDBACK;
                 } else {
                     s->focused_hit = SET_HIT_NONE;
@@ -2133,11 +2145,8 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     ShowPollIntervalDropdown(*s);
                     return 0;
                 }
-                if (s->focused_hit == SET_HIT_FEEDBACK) {
-                    s->open_feedback = true;
-                    s->close_parent_chain = true;
-                    g_pending_feedback_monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                    DismissSettings(*s);
+                if (s->focused_hit == SET_HIT_AGENT || s->focused_hit == SET_HIT_FEEDBACK) {
+                    OpenSettingsPage(*s, s->focused_hit);
                     return 0;
                 }
             }
@@ -2256,13 +2265,17 @@ bool ShowSettingsDialog(HWND owner, const char *device_id) {
     s.background_pos = s.prefs.capsule_background ? 1.f : 0.f;
     s.bold_pos = s.prefs.capsule_bold ? 1.f : 0.f;
     LayoutSettings(s, s.layout_limit);
+    const int px_w = static_cast<int>(ceilf(s.logical_w * scale));
     if (max_logical_h > 0 && expanded_h > max_logical_h) {
+        // Fit the tallest layout without changing the requested window width.
+        const UINT menu_dpi = s.dpi;
         s.dpi = static_cast<UINT>(s.dpi * max_logical_h / expanded_h);
         if (!s.dpi) s.dpi = 1;
         scale = static_cast<float>(s.dpi) / 96.0f;
+        s.width_scale = static_cast<float>(menu_dpi) / s.dpi;
+        LayoutSettings(s, s.layout_limit);
     }
 
-    int px_w = static_cast<int>(ceilf(s.logical_w * scale));
     int px_h = static_cast<int>(ceilf(s.logical_h * scale));
     int x = 0, y = 0;
 

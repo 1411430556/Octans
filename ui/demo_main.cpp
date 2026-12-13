@@ -282,7 +282,11 @@ static DWORD WINAPI MockDiagnosticProc(LPVOID) {
 
 static int MockRequestDiagnostics(void *ctx, const octans_diag_request_t *req) {
     (void)ctx;
-    (void)req;
+    if (req->kind == OCTANS_DIAG_AGENT_PROBE) {
+        const char sample[] = OCTANS_AGENT_PROBE_HEADER " | Demo\r\nHID=1 BT=0 XInput=0\r\nOctans HID Probe: 1 interface(s) enumerated\n[00] VID=062A PID=38CF MI=01 UP=FF41:FF41 IN=29 OUT=4 FEAT=0\n\nOctans Bluetooth Probe: 0 device(s) with DEVPKEY_Bluetooth_Battery\n";
+        octans_ui_on_diagnostics_ready(0, sample, sizeof(sample) - 1);
+        return 0;
+    }
     HANDLE h = CreateThread(nullptr, 0, MockDiagnosticProc, nullptr, 0, nullptr);
     if (h) CloseHandle(h);
     return h ? 0 : -1;
@@ -456,8 +460,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR lpCmdLine, int) {
     }
     if (open_settings) {
         ShowSettingsDialog(nullptr);
-        HMONITOR mon = ConsumePendingFeedbackMonitor();
-        if (mon) ShowFeedbackWindow(mon);
+        ShowPendingSettingsPage();
     } else if (open_feedback || fb_state >= 0) {
         ShowFeedbackWindow(nullptr);
         if (fb_state >= 0 && fb_diag) {

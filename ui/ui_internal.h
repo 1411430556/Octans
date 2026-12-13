@@ -77,6 +77,9 @@ enum UiLanguage : uint8_t {
     UI_LANG_COUNT = 6
 };
 
+constexpr float DeviceMenuWidth = 252.f;
+constexpr float GlobalMenuWidth = 220.f;
+
 enum MenuMode : uint8_t {
     MENU_MODE_TRAY          = 0, /* Right-click on taskbar tray icon: full menu */
     MENU_MODE_PANEL_DEVICE  = 1, /* Right-click on a device card in flyout: Pin/Unpin + Rename only */
@@ -490,18 +493,22 @@ void ActionPromptRenameDevice(int device_index);
 void ActionRenameDeviceInline(int device_index, const wchar_t *raw_name);
 void ActionToggleTrayStyle(TrayStyle style);
 void ActionSetTrayScale(float scale);
+void ActionResetPanelPosition();
 void ActionSavePanelPosition(int x, int y);
 void ActionToggleAutostart();
 void ActionToggleAutoCheckUpdates();
 void ActionSetPollIntervalSeconds(int seconds, const char *id);
 void ActionSetThemeMode(ThemeMode mode);
 
-void ActionTaskbarLeftClick(int anchor_x, int anchor_y);
+void ActionTaskbarLeftClick(int anchor_x, int anchor_y, const char *device_id);
 void ActionTaskbarRightClick(int screen_x, int screen_y, const char *device_id);
 void ActionTaskbarAvailabilityChanged();
 void ActionSetLanguage(UiLanguage lang);
 void ActionShowAboutDialog();
 void ActionShowFeedbackWindow(HMONITOR monitor);
+using DiagnosticHandler = void (*)(int, const char *, size_t);
+bool RequestDiagnostic(const octans_diag_request_t &req, DiagnosticHandler handler);
+void DiscardDiagnostic(DiagnosticHandler handler);
 /* Demo-only visual preview hook: pre-fill the feedback draft so the window
  * opens in a chosen finished state. kind: 0 adapt, 1 bug, 2 idea. When
  * sheet_open is set the diagnostic viewer layer is opened too. */
