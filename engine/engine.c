@@ -1453,6 +1453,22 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
 #ifdef OCTANS_DIAG_OBSERVER
     if (poll_session) observe_readings(readings, rcount);
 #endif
+    /* #188: only debounce a silent FF30 while its receiver is still present.
+     * A complete rescan can distinguish unplugging from a missed Feature read. */
+    if (force_rescan || hp_changed) {
+        for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
+            octans_device_slot_t *s = &eng->merge.slots[i];
+            if (!s->in_use || s->view.vid != 0x248Au || s->view.pid != 0xFF30u ||
+                s->view.conn != OCTANS_CONN_DONGLE_24G || !s->poll_group[0][0]) continue;
+            size_t k = 0;
+            for (; k < eng->iface_count; ++k) {
+                const octans_hid_info_t *h = &eng->ifaces[k];
+                if (h->vid == s->view.vid && h->pid == s->view.pid &&
+                    !strcmp(h->group_key, s->poll_group[0])) break;
+            }
+            if (k == eng->iface_count) s->drop_when_missing = 1;
+        }
+    }
     octans_merge_apply(&eng->merge, readings, rcount, now_ms);
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         octans_device_slot_t *s = &eng->merge.slots[i];

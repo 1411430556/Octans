@@ -12218,6 +12218,249 @@ static void test_vgn_v4(void) {
     }
 }
 
+static void test_aula_l5_receiver(void) {
+    /* 1. #169 AULA Kunlun L5 Ultra (38A6:2F1A MI=2 UP=FFA8:0002) & 38A6:2915 Dock exclusion. */
+    octans_hid_info_t info = {0};
+    info.vid = 0x38A6u; info.pid = 0x2F1Au;
+    info.usage_page = 0xFFA8u; info.usage = 2u; info.interface_num = 2;
+    info.input_len = 64u; info.output_len = 64u;
+    wcscpy(info.product, L"AULA Receiver");
+    ASSERT_EQ_INT((int)VAR_INDEP_AULA_X5_ULTRA, first_matching_variant_info(&info));
+    ASSERT_EQ_INT(VAR_INDEP_AULA_X5_ULTRA, first_matching_variant_two_pass(&info));
+    const proto_entry_t *receiver = NULL;
+    for (size_t i = 0; i < g_protocols_count; ++i)
+        if (octans_proto_matches_iface(&g_protocols[i], &info)) { receiver = &g_protocols[i]; break; }
+    ASSERT_TRUE(receiver && (receiver->flags & PROTO_F_FORCE_NAME));
+    ASSERT_TRUE(!octans_proto_no_power_group(&info, &info, 1));
+    octans_proto_reading_t r;
+    octans_reading_init(&r);
+    octans_proto_init_reading_from_entry(receiver, &info, &r);
+    ASSERT_TRUE(wcscmp(r.name, L"AULA Kunlun L5 Ultra") == 0);
+    info.interface_num = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&info));
+    info.interface_num = 2; info.pid = 0x2915u;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&info));
+    /* RGB lighting dock (38A6:2915 FF02:0008) must never match. */
+    info.pid = 0x2915u; info.usage_page = 0xFF02u; info.usage = 8u; info.interface_num = 0;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&info));
+    ASSERT_TRUE(octans_proto_skip_generic_iface(&info));
+    ASSERT_TRUE(octans_proto_no_power_group(&info, &info, 1));
+    info.usage_page = 0xFF60u; info.usage = 0x61u;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&info));
+
+    uint8_t l5_id[64] = {0x0A, 0xA0, 18, 0, 0xA6, 0x38, 0x0C, 0x2F};
+    ASSERT_TRUE(!octans_proto_parse_aula_x5_ultra(l5_id, 7u, 0xA0u, &r));
+    ASSERT_TRUE(octans_proto_parse_aula_x5_ultra(l5_id, sizeof(l5_id), 0xA0u, &r));
+    ASSERT_TRUE(wcscmp(r.name, L"AULA Kunlun L5 Ultra") == 0);
+    uint8_t x5_id[64] = {0x0A, 0xA0, 18, 0, 0xA6, 0x38, 0x08, 0x2F};
+    ASSERT_TRUE(octans_proto_parse_aula_x5_ultra(x5_id, sizeof(x5_id), 0xA0u, &r));
+    ASSERT_TRUE(wcscmp(r.name, L"AULA Kunlun X5 Ultra") == 0);
+    uint8_t l5_batt[64] = {0x0A, 0x81, 18, 0, [17] = 1, [18] = 64, [19] = 0};
+    ASSERT_TRUE(octans_proto_parse_aula_x5_ultra(l5_batt, sizeof(l5_batt), 0x81u, &r));
+    ASSERT_EQ_INT(64, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    ASSERT_TRUE(!wcscmp(r.name, L"AULA Kunlun X5 Ultra"));
+    ASSERT_TRUE(octans_proto_parse_aula_x5_ultra(l5_id, 8u, 0xA0u, &r));
+    l5_batt[19] = 1;
+    ASSERT_TRUE(octans_proto_parse_aula_x5_ultra(l5_batt, 20u, 0x81u, &r));
+    ASSERT_TRUE(!wcscmp(r.name, L"AULA Kunlun L5 Ultra"));
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+}
+
+static void test_xiberia_f016(void) {
+    octans_hid_info_t info;
+    octans_proto_reading_t r;
+    /* 2. #171 XIBERIA K03S 超竞版 (36F9:F016 MI=0 UP=FF90:0001) + battery09 frame. */
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x36F9u; info.pid = 0xF016u; info.interface_num = 0;
+    info.usage_page = 0xFF90u; info.usage = 0x0001u;
+    info.input_len = 64u; info.output_len = 64u; info.feature_len = 0u;
+    wcscpy(info.product, L"XIBERIA K03S");
+    ASSERT_EQ_INT((int)VAR_INDEP_XIBERIA_K03S, first_matching_variant_info(&info));
+    ASSERT_EQ_INT(VAR_INDEP_XIBERIA_K03S, first_matching_variant_two_pass(&info));
+    ASSERT_TRUE(octans_proto_skip_generic_iface(&info));
+    info.interface_num = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&info));
+    info.interface_num = 0; info.feature_len = 64u;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&info));
+    info.feature_len = 0u; info.input_len = 63u;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&info));
+    info.input_len = 64u; info.is_system_exclusive = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&info));
+    info.is_system_exclusive = 0;
+    /* Sibling FF82 collection & K06S (F002) must never match. */
+    info.usage_page = 0xFF82u;
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+    info.usage_page = 0xFF90u; info.pid = 0xF002u; wcscpy(info.product, L"XIBERIA K06S Wireless");
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+
+    info.pid = 0xC001u; wcscpy(info.product, L"XIBERIA K03S Wireless 7.1");
+    ASSERT_EQ_INT(VAR_INDEP_XIBERIA_K03S_BLK, first_matching_variant_two_pass(&info));
+    uint8_t k03s_batt09[64] = {0x55u, 0x10u, 0x09u, 0x01u, 0x80u | 85u};
+    octans_reading_init(&r);
+    r.vid = 0x10D6u; r.pid = 0x4801u;
+    ASSERT_TRUE(!octans_proto_parse_indep(k03s_batt09, 5, VAR_INDEP_XIBERIA_K03S, &r));
+    r.vid = 0x36F9u; r.pid = 0xF016u;
+    ASSERT_TRUE(!octans_proto_parse_indep(k03s_batt09, 4, VAR_INDEP_XIBERIA_K03S, &r));
+    ASSERT_TRUE(octans_proto_parse_indep(k03s_batt09, 5, VAR_INDEP_XIBERIA_K03S, &r));
+    ASSERT_EQ_INT(85, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_UNKNOWN, r.power_state);
+    k03s_batt09[4] = 101u;
+    ASSERT_EQ_INT(0, octans_proto_parse_indep(k03s_batt09, sizeof(k03s_batt09), VAR_INDEP_XIBERIA_K03S, &r));
+
+    uint8_t status[15] = {0x55, 0x10, 1};
+    ASSERT_TRUE(!octans_proto_parse_indep(status, 14, VAR_INDEP_XIBERIA_K03S, &r));
+    ASSERT_TRUE(octans_proto_parse_indep(status, 15, VAR_INDEP_XIBERIA_K03S, &r));
+    ASSERT_TRUE(r.offline && !r.valid && r.battery_percent == -1);
+    status[4] = 1; status[7] = 0x80u | 83u;
+    ASSERT_TRUE(octans_proto_parse_indep(status, 15, VAR_INDEP_XIBERIA_K03S, &r));
+    ASSERT_TRUE(r.valid && !r.offline && r.battery_percent == 83 && r.power_state == OCTANS_PWR_UNKNOWN);
+    status[13] = 2;
+    ASSERT_TRUE(!octans_proto_parse_indep(status, 15, VAR_INDEP_XIBERIA_K03S, &r));
+    status[13] = 0; status[14] = 17;
+    ASSERT_TRUE(!octans_proto_parse_indep(status, 15, VAR_INDEP_XIBERIA_K03S, &r));
+}
+
+static void test_darmoshark_ff30(void) {
+    octans_proto_reading_t r;
+    /* 3. #188 Darmoshark M2 (248A:FF30): work_mode/connect decoding & transient miss debounce. */
+    /* 2.4G-A (mode=3) connected (bit3=1 -> 0x0B): active 73% discharging */
+    uint8_t dm2_ok[21] = {0x51, 0x06, 0x01, 0, 0x8A, 0x24, 0x30, 0xFF, 0, 0, 0x0B, 73, 0x00};
+    octans_reading_init(&r);
+    r.vid = 0x248Au; r.pid = 0xFF30u; r.conn = OCTANS_CONN_DONGLE_24G;
+    ASSERT_EQ_INT(1, octans_proto_parse_darmoshark_telink(dm2_ok, sizeof(dm2_ok), &r));
+    ASSERT_EQ_INT(73, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(0, r.asleep);
+    /* 2.4G-A (mode=3) disconnected (bit3=0 -> 0x03): explicit sleep even with pct=0 */
+    uint8_t dm2_sleep[21] = {0x51, 0x06, 0x01, 0, 0x8A, 0x24, 0x30, 0xFF, 0, 0, 0x03, 0, 0x00};
+    ASSERT_EQ_INT(1, octans_proto_parse_darmoshark_telink(dm2_sleep, sizeof(dm2_sleep), &r));
+    ASSERT_TRUE(!r.valid && r.battery_percent == -1);
+    ASSERT_EQ_INT(1, r.asleep);
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
+
+    dm2_ok[12] = 1;
+    ASSERT_TRUE(octans_proto_parse_darmoshark_telink(dm2_ok+1, 20, &r));
+    ASSERT_TRUE(!r.asleep && r.valid && r.power_state == OCTANS_PWR_CHARGING);
+    dm2_ok[11] = 100; dm2_ok[12] = 2;
+    ASSERT_TRUE(octans_proto_parse_darmoshark_telink(dm2_ok, 21, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    dm2_ok[11] = 101;
+    ASSERT_TRUE(!octans_proto_parse_darmoshark_telink(dm2_ok, 21, &r));
+    dm2_ok[11] = 75; dm2_ok[2] = 0;
+    ASSERT_TRUE(!octans_proto_parse_darmoshark_telink(dm2_ok, 21, &r));
+    ASSERT_TRUE(!octans_proto_parse_darmoshark_telink(dm2_sleep, 11, &r));
+    dm2_ok[2] = 1; dm2_ok[10] = 3; dm2_ok[12] = 0;
+    r.pid = 0xFF31u;
+    ASSERT_TRUE(octans_proto_parse_darmoshark_telink(dm2_ok, 21, &r) && r.valid && !r.asleep);
+    r.pid = 0xFF12u; r.conn = OCTANS_CONN_WIRED;
+    ASSERT_TRUE(octans_proto_parse_darmoshark_telink(dm2_ok, 21, &r) && r.valid && !r.asleep);
+    r.vid = 0x3434u; r.conn = OCTANS_CONN_DONGLE_24G;
+    dm2_ok[4] = dm2_ok[5] = 0x34u; dm2_ok[2] = 0;
+    ASSERT_TRUE(octans_proto_parse_darmoshark_telink(dm2_ok, 21, &r) && r.valid && !r.asleep);
+
+    /* Merge debounce: single missed 15s poll stays DISCHARGING; after 45s -> SLEEPING; explicit sleep is immediate. */
+    octans_merge_state_t ms;
+    octans_merge_init(&ms);
+    octans_proto_reading_t dm2_r;
+    octans_reading_init(&dm2_r);
+    dm2_r.vid = 0x248Au; dm2_r.pid = 0xFF30u;
+    strcpy(dm2_r.poll_group, "ff30-usb");
+    dm2_r.kind = OCTANS_DEV_MOUSE; dm2_r.conn = OCTANS_CONN_DONGLE_24G;
+    wcscpy(dm2_r.brand, L"Darmoshark"); wcscpy(dm2_r.name, L"Darmoshark M2");
+    strcpy(dm2_r.stable_id, "248a:m2");
+    dm2_r.battery_percent = 73; dm2_r.power_state = OCTANS_PWR_DISCHARGING; dm2_r.valid = 1;
+    octans_merge_apply(&ms, &dm2_r, 1, 10000ULL);
+    octans_device_view_t views[4];
+    /* Missed poll at +15s & +30s: stays DISCHARGING */
+    octans_merge_apply(&ms, NULL, 0, 25000ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&ms, views, 4));
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, views[0].power_state);
+    octans_merge_apply(&ms, NULL, 0, 40000ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&ms, views, 4));
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, views[0].power_state);
+    ASSERT_TRUE(views[0].updated_ms == 10000ULL);
+    /* Missing exactly 45 seconds after the last good sample. */
+    octans_merge_apply(&ms, NULL, 0, 55000ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&ms, views, 4));
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, views[0].power_state);
+    /* Recover at 70s, then explicit asleep reading at 85s flips to SLEEPING immediately */
+    octans_merge_apply(&ms, &dm2_r, 1, 70000ULL);
+    octans_proto_reading_t dm2_asleep = dm2_r;
+    dm2_asleep.valid = 0; dm2_asleep.asleep = 1; dm2_asleep.power_state = OCTANS_PWR_SLEEPING;
+    octans_merge_apply(&ms, &dm2_asleep, 1, 85000ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&ms, views, 4));
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, views[0].power_state);
+
+    octans_merge_apply(&ms, &dm2_r, 1, 90000ULL);
+    dm2_asleep.asleep = 0; dm2_asleep.offline = 1;
+    octans_merge_apply(&ms, &dm2_asleep, 1, 91000ULL);
+    octans_merge_apply(&ms, NULL, 0, 92000ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&ms, views, 4));
+    ASSERT_EQ_INT(OCTANS_PWR_OFFLINE, views[0].power_state);
+    octans_merge_apply(&ms, &dm2_r, 1, 95000ULL);
+    ms.slots[0].drop_when_missing = 1; /* receiver missing on rescan */
+    octans_merge_apply(&ms, NULL, 0, 96000ULL);
+    ASSERT_EQ_INT(0, (int)octans_merge_export(&ms, views, 4));
+}
+
+static void test_rainy75_bus_merge(void) {
+    octans_merge_state_t ms;
+    octans_device_view_t views[4];
+    /* 4. #189 WOB Rainy75 V1 dual-mode merge: "WOB Rainy75" (2.4G) + "Rainy 75" (Wired) -> 1 card (2.4G). */
+    octans_merge_init(&ms);
+    octans_proto_reading_t r75[2];
+    octans_reading_init(&r75[0]);
+    r75[0].vid = 0x320Fu; r75[0].pid = 0x5088u;
+    r75[0].kind = OCTANS_DEV_KEYBOARD; r75[0].conn = OCTANS_CONN_DONGLE_24G;
+    wcscpy(r75[0].brand, L"WOB"); wcscpy(r75[0].name, L"WOB Rainy75");
+    strcpy(r75[0].stable_id, "320f:5088");
+    r75[0].battery_percent = 80; r75[0].power_state = OCTANS_PWR_DISCHARGING; r75[0].valid = 1;
+    octans_hid_info_t usb = {.vid = 0x320Fu, .pid = 0x5055u, .usage_page = 0xFF1Cu,
+        .usage = 0x92u, .input_len = 32u, .output_len = 32u, .group_key = "5055", .product = L"Rainy 75"};
+    const proto_entry_t *wired = NULL;
+    for (size_t i = 0; i < g_protocols_count; ++i)
+        if (octans_proto_matches_iface(&g_protocols[i], &usb)) { wired = &g_protocols[i]; break; }
+    ASSERT_TRUE(wired && wired->variant == VAR_KB_ATK_EVISION);
+    octans_reading_init(&r75[1]);
+    octans_proto_init_reading_from_entry(wired, &usb, &r75[1]);
+    ASSERT_TRUE(!wcscmp(r75[1].name, L"Rainy 75") && r75[1].conn == OCTANS_CONN_WIRED);
+    uint8_t charge[32] = {0x04, 0, 0, 0x1A, 6, 0, 0, 0, 82, 1};
+    ASSERT_TRUE(octans_proto_parse_keyboard(charge, sizeof(charge), VAR_KB_ATK_EVISION, 0, &r75[1]));
+    octans_merge_apply(&ms, r75, 2, 10000ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&ms, views, 4));
+    ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, views[0].conn);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, views[0].power_state);
+    ASSERT_EQ_INT(82, views[0].battery_percent);
+    char key[64];
+    strcpy(key, views[0].id);
+    octans_merge_apply(&ms, r75 + 1, 1, 25000ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&ms, views, 4));
+    ASSERT_EQ_INT(OCTANS_CONN_WIRED, views[0].conn);
+    octans_merge_init(&ms);
+    octans_proto_reading_t reverse[] = {r75[1], r75[0]};
+    octans_merge_apply(&ms, reverse, 2, 10000ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&ms, views, 4));
+    ASSERT_TRUE(!strcmp(key, views[0].id));
+    ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, views[0].conn);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, views[0].power_state);
+    wcscpy(usb.manufacturer, L"RDR");
+    octans_proto_init_reading_from_entry(wired, &usb, &reverse[0]);
+    ASSERT_TRUE(!wcscmp(reverse[0].name, L"WOB Rainy75"));
+    const wchar_t *others[] = {L"Rainy75 V2", L"Rainy S1", L"Zen65 RGB"};
+    for (size_t i = 0; i < 3; ++i) {
+        octans_merge_init(&ms);
+        wcscpy(r75[1].name, others[i]);
+        octans_merge_apply(&ms, r75, 2, 10000ULL);
+        ASSERT_EQ_INT(2, (int)octans_merge_export(&ms, views, 4));
+    }
+    octans_merge_init(&ms);
+    wcscpy(r75[0].name, L"WOB Zen65 RGB");
+    octans_merge_apply(&ms, r75, 2, 10000ULL);
+    ASSERT_EQ_INT(2, (int)octans_merge_export(&ms, views, 4));
+}
+
 int main(void) {
     test_power_pause_and_receiver_policy();
     test_vgn_v4();
@@ -12328,6 +12571,10 @@ int main(void) {
     test_poll_interval_config();
     test_independent_polling();
     test_leadjoy_xeno_pro();
+    test_aula_l5_receiver();
+    test_xiberia_f016();
+    test_darmoshark_ff30();
+    test_rainy75_bus_merge();
 
     printf("test_engine: %d/%d assertions passed\n",
            g_tests_run - g_tests_failed, g_tests_run);

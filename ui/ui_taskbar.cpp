@@ -234,7 +234,6 @@ struct TaskbarWidget {
     uint64_t probe_req_gen = 0;
     HWND probe_host_hwnd = nullptr;
     HWND probe_bar = nullptr;
-    HWND probe_classic_list = nullptr;
     RECT probe_bar_rect = {};
     bool probe_vertical = false;
 
@@ -284,15 +283,74 @@ static Span AlongTaskbar(const RECT &rect, bool vertical) {
     return vertical ? Span{rect.top, rect.bottom} : Span{rect.left, rect.right};
 }
 
-static BOOL CALLBACK FindClassicTaskList(HWND child, LPARAM result) {
-    wchar_t name[32] = {};
-    if (IsWindowVisible(child) && GetClassNameW(child, name, ARRAYSIZE(name)) &&
-        wcscmp(name, L"MSTaskListWClass") == 0) {
-        *reinterpret_cast<HWND *>(result) = child;
-        return FALSE;
+struct TaskbarChildScan {
+    RECT bar;
+    bool vertical;
+    HWND classic_list = nullptr;
+    HWND xaml_bridge = nullptr;
+    LONG bridge_length = 0;
+};
+
+static BOOL CALLBACK ScanTaskbarChildren(HWND child, LPARAM result) {
+    auto &scan = *reinterpret_cast<TaskbarChildScan *>(result);
+    wchar_t name[64] = {};
+    if (!IsWindowVisible(child) || !GetClassNameW(child, name, ARRAYSIZE(name))) return TRUE;
+    const bool bridge = !wcscmp(name, L"Windows.UI.Composition.DesktopWindowContentBridge");
+    if (!bridge && wcscmp(name, L"MSTaskListWClass")) return TRUE;
+    RECT raw = {}, visible = {};
+    if (!GetWindowRect(child, &raw) || !IntersectRect(&visible, &raw, &scan.bar)) return TRUE;
+    if (bridge) {
+        // Ignore small XAML islands (e.g. a clock) on a classic taskbar.
+        const auto span = AlongTaskbar(visible, scan.vertical);
+        const auto bar = AlongTaskbar(scan.bar, scan.vertical);
+        const auto cross = AlongTaskbar(visible, !scan.vertical);
+        const auto thickness = AlongTaskbar(scan.bar, !scan.vertical);
+        if (span.end - span.first > scan.bridge_length &&
+            span.end - span.first >= (bar.end - bar.first) / 2 &&
+            cross.end - cross.first >= (thickness.end - thickness.first) / 2) {
+            scan.xaml_bridge = child;
+            scan.bridge_length = span.end - span.first;
+        }
+    } else if (!scan.classic_list) {
+        scan.classic_list = child;
     }
     return TRUE;
 }
+
+// Accept clipped buttons and individual rows at any DPI. A flyout with
+// only a small edge on the taskbar is not part of the strip.
+static constexpr bool IsTaskbarStripRect(const RECT &raw, const RECT &bar, bool vertical) {
+    if (raw.right <= raw.left || raw.bottom <= raw.top) return false;
+    const long long a = vertical ? raw.left : raw.top;
+    const long long b = vertical ? raw.right : raw.bottom;
+    const long long lo = vertical ? bar.left : bar.top;
+    const long long hi = vertical ? bar.right : bar.bottom;
+    return 2 * (std::min(b, hi) - std::max(a, lo)) >= b - a;
+}
+
+static constexpr bool IsTaskbarPopup(CONTROLTYPEID type, bool strip, bool covers_bar) {
+    return type == UIA_MenuControlTypeId || type == UIA_ToolTipControlTypeId ||
+           (!strip && (type == UIA_MenuItemControlTypeId ||
+                       (type == UIA_WindowControlTypeId && !covers_bar)));
+}
+
+static constexpr bool CheckTaskbarPopupFilter() {
+    constexpr RECT bar = {0, 1020, 1920, 1080};
+    constexpr RECT vbar = {-96, 0, 0, 1080};
+    return IsTaskbarPopup(UIA_MenuControlTypeId, true, false) &&
+           IsTaskbarPopup(UIA_WindowControlTypeId, false, false) &&
+           !IsTaskbarPopup(UIA_WindowControlTypeId, false, true) &&
+           !IsTaskbarPopup(UIA_MenuItemControlTypeId, true, false) &&
+           !IsTaskbarPopup(UIA_ButtonControlTypeId, true, false) &&
+           IsTaskbarStripRect({807, 1014, 862, 1086}, bar, false) &&
+           IsTaskbarStripRect({-2560, -6, -2490, 78}, {-2560, 0, 0, 72}, false) &&
+           IsTaskbarStripRect({0, 1020, 60, 1050}, bar, false) &&
+           IsTaskbarStripRect({0, 1050, 60, 1080}, bar, false) &&
+           !IsTaskbarStripRect({1180, 940, 1360, 1055}, bar, false) &&
+           IsTaskbarStripRect({-104, 200, 8, 252}, vbar, true) &&
+           !IsTaskbarStripRect({-220, 300, -72, 420}, vbar, true);
+}
+static_assert(CheckTaskbarPopupFilter());
 
 static Span FindClassicSpaceOnWorker(
     AccessibleObjectFromWindowFn acc_fn,
@@ -331,52 +389,63 @@ static Span FindClassicSpaceOnWorker(
     return gap;
 }
 
-static Span FindModernSpaceOnWorker(
-    ComPtr<IUIAutomation> &automation,
-    HWND taskbar,
-    const RECT &bar,
-    bool vertical,
-    bool &measured,
-    TaskbarGaps &gaps
-) {
+struct TaskbarInventory {
+    Span occupied[256];
+    size_t used = 0;
+    Span apps = {};
+    bool popup = false;
+};
+
+static bool ReadTaskbarControls(ComPtr<IUIAutomation> &automation, HWND taskbar,
+                                const RECT &bar, bool vertical, TaskbarInventory &items) {
     if (!automation && FAILED(CoCreateInstance(__uuidof(CUIAutomation), nullptr,
         CLSCTX_INPROC_SERVER, __uuidof(IUIAutomation), automation.PutVoid()))) {
-        return {};
+        return false;
     }
     ComPtr<IUIAutomationElement> root;
     ComPtr<IUIAutomationCondition> condition;
     ComPtr<IUIAutomationCacheRequest> cache;
     ComPtr<IUIAutomationElementArray> controls;
     auto *uia = automation.Get();
-    if (FAILED(uia->ElementFromHandle(taskbar, root.Put())) ||
+    if (FAILED(uia->ElementFromHandle(taskbar, root.Put())) || !root ||
         FAILED(uia->get_ControlViewCondition(condition.Put())) ||
         FAILED(uia->CreateCacheRequest(cache.Put())) ||
         FAILED(cache->AddProperty(UIA_ControlTypePropertyId)) ||
         FAILED(cache->AddProperty(UIA_BoundingRectanglePropertyId)) ||
         FAILED(cache->AddProperty(UIA_IsOffscreenPropertyId))) {
-        return {};
+        return false;
     }
     // Use the existing batched query. Never issue another live UIA call per button.
     using FreeString = void (WINAPI *)(BSTR);
     const auto release = reinterpret_cast<FreeString>(
         GetProcAddress(GetModuleHandleW(L"oleaut32.dll"), "SysFreeString"));
     const bool read_ids = release && SUCCEEDED(cache->AddProperty(UIA_AutomationIdPropertyId));
-    if (FAILED(root->FindAllBuildCache(TreeScope_Descendants, condition.Get(), cache.Get(), controls.Put()))) {
-        return {};
+    if (FAILED(root->FindAllBuildCache(TreeScope_Descendants, condition.Get(), cache.Get(), controls.Put())) || !controls) {
+        return false;
     }
 
     int count = 0;
-    if (FAILED(controls->get_Length(&count))) return {};
+    if (FAILED(controls->get_Length(&count))) return false;
     const LONG bar_len = vertical ? (bar.bottom - bar.top) : (bar.right - bar.left);
-    Span occupied[256];
-    size_t used = 0;
     for (int i = 0; i < count; ++i) {
         ComPtr<IUIAutomationElement> element;
         CONTROLTYPEID type = 0;
         BOOL offscreen = TRUE;
-        if (FAILED(controls->GetElement(i, element.Put())) ||
+        RECT raw = {}, rect = {};
+        if (FAILED(controls->GetElement(i, element.Put())) || !element ||
             FAILED(element->get_CachedControlType(&type)) ||
-            FAILED(element->get_CachedIsOffscreen(&offscreen)) || offscreen) continue;
+            FAILED(element->get_CachedIsOffscreen(&offscreen)) || offscreen ||
+            FAILED(element->get_CachedBoundingRectangle(&raw)) ||
+            !IntersectRect(&rect, &raw, &bar)) continue;
+        const bool strip = IsTaskbarStripRect(raw, bar, vertical);
+        // #190: a flat UIA collection cannot distinguish popup descendants
+        // from real buttons underneath. Keep the last layout for this sample,
+        // even for long menus. The next clean sample is applied normally.
+        if (IsTaskbarPopup(type, strip, EqualRect(&rect, &bar))) {
+            items.popup = true;
+            return false;
+        }
+        if (!strip) continue;
         switch (type) {
             case UIA_ButtonControlTypeId:
             case UIA_CheckBoxControlTypeId:
@@ -394,29 +463,44 @@ static Span FindModernSpaceOnWorker(
             default:
                 continue;
         }
-        RECT rect = {};
-        if (SUCCEEDED(element->get_CachedBoundingRectangle(&rect)) && IntersectRect(&rect, &rect, &bar)) {
-            Span item_span = AlongTaskbar(rect, vertical);
-            LONG item_len = item_span.end - item_span.first;
-            if (bar_len > 0 && item_len * 100 >= bar_len * 85) continue;
-            if (used == ARRAYSIZE(occupied)) return {};
-            occupied[used++] = item_span;
-            if (read_ids && type == UIA_ButtonControlTypeId) {
-                BSTR id = nullptr;
-                if (SUCCEEDED(element->get_CachedAutomationId(&id)) && id) {
-                    if (!_wcsnicmp(id, L"Appid:", 6) || !wcscmp(id, L"StartButton") ||
-                        !wcscmp(id, L"SearchButton") || !wcscmp(id, L"TaskViewButton")) {
-                        auto &apps = gaps.apps;
-                        if (apps.end <= apps.first) apps = item_span;
-                        apps.first = std::min(apps.first, item_span.first);
-                        apps.end = std::max(apps.end, item_span.end);
-                    }
-                    release(id);
+        Span item_span = AlongTaskbar(rect, vertical);
+        LONG item_len = item_span.end - item_span.first;
+        if (bar_len > 0 && item_len * 100 >= bar_len * 85) continue;
+        if (items.used == ARRAYSIZE(items.occupied)) return false;
+        items.occupied[items.used++] = item_span;
+        if (read_ids && type == UIA_ButtonControlTypeId) {
+            BSTR id = nullptr;
+            if (SUCCEEDED(element->get_CachedAutomationId(&id)) && id) {
+                if (!_wcsnicmp(id, L"Appid:", 6) || !wcscmp(id, L"StartButton") ||
+                    !wcscmp(id, L"SearchButton") || !wcscmp(id, L"TaskViewButton")) {
+                    auto &apps = items.apps;
+                    if (apps.end <= apps.first) apps = item_span;
+                    apps.first = std::min(apps.first, item_span.first);
+                    apps.end = std::max(apps.end, item_span.end);
                 }
+                release(id);
             }
         }
     }
-    if (!used) return {};
+    return true;
+}
+
+static Span FindModernSpaceOnWorker(ComPtr<IUIAutomation> &automation, HWND bar_hwnd,
+                                    HWND bridge, const RECT &bar, bool vertical,
+                                    bool &measured, bool &popup, TaskbarGaps &gaps) {
+    TaskbarInventory items;
+    bool ok = ReadTaskbarControls(automation, bar_hwnd, bar, vertical, items);
+    // #191: the shell root may expose only the tray. Retain those spans when
+    // adding the bridge's buttons. UIA returns screen coordinates for both.
+    if (bridge && !items.popup && (ok || !items.used) && items.apps.end <= items.apps.first) {
+        const size_t prior = items.used;
+        ok = ReadTaskbarControls(automation, bridge, bar, vertical, items) && items.used > prior;
+    }
+    popup = items.popup;
+    if (!ok || !items.used) return {};
+    gaps.apps = items.apps;
+    auto *occupied = items.occupied;
+    const size_t used = items.used;
     std::sort(occupied, occupied + used, [](Span a, Span b) { return a.first < b.first; });
     Span full = AlongTaskbar(bar, vertical);
     Span best = {};
@@ -445,7 +529,6 @@ static DWORD WINAPI TaskbarProbeThreadProc(LPVOID ctx) {
             WaitForSingleObject(widget.probe_event, INFINITE);
 
             HWND bar = nullptr;
-            HWND classic_list = nullptr;
             RECT bar_rect = {};
             bool vertical = false;
             uint64_t gen = 0;
@@ -459,7 +542,6 @@ static DWORD WINAPI TaskbarProbeThreadProc(LPVOID ctx) {
                 widget.probe_in_flight = false;
             } else if (widget.probe_pending) {
                 bar = widget.probe_bar;
-                classic_list = widget.probe_classic_list;
                 bar_rect = widget.probe_bar_rect;
                 vertical = widget.probe_vertical;
                 gen = widget.probe_req_gen;
@@ -473,9 +555,11 @@ static DWORD WINAPI TaskbarProbeThreadProc(LPVOID ctx) {
             if (!bar) continue;
 
             TaskbarGaps gaps = {};
-            bool measured = false;
+            bool measured = false, popup = false;
             Span space = {};
-            if (classic_list) {
+            TaskbarChildScan scan{bar_rect, vertical};
+            EnumChildWindows(bar, ScanTaskbarChildren, reinterpret_cast<LPARAM>(&scan));
+            if (scan.classic_list && !scan.xaml_bridge) {
                 if (!oleacc_mod) {
                     oleacc_mod = LoadLibraryW(L"oleacc.dll");
                     if (oleacc_mod) {
@@ -484,16 +568,18 @@ static DWORD WINAPI TaskbarProbeThreadProc(LPVOID ctx) {
                     }
                 }
                 if (acc_fn) {
-                    space = FindClassicSpaceOnWorker(acc_fn, classic_list, bar_rect, vertical, measured);
+                    space = FindClassicSpaceOnWorker(acc_fn, scan.classic_list, bar_rect, vertical, measured);
                 }
-            } else {
-                space = FindModernSpaceOnWorker(automation, bar, bar_rect, vertical, measured, gaps);
+            }
+            if (!measured) {
+                space = FindModernSpaceOnWorker(automation, bar, scan.xaml_bridge, bar_rect,
+                                                vertical, measured, popup, gaps);
             }
 
             bool post = false;
             AcquireSRWLockExclusive(&widget.probe_lock);
             widget.probe_in_flight = false;
-            if (!widget.probe_stop && gen == widget.probe_req_gen) {
+            if (!popup && !widget.probe_stop && gen == widget.probe_req_gen) {
                 widget.probe_res_gen = gen;
                 widget.probe_res_space = space;
                 widget.probe_res_measured = measured;
@@ -527,7 +613,8 @@ static DWORD WINAPI TaskbarProbeThreadProc(LPVOID ctx) {
     return 0;
 }
 
-static void RequestAsyncProbe(TaskbarWidget &widget, HWND bar, HWND classic_list, const RECT &bar_rect, bool vertical) {
+static void RequestAsyncProbe(TaskbarWidget &widget, HWND bar,
+                              const RECT &bar_rect, bool vertical) {
     if (!bar) return;
 
     if (widget.probe_thread) {
@@ -556,13 +643,11 @@ static void RequestAsyncProbe(TaskbarWidget &widget, HWND bar, HWND classic_list
     AcquireSRWLockExclusive(&widget.probe_lock);
     if (!widget.probe_stop) {
         bool target_changed = (widget.probe_bar != bar ||
-                               widget.probe_classic_list != classic_list ||
                                !EqualRect(&widget.probe_bar_rect, &bar_rect) ||
                                widget.probe_vertical != vertical);
         if (target_changed || (!widget.probe_in_flight && !widget.probe_pending)) {
             widget.probe_host_hwnd = GetState().host_hwnd;
             widget.probe_bar = bar;
-            widget.probe_classic_list = classic_list;
             widget.probe_bar_rect = bar_rect;
             widget.probe_vertical = vertical;
             widget.probe_req_gen++;
@@ -1415,9 +1500,6 @@ static void RefreshWidget(TaskbarWidget &widget, bool notify_availability_change
         return;
     }
 
-    HWND classic_list = nullptr;
-    EnumChildWindows(bar, FindClassicTaskList, reinterpret_cast<LPARAM>(&classic_list));
-
     bool cached_matches = widget.cached_space_valid &&
                           widget.cached_space_bar == bar &&
                           EqualRect(&widget.cached_space_bar_rect, &bar_rect) &&
@@ -1427,7 +1509,7 @@ static void RefreshWidget(TaskbarWidget &widget, bool notify_availability_change
         cached_matches = false;
     }
     if (trigger_probe || !cached_matches) {
-        RequestAsyncProbe(widget, bar, classic_list, bar_rect, vertical);
+        RequestAsyncProbe(widget, bar, bar_rect, vertical);
     }
     if (!cached_matches) {
         HideUnavailableWidget(widget, prev_available, notify_availability_change);
@@ -1663,8 +1745,18 @@ void OnTaskbarRefreshTimer() {
 // The device slider excludes its neighbours. Global travel uses the combined
 // width because committing it gives all capsules the same position preference.
 static TaskbarTravel TravelFor(const char *id, int pos, int wanted, int *result) {
+    const auto target_prefs = DisplayFor(id);
     for (auto *w : widgets) {
-        if (!w || !w->has_layout || !w->cached_space_valid) continue;
+        if (!w || !w->window || !w->has_layout || !w->cached_space_valid || w->hidden_by_fullscreen ||
+            w->cached_space_bar != w->tracked_bar || !IsWindow(w->tracked_bar)) continue;
+        if (target_prefs.taskbar_display[0] &&
+            _wcsicmp(w->display, target_prefs.taskbar_display) != 0) continue;
+        // Explorer may reuse a taskbar HWND on another monitor before the next refresh.
+        MONITORINFOEXW current = {};
+        current.cbSize = sizeof(current);
+        if (!GetMonitorInfoW(MonitorFromWindow(w->tracked_bar, MONITOR_DEFAULTTONULL),
+                             reinterpret_cast<MONITORINFO *>(&current)) ||
+            _wcsicmp(current.szDevice, w->display) || !EqualRect(&current.rcMonitor, &w->monitor_rect)) continue;
         auto gaps = FreeSpace(*w);
         LONG extent = 0;
         for (size_t i = 0; i < w->count; ++i) {
@@ -1750,7 +1842,7 @@ static void ApplyProbe(TaskbarWidget &widget) {
         widget.cached_space = FilterSpan(widget.span_history, widget.cached_space,
             widget.probe_res_space, widget.probe_res_measured, same, GetTickCount64());
         if (widget.probe_res_measured) widget.cached_gaps = widget.probe_res_gaps;
-        else if (!same) widget.cached_gaps = {};
+        else if (widget.cached_space.end <= widget.cached_space.first) widget.cached_gaps = {};
         widget.cached_space_bar = widget.probe_res_bar;
         widget.cached_space_bar_rect = widget.probe_res_bar_rect;
         widget.cached_space_vertical = widget.probe_res_vertical;

@@ -511,6 +511,15 @@ static int debounce_razer(octans_device_slot_t *s, uint64_t now) {
     return age < 45000ULL;
 }
 
+static int debounce_darmoshark_telink(const octans_device_slot_t *s, uint64_t now) {
+    /* #188: the shared FF30 receiver can miss Feature 0x51 while active;
+     * debounce single missed 15s polls without masking explicit connect==0 sleep. */
+    if (s->view.vid != 0x248Au || s->view.pid != 0xFF30u ||
+        s->view.conn != OCTANS_CONN_DONGLE_24G || !s->last_valid_ms) return 0;
+    /* Never turn explicit offline into sleeping on the next silent tick. */
+    return s->view.power_state == OCTANS_PWR_OFFLINE || now - s->last_valid_ms < 45000ULL;
+}
+
 static void apply_readings(octans_merge_state_t *m,
                            const octans_proto_reading_t *readings,
                            size_t count,
@@ -556,6 +565,16 @@ static void apply_readings(octans_merge_state_t *m,
             canonical.kind = OCTANS_DEV_MOUSE;
             r = &canonical;
             strcpy(key, "dev:373b:nkmousenanodongle");
+        } else if (r->vid == 0x320Fu && r->pid == 0x5055u && r->kind == OCTANS_DEV_KEYBOARD &&
+                   r->conn == OCTANS_CONN_WIRED &&
+                   (!_wcsicmp(r->name, L"Rainy 75") || !_wcsicmp(r->name, L"Rainy75"))) {
+            /* #189: use the 5088 receiver's existing pin key even if USB arrives
+             * first. Do not strip WOB from other models or Bluetooth aliases. */
+            canonical = *r;
+            wcscpy(canonical.name, L"WOB Rainy75");
+            wcscpy(canonical.brand, L"WOB");
+            r = &canonical;
+            compute_merge_key(r, key, sizeof(key));
         } else if (vgn_conn != OCTANS_CONN_UNKNOWN) {
             canonical = *r;
             canonical.conn = vgn_conn;
@@ -762,11 +781,13 @@ static void apply_readings(octans_merge_state_t *m,
             if (!m->slots[i].drop_when_missing && !is_bt_id(m->slots[i].view.id) &&
                 m->slots[i].last_valid_ms > 0 &&
                 (now_ms - m->slots[i].last_valid_ms) <= OCTANS_ASLEEP_KEEP_MS) {
-                /* Rapoo 2.4G mice (passive Report 0x07 push & Gen-1 0xBA) and Razer 2.4G devices
-                 * can miss single 15s poll windows while actively moving; debounce before SLEEPING. */
+                /* Rapoo 2.4G mice (passive Report 0x07 push & Gen-1 0xBA), Razer 2.4G devices,
+                 * and Darmoshark FF30 can miss single 15s poll windows while actively
+                 * moving; debounce before SLEEPING. */
                 if (!(m->slots[i].view.vid == 0x24AEu &&
                       (now_ms - m->slots[i].last_valid_ms) < 120000ULL) &&
-                    !debounce_razer(&m->slots[i], now_ms)) {
+                    !debounce_razer(&m->slots[i], now_ms) &&
+                    !debounce_darmoshark_telink(&m->slots[i], now_ms)) {
                     m->slots[i].view.power_state = OCTANS_PWR_SLEEPING;
                 }
             } else {
