@@ -1,9 +1,9 @@
 {
-  "version": "2.1.16",
-  "notes": "Octans v2.1.16 修复 Win11 副屏任务栏胶囊错位与滑块无法调整、右键任务栏胶囊跟随鼠标移动、达摩鲨 M2 频繁误报休眠及 WOB Rainy75 双模合并；新增狼蛛昆仑 L5、西伯利亚 K03s 超竞版、ATK 8K L0 / 8K M1、雷柏 VT4 V2 / VT9S Air MAX V2 及 VGN 蜻蜓 F1 V5 Turbo+ / 3 MINI Turbo+ 理论适配。",
-  "sha256": "7ED72757222322A8B1ECB8911A44FEB3B8B170C79E291AA8BB855BA1A1E956E5",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.16/Octans-Setup-v2.1.16.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.16/Octans-Setup-v2.1.16.exe",
+  "version": "2.1.17",
+  "notes": "Octans v2.1.17 修复任务栏形态下胶囊被压到任务栏下方偶发消失的问题，大幅优化任务栏 UIA 探测与内存回收（稳态私有工作集回落至 ~2 MB），修复 VXE R1 系列 2.4G 与有线连接识别翻转及双模拆卡问题，并将开机自启升级为用户级计划任务、取消冷启动 3 秒死等，大幅加快开机出现速度。",
+  "sha256": "39A853A274503D5D8210ADE89A294F608B33286CF34392D339672AA7057912B0",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.17/Octans-Setup-v2.1.17.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.17/Octans-Setup-v2.1.17.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }
