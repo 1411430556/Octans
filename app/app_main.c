@@ -143,6 +143,10 @@ static uint32_t get_configured_poll_interval_ms(void) {
     return octans_normalize_poll_interval_ms((uint32_t)seconds * 1000u);
 }
 
+/* Installer entry points share the same per-user task and Run fallback. */
+extern int octans_refresh_autostart(int first);
+extern int octans_autostart_status(void);
+
 static void init_default_autostart(octans_app_t *app) {
     if (!app || app->smoke_ms > 0) return;
 
@@ -151,16 +155,9 @@ static void init_default_autostart(octans_app_t *app) {
     get_config_ini_path(dir, ini);
 
     UINT inited = GetPrivateProfileIntW(L"General", L"AutostartInitialized", 0, ini);
-    if (inited == 0) {
-        if (app->backend_ops.set_autostart && app->backend_ops.set_autostart(app->eng, 1) == 0) {
-            if (dir[0]) CreateDirectoryW(dir, NULL);
-            WritePrivateProfileStringW(L"General", L"AutostartInitialized", L"1", ini);
-        }
-    } else if (app->backend_ops.get_autostart && app->backend_ops.get_autostart(app->eng) == 1) {
-        /* Keep Run path synchronized if portable Octans.exe was moved. */
-        if (app->backend_ops.set_autostart) {
-            app->backend_ops.set_autostart(app->eng, 1);
-        }
+    if (octans_refresh_autostart(!inited) == 0 && !inited) {
+        if (dir[0]) CreateDirectoryW(dir, NULL);
+        WritePrivateProfileStringW(L"General", L"AutostartInitialized", L"1", ini);
     }
 }
 
@@ -353,16 +350,6 @@ static void run_pending_diagnostics(octans_app_t *app) {
     if (buf) HeapFree(GetProcessHeap(), 0, buf);
 }
 
-static void startup_settle(octans_app_t *app, DWORD total_ms) {
-    DWORD start = GetTickCount();
-    while (total_ms > 0 && !InterlockedCompareExchange(&app->quit_flag, 0, 0)) {
-        DWORD elapsed = GetTickCount() - start;
-        if (elapsed >= total_ms) break;
-        DWORD remain = total_ms - elapsed;
-        if (octans_hid_wait(NULL, remain > 100u ? 100u : remain) != WAIT_TIMEOUT) break;
-    }
-}
-
 /* The control window signals only. The worker owns persistent handles and
  * drains cancelled OVERLAPPED operations before it releases them. */
 static int wait_for_resume(octans_app_t *app) {
@@ -380,7 +367,7 @@ static int wait_for_resume(octans_app_t *app) {
             /* A RACE capture can require a final restore command. Only do
              * that after resume, before re-enumerating its receiver. */
             octans_engine_stop_barracuda(app->eng);
-            InterlockedExchange(&app->rescan_requests, RESCAN_BACKGROUND);
+            InterlockedOr(&app->rescan_requests, RESCAN_BACKGROUND);
             return 1;
         }
         WaitForSingleObject(app->wake_event, INFINITE);
@@ -391,40 +378,36 @@ static DWORD WINAPI backend_worker_proc(LPVOID param) {
     octans_app_t *app = (octans_app_t *)param;
     if (!app || !app->eng) return 0;
 
-    /* Autostart runs at logon, often before Windows has finished enumerating
-     * USB HID receivers. Starting the first scan immediately makes that scan
-     * come up empty; the user then has to refresh manually. Let the HID stack
-     * settle first. Manual launches need only a short delay. */
-    if (app->smoke_ms == 0) {
-        startup_settle(app, app->silent_mode ? 3000u : 800u);
-    }
+    /* Start discovery immediately so ready devices appear without artificial boot lag.
+     * If a cold logon scan comes up empty (USB HID/BT still enumerating), retry with
+     * short interruptible backoffs instead of blocking the first scan or waiting for
+     * a long configured PollIntervalSeconds. */
     if (InterlockedCompareExchange(&app->quit_flag, 0, 0)) return 0;
 
     octans_engine_reload_intervals(app->eng, GetTickCount64());
-    /* Initial discovery + telemetry poll */
     if (!octans_hid_paused()) octans_engine_poll_background(app->eng, 1);
 
-    /* If the cold scan found nothing at all, one automatic retry is cheaper
-     * than making the user press refresh. The regular poll handles the
-     * case where only one of several devices was late. */
-    if (app->smoke_ms == 0 && !octans_hid_paused()) {
-        octans_device_view_t views[OCTANS_MAX_DEVICES];
-        if (octans_engine_get_devices(app->eng, views, OCTANS_MAX_DEVICES) == 0) {
-            startup_settle(app, 1200u);
-            if (!octans_hid_paused() && !InterlockedCompareExchange(&app->quit_flag, 0, 0)) {
-                octans_engine_poll_background(app->eng, 1);
-            }
-        }
-    }
+    /* Share the normal command loop: wake_event is auto-reset and must
+     * never be consumed by a second waiter that only handles rescans. */
+    static const DWORD delays[] = {1500u, 3500u, 6000u};
+    size_t retry_index = 0;
+    uint64_t retry_at = 0;
+    if (!app->smoke_ms && !octans_hid_paused() && !octans_engine_get_devices(app->eng, NULL, 0))
+        retry_at = GetTickCount64() + (app->silent_mode ? delays[0] : 1200u);
 
     octans_poll_schedule_init(&app->poll_sched, GetTickCount64(), app->poll_sched.interval_ms);
     app->poll_sched.next_poll_ms = octans_engine_next_poll(app->eng, app->poll_sched.next_poll_ms);
     while (!InterlockedCompareExchange(&app->quit_flag, 0, 0)) {
         const uint64_t now_ms = GetTickCount64();
-        const DWORD normal_wait_ms = octans_poll_schedule_wait_ms(&app->poll_sched, now_ms);
+        DWORD normal_wait_ms = octans_poll_schedule_wait_ms(&app->poll_sched, now_ms);
+        if (retry_at && retry_at < app->poll_sched.next_poll_ms)
+            normal_wait_ms = retry_at <= now_ms ? 0 : (DWORD)(retry_at - now_ms);
         const DWORD wait_ms = octans_engine_barracuda_wait(app->eng, normal_wait_ms);
         const DWORD wait_rc = octans_hid_paused() ? WAIT_OBJECT_0 : WaitForSingleObject(app->wake_event, wait_ms);
-        if (octans_hid_paused() && !wait_for_resume(app)) break;
+        if (octans_hid_paused()) {
+            retry_at = 0;
+            if (!wait_for_resume(app)) break;
+        }
         if (InterlockedCompareExchange(&app->quit_flag, 0, 0)) {
             break;
         }
@@ -452,9 +435,16 @@ static DWORD WINAPI backend_worker_proc(LPVOID param) {
                 requests &= ~RESCAN_UI;
             }
         }
+        if (retry_at && GetTickCount64() >= retry_at) requests |= RESCAN_BACKGROUND;
         if (GetTickCount64() >= app->poll_sched.next_poll_ms || requests || reload) {
             int rc = (requests & RESCAN_MANUAL) ? octans_engine_poll(app->eng, 1)
                                                 : octans_engine_poll_background(app->eng, requests || reload);
+            if (retry_at) {
+                retry_at = 0;
+                if (app->silent_mode && !octans_hid_paused() && ++retry_index < ARRAYSIZE(delays) &&
+                    !octans_engine_get_devices(app->eng, NULL, 0))
+                    retry_at = GetTickCount64() + delays[retry_index];
+            }
             octans_poll_schedule_mark_polled(&app->poll_sched, GetTickCount64());
             /* Never spin on an expired device deadline after a timeout or suspend. */
             if (rc == OCTANS_OK)
@@ -566,6 +556,17 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show) {
     (void)prev;
     (void)show;
 
+    /* Run before single-instance handling, with no UI, config writes or HID scan. */
+    if (cmdline && !wcscmp(cmdline, L"--startup-state")) {
+        int state = octans_autostart_status();
+        return state < 0 ? 12 : 10 + state;
+    }
+    if (cmdline && (!wcscmp(cmdline, L"--startup-enable") || !wcscmp(cmdline, L"--startup-disable"))) {
+        octans_backend_ops_t ops = {0};
+        octans_engine_bind_ui(NULL, &ops);
+        return ops.set_autostart(NULL, !wcscmp(cmdline, L"--startup-enable")) == 0 ? 0 : 1;
+    }
+
     enable_per_monitor_dpi_v2();
 
     memset(&g_app, 0, sizeof(g_app));
@@ -630,7 +631,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show) {
     }
     octans_engine_bind_ui(g_app.eng, &g_app.backend_ops);
 
-    /* Enable autostart by default on first run (writes quoted path + --silent). */
+    /* Initialize once, then synchronize only enabled startup paths. */
     init_default_autostart(&g_app);
 
     octans_backend_ops_t ui_ops;

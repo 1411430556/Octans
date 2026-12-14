@@ -1,4 +1,5 @@
 #include "merge.h"
+#include "prototable.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -372,6 +373,24 @@ static int slot_blocked_by_sibling(const octans_device_slot_t *s,
            has_same_bus_sibling_in_batch(readings, count, s->last_stable_id, r->vid, r->conn);
 }
 
+/* Do not infer a pairing from enumeration order when two mice or two
+ * receivers could own the same reading. Keep explicit SKU suffixes even
+ * on names ending in "Receiver" or "Dongle". */
+static int vxe_unique_pair(int role, const octans_proto_reading_t *readings, size_t count) {
+    int same = 0, other = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (!readings[i].valid) continue;
+        int candidate = octans_vxe_compx_role(readings[i].vid, readings[i].pid);
+        if (candidate == role && ++same > 1) return 0;
+        if (candidate == -role && ++other > 1) return 0;
+    }
+    return 1;
+}
+
+static int vxe_generic_receiver(int role, const char *core) {
+    return role > 0 && (!*core || !strcmp(core, role == 1 ? "r1" : "dragonflyf1"));
+}
+
 static int find_matching_slot(const octans_merge_state_t *m,
                               const octans_proto_reading_t *r,
                               const char *key,
@@ -389,8 +408,10 @@ static int find_matching_slot(const octans_merge_state_t *m,
         }
     }
 
+    int role = octans_vxe_compx_role(r->vid, r->pid);
     int exact = find_slot_by_id(m, key);
-    if (exact >= 0 &&
+    if (exact >= 0 && !role &&
+        !octans_vxe_compx_role(m->slots[exact].view.vid, m->slots[exact].view.pid) &&
         !slot_blocked_by_sibling(&m->slots[exact], r,
                                  updated_this_tick ? updated_this_tick[exact] : 0,
                                  readings, count)) {
@@ -401,7 +422,8 @@ static int find_matching_slot(const octans_merge_state_t *m,
     char r_tok[12][24];
     char r_core[48];
     size_t r_tn = extract_core_model_tokens(r->name, r_tok, r_core, sizeof(r_core));
-    if (!r_core[0]) return -1;
+    if (!r_core[0] && !role) return -1;
+    int pair = -1, ambiguous = 0;
 
     int r_bt = is_bt_id(key);
     int r_exact_hidpp = is_exact_hidpp_unit_id(key);
@@ -420,7 +442,23 @@ static int find_matching_slot(const octans_merge_state_t *m,
         char s_tok[12][24];
         char s_core[48];
         size_t s_tn = extract_core_model_tokens(sname, s_tok, s_core, sizeof(s_core));
-        if (!s_core[0]) continue;
+        int slot_role = octans_vxe_compx_role(s->view.vid, s->view.pid);
+        if (role && slot_role) {
+            if (slot_role == role && (int)i == exact && r->pid == s->view.pid) return exact;
+            if (slot_role != -role ||
+                r->conn != (role > 0 ? OCTANS_CONN_DONGLE_24G : OCTANS_CONN_WIRED) ||
+                s->view.conn != (role < 0 ? OCTANS_CONN_DONGLE_24G : OCTANS_CONN_WIRED)) continue;
+            /* Do not infer a new 1085 <-> 127x pairing from two generic labels. */
+            int infer = r->vid == 0x3554u || s->view.vid == 0x3554u;
+            if ((r_core[0] && !strcmp(r_core, s_core)) ||
+                (infer && (vxe_generic_receiver(role, r_core) || vxe_generic_receiver(slot_role, s_core)))) {
+                if (pair >= 0) ambiguous = 1;
+                pair = (int)i;
+            }
+            continue;
+        }
+        if ((role || slot_role) && !r_bt && !is_bt_id(s->view.id)) continue;
+        if (!r_core[0] || !s_core[0]) continue;
 
         int s_bt = is_bt_id(s->view.id);
         int s_has_vendor = (s->has_vendor_identity || (s->view.vid != 0 && !is_bt_id(s->last_stable_id)));
@@ -456,7 +494,7 @@ static int find_matching_slot(const octans_merge_state_t *m,
             }
         }
     }
-    return -1;
+    return pair >= 0 && !ambiguous && vxe_unique_pair(role, readings, count) ? pair : -1;
 }
 
 static int alloc_slot(octans_merge_state_t *m, int is_background_reading) {
@@ -530,6 +568,7 @@ static void apply_readings(octans_merge_state_t *m,
     int updated_this_tick[OCTANS_MAX_DEVICES];
     int best_prio_this_tick[OCTANS_MAX_DEVICES];
     octans_conn_kind_t live_wireless_conn[OCTANS_MAX_DEVICES];
+    const octans_proto_reading_t *vxe_radio[OCTANS_MAX_DEVICES] = {0};
     memset(updated_this_tick, 0, sizeof(updated_this_tick));
     memset(best_prio_this_tick, 0, sizeof(best_prio_this_tick));
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) live_wireless_conn[i] = OCTANS_CONN_UNKNOWN;
@@ -631,6 +670,7 @@ static void apply_readings(octans_merge_state_t *m,
             live_wireless_conn[idx] = OCTANS_CONN_DONGLE_24G;
         } else if (r->valid && (r->conn == OCTANS_CONN_DONGLE_24G || r->conn == OCTANS_CONN_NEARLINK)) {
             live_wireless_conn[idx] = r->conn;
+            if (octans_vxe_compx_role(r->vid, r->pid) > 0) vxe_radio[idx] = r;
         }
 
         int prio = reading_priority(r);
@@ -765,7 +805,15 @@ static void apply_readings(octans_merge_state_t *m,
         if (m->slots[i].in_use && updated_this_tick[i] &&
             m->slots[i].view.conn == OCTANS_CONN_WIRED &&
             live_wireless_conn[i] != OCTANS_CONN_UNKNOWN) {
-            m->slots[i].view.conn = live_wireless_conn[i];
+            octans_device_slot_t *s = &m->slots[i];
+            s->view.conn = live_wireless_conn[i];
+            /* The USB battery wins, but the next scan must recognize the
+             * receiver even if the cable was enumerated first and removed. */
+            if (vxe_radio[i]) {
+                s->view.vid = vxe_radio[i]->vid;
+                s->view.pid = vxe_radio[i]->pid;
+                memcpy(s->last_stable_id, vxe_radio[i]->stable_id, sizeof(s->last_stable_id));
+            }
         }
     }
 

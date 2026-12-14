@@ -862,8 +862,9 @@ static BOOL CALLBACK IsHiddenOrNonActivating(HWND window, LPARAM) {
 }
 
 static void ReleaseIdleResources(bool settled) {
-    if (g_state.modal_open ||
-        !EnumThreadWindows(g_state.ui_thread_id, IsHiddenOrNonActivating, 0)) return;
+    if (g_state.modal_open || g_state.active_settings_hwnd || PanelIsVisible() ||
+        !EnumThreadWindows(g_state.ui_thread_id, IsHiddenOrNonActivating, 0) ||
+        !TaskbarReleaseIdleResources(settled)) return;
 
     if (!settled) {
         PanelReleaseIdleResources();

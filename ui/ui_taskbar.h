@@ -36,6 +36,7 @@ struct TaskbarTravel { int index, last; };
 TaskbarTravel GetTaskbarTravel(int position, const char *id = nullptr);
 int TaskbarPositionAt(int index, const char *id = nullptr);
 void OnTaskbarProbeDone();
+bool TaskbarReleaseIdleResources(bool settled);
 void ShutdownTaskbarBattery();
 
 } /* namespace octans_ui */

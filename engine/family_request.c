@@ -6357,6 +6357,11 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     if (pid == 0xFFFFu && !info->is_bluetooth && octans_proto_skip_generic_iface(info)) return 0;
     if (up != 0u && up != info->usage_page) return 0;
     if (u != 0u && u != info->usage) return 0;
+    /* An exact CompX timeout must never retry as a generic wireless mouse
+     * or a different ATK protocol on a sibling collection. */
+    if (octans_vxe_compx_role(info->vid, info->pid) &&
+        (pid == 0xFFFFu || e->variant != VAR_COMPX_A_OUTPUT || info->is_system_exclusive ||
+         info->input_len != 17u || info->output_len != 17u)) return 0;
     if (octans_rapoo_v2_push(info->vid, info->pid) &&
         (e->variant != VAR_RAPOO_MOUSE_R7 || info->is_bluetooth || info->is_system_exclusive ||
          info->usage_page != 0xFF00u || info->usage != 2u || info->input_len < 9u || info->input_len > 128u)) return 0;

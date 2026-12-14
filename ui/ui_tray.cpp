@@ -1107,8 +1107,39 @@ static void UpsertTraySlot(
     slot.last_tip[127] = L'\0';
 }
 
+static constexpr UINT_PTR kTrayInitRetryTimer = 11;
+static unsigned retry_left;
+static bool retry_armed;
+
+static void StopTrayInitRetry() {
+    if (retry_armed && g_tray.host_hwnd) KillTimer(g_tray.host_hwnd, kTrayInitRetryTimer);
+    retry_armed = false;
+    retry_left = 0;
+}
+
+static void CALLBACK TrayInitRetryProc(HWND host, UINT, UINT_PTR id, DWORD) {
+    if (!retry_armed || host != g_tray.host_hwnd || id != kTrayInitRetryTimer) return;
+    // Disarm before calling shell APIs, which may pump messages.
+    KillTimer(host, id);
+    retry_armed = false;
+    --retry_left;
+    const UiState &st = GetState();
+    TraySyncAll(st.devices, st.device_count, st.pinned_ids, st.pinned_count, st.tray_style, st.tray_scale);
+}
+
+static void UpdateTrayInitRetry(bool failed) {
+    if (!failed || !retry_left || !g_tray.host_hwnd) {
+        StopTrayInitRetry();
+    } else if (!retry_armed) {
+        retry_armed = SetTimer(g_tray.host_hwnd, kTrayInitRetryTimer, 1000u, TrayInitRetryProc) != 0;
+        if (!retry_armed) retry_left = 0;
+    }
+}
+
 bool TrayInit(HWND host_hwnd) {
+    StopTrayInitRetry();
     g_tray.host_hwnd = host_hwnd;
+    retry_left = 15;
     for (size_t i = 0; i < MAX_DEVICES; ++i) {
         g_tray.slots[i] = {};
         DeleteTraySlotIdentities(host_hwnd, i);
@@ -1125,10 +1156,12 @@ bool TrayInit(HWND host_hwnd) {
     bool tb_dark = DetectTaskbarDarkMode();
     /* Initialize Slot 0 immediately so our primary taskbar slot stays stable from launch! */
     UpsertTraySlot(0, nullptr, nullptr, L"Octans", st.tray_style, st.tray_scale, icon_px, tb_dark);
+    UpdateTrayInitRetry(!g_tray.slots[0].active);
     return g_tray.slots[0].active;
 }
 
 void TrayShutdown() {
+    StopTrayInitRetry();
     ShutdownTaskbarBattery();
     for (size_t i = 0; i < MAX_DEVICES; ++i) {
         RemoveTraySlot(g_tray.slots[i]);
@@ -1218,12 +1251,15 @@ void TraySyncAll(
             TaskbarBatteryView logo_item = { g_tray.slots[0].hicon, nullptr, tip };
             if (SyncTaskbarBattery(&logo_item, 1, tb_dark)) {
                 DetachTraySlotFromShell(0);
+                StopTrayInitRetry();
             } else {
                 UpsertTraySlot(0, nullptr, nullptr, tip, style, tray_scale, icon_px, tb_dark, logo_dirty);
+                UpdateTrayInitRetry(!g_tray.slots[0].active);
             }
             return;
         }
         UpsertTraySlot(0, nullptr, nullptr, tip, style, tray_scale, icon_px, tb_dark);
+        UpdateTrayInitRetry(!g_tray.slots[0].active);
         if (IsTaskbarBatteryActive()) {
             SyncTaskbarBattery(nullptr, 0, tb_dark);
         }
@@ -1252,6 +1288,7 @@ void TraySyncAll(
         if (g_tray.slots[s].active || g_tray.slots[s].hicon) RemoveTraySlot(g_tray.slots[s]);
     }
     SyncTaskbarBattery(taskbar_items, on_bar, tb_dark);
+    bool failed = false;
     // Keep each device reachable while its screen is disconnected or its gap is too small.
     for (size_t s = 0; s < matched_count; ++s) {
         const auto &dev = devices[matched[s]];
@@ -1260,11 +1297,15 @@ void TraySyncAll(
         } else {
             UpsertTraySlot(s, dev.id, &dev, tips[s], GetEffectiveDeviceStyle(st, dev.id),
                            GetEffectiveDeviceScale(st, dev.id), icon_px, device_dark[s], dirty[s]);
+            failed |= !g_tray.slots[s].active;
         }
     }
+    UpdateTrayInitRetry(failed);
 }
 
 void TrayHandleTaskbarCreated() {
+    StopTrayInitRetry();
+    retry_left = 15;
     ShutdownTaskbarBattery();
     for (size_t i = 0; i < MAX_DEVICES; ++i) {
         DeleteTraySlotIdentities(g_tray.host_hwnd, i);

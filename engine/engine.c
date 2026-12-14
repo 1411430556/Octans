@@ -1,7 +1,11 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef COBJMACROS
+#define COBJMACROS
+#endif
 #include <windows.h>
+#include <taskschd.h>
 
 #include "octans_core.h"
 #include "diag.h"
@@ -1703,38 +1707,287 @@ static int ops_set_device_alias(void *ctx, const char *device_id, const wchar_t 
     return rc;
 }
 
-static int ops_get_autostart(void *ctx) {
-    (void)ctx;
-    HKEY hkey = NULL;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER,
-                      L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                      0,
-                      KEY_READ,
-                      &hkey) != ERROR_SUCCESS) {
+static const GUID OCTANS_CLSID_TaskScheduler = {
+    0x0f87369fu, 0xa4e5u, 0x4cfcu, {0xbdu, 0x3eu, 0x73u, 0xe6u, 0x15u, 0x45u, 0x72u, 0xddu}
+};
+static const GUID OCTANS_IID_ITaskService = {
+    0x2faba4c7u, 0x4da9u, 0x4013u, {0x96u, 0x97u, 0x20u, 0xccu, 0x3fu, 0xd4u, 0x0fu, 0x85u}
+};
+
+typedef HRESULT (WINAPI *octans_co_init_ex_fn)(LPVOID, DWORD);
+typedef void (WINAPI *octans_co_uninit_fn)(void);
+typedef HRESULT (WINAPI *octans_co_create_fn)(REFCLSID, LPUNKNOWN, DWORD, REFIID, LPVOID *);
+typedef BSTR (WINAPI *octans_sys_alloc_fn)(const OLECHAR *);
+typedef void (WINAPI *octans_sys_free_fn)(BSTR);
+typedef BOOL (WINAPI *octans_convert_sid_fn)(PSID, LPWSTR *);
+
+typedef struct {
+    HMODULE ole32;
+    HMODULE oleaut32;
+    octans_co_uninit_fn co_uninit;
+    octans_sys_alloc_fn sys_alloc;
+    octans_sys_free_fn sys_free;
+    int need_co_uninit;
+    ITaskService *svc;
+    ITaskFolder *root;
+} octans_task_session_t;
+
+int octans_autostart_xml_escape(const wchar_t *src, wchar_t *dst, size_t cap) {
+    if (!src || !dst || cap == 0) return 0;
+    size_t pos = 0;
+    for (size_t i = 0; src[i]; ++i) {
+        const wchar_t *rep = NULL;
+        switch (src[i]) {
+            case L'&': rep = L"&amp;"; break;
+            case L'<': rep = L"&lt;"; break;
+            case L'>': rep = L"&gt;"; break;
+            /* Element text, not attributes. Scheduler emits literal apostrophes. */
+            default: break;
+        }
+        if (rep) {
+            size_t rlen = wcslen(rep);
+            if (pos + rlen >= cap) return 0;
+            memcpy(dst + pos, rep, rlen * sizeof(wchar_t));
+            pos += rlen;
+        } else {
+            if (pos + 1u >= cap) return 0;
+            dst[pos++] = src[i];
+        }
+    }
+    dst[pos] = L'\0';
+    return 1;
+}
+
+static int autostart_current_user_sid(wchar_t *out, size_t cap) {
+    if (!out || cap < 16u) return 0;
+    out[0] = L'\0';
+    HMODULE adv = GetModuleHandleW(L"advapi32.dll");
+    octans_convert_sid_fn pConvert = adv ? (octans_convert_sid_fn)(void *)GetProcAddress(adv, "ConvertSidToStringSidW") : NULL;
+    if (!pConvert) return 0;
+
+    HANDLE tok = NULL;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return 0;
+    BYTE buf[256];
+    DWORD needed = 0;
+    int ok = 0;
+    if (GetTokenInformation(tok, TokenUser, buf, sizeof(buf), &needed)) {
+        TOKEN_USER *tu = (TOKEN_USER *)(void *)buf;
+        LPWSTR sid_str = NULL;
+        if (tu->User.Sid && pConvert(tu->User.Sid, &sid_str) && sid_str) {
+            size_t len = wcslen(sid_str);
+            if (len > 0 && len < cap) {
+                memcpy(out, sid_str, (len + 1u) * sizeof(wchar_t));
+                ok = 1;
+            }
+            LocalFree(sid_str);
+        }
+    }
+    CloseHandle(tok);
+    return ok;
+}
+
+static void autostart_task_session_close(octans_task_session_t *s) {
+    if (!s) return;
+    if (s->root) {
+        ITaskFolder_Release(s->root);
+        s->root = NULL;
+    }
+    if (s->svc) {
+        ITaskService_Release(s->svc);
+        s->svc = NULL;
+    }
+    if (s->need_co_uninit && s->co_uninit) {
+        s->co_uninit();
+        s->need_co_uninit = 0;
+    }
+    if (s->oleaut32) {
+        FreeLibrary(s->oleaut32);
+        s->oleaut32 = NULL;
+    }
+    if (s->ole32) {
+        FreeLibrary(s->ole32);
+        s->ole32 = NULL;
+    }
+}
+
+static int autostart_task_session_open(octans_task_session_t *s) {
+    memset(s, 0, sizeof(*s));
+    s->ole32 = LoadLibraryW(L"ole32.dll");
+    s->oleaut32 = LoadLibraryW(L"oleaut32.dll");
+    if (!s->ole32 || !s->oleaut32) {
+        autostart_task_session_close(s);
         return 0;
     }
+    octans_co_init_ex_fn pCoInit = (octans_co_init_ex_fn)(void *)GetProcAddress(s->ole32, "CoInitializeEx");
+    s->co_uninit = (octans_co_uninit_fn)(void *)GetProcAddress(s->ole32, "CoUninitialize");
+    octans_co_create_fn pCoCreate = (octans_co_create_fn)(void *)GetProcAddress(s->ole32, "CoCreateInstance");
+    s->sys_alloc = (octans_sys_alloc_fn)(void *)GetProcAddress(s->oleaut32, "SysAllocString");
+    s->sys_free = (octans_sys_free_fn)(void *)GetProcAddress(s->oleaut32, "SysFreeString");
+    if (!pCoInit || !s->co_uninit || !pCoCreate || !s->sys_alloc || !s->sys_free) {
+        autostart_task_session_close(s);
+        return 0;
+    }
+
+    HRESULT co_hr = pCoInit(NULL, COINIT_APARTMENTTHREADED);
+    if (co_hr == S_OK || co_hr == S_FALSE) {
+        s->need_co_uninit = 1;
+    } else if (co_hr != RPC_E_CHANGED_MODE) {
+        autostart_task_session_close(s);
+        return 0;
+    }
+
+    HRESULT hr = pCoCreate(&OCTANS_CLSID_TaskScheduler, NULL, CLSCTX_INPROC_SERVER,
+                           &OCTANS_IID_ITaskService, (void **)&s->svc);
+    if (FAILED(hr) || !s->svc) {
+        autostart_task_session_close(s);
+        return 0;
+    }
+
+    VARIANT empty;
+    memset(&empty, 0, sizeof(empty));
+    empty.vt = VT_EMPTY;
+    hr = ITaskService_Connect(s->svc, empty, empty, empty, empty);
+    if (FAILED(hr)) {
+        autostart_task_session_close(s);
+        return 0;
+    }
+
+    BSTR bstr_root = s->sys_alloc(L"\\");
+    if (!bstr_root) {
+        autostart_task_session_close(s);
+        return 0;
+    }
+    hr = ITaskService_GetFolder(s->svc, bstr_root, &s->root);
+    s->sys_free(bstr_root);
+    if (FAILED(hr) || !s->root) {
+        autostart_task_session_close(s);
+        return 0;
+    }
+    return 1;
+}
+
+/* Only inspect Scheduler's serialized XML. A disabled trigger is a user
+ * preference. A missing trigger on an enabled task needs repair. */
+static int autostart_trigger_disabled(const wchar_t *xml) {
+    const wchar_t *trigger = wcsstr(xml, L"<LogonTrigger");
+    const wchar_t *end = trigger ? wcsstr(trigger, L"</LogonTrigger>") : NULL;
+    const wchar_t *off = end ? wcsstr(trigger, L"<Enabled>false</Enabled>") : NULL;
+    return off && off < end;
+}
+
+static int autostart_element(const wchar_t *xml, const wchar_t *tag, const wchar_t *value) {
+    const wchar_t *start = wcsstr(xml, tag);
+    if (!start) return 0;
+    start += wcslen(tag);
+    size_t n = wcslen(value);
+    return !_wcsnicmp(start, value, n) && start[n] == L'<' && !wcsstr(start, tag);
+}
+
+int octans_autostart_task_matches(const wchar_t *xml, const wchar_t *sid,
+                                  const wchar_t *exe, const wchar_t *dir) {
+    const wchar_t *trigger = wcsstr(xml, L"<LogonTrigger>");
+    const wchar_t *principal = wcsstr(xml, L"<Principal ");
+    const wchar_t *end = trigger ? wcsstr(trigger, L"</LogonTrigger>") : NULL;
+    wchar_t expected[208];
+    if (wcslen(sid) >= 184) return 0;
+    _snwprintf(expected, ARRAYSIZE(expected), L"<UserId>%ls</UserId>", sid);
+    const wchar_t *user = trigger ? wcsstr(trigger, expected) : NULL;
+    const wchar_t *owner = principal ? wcsstr(principal, expected) : NULL;
+    const wchar_t *close = principal ? wcsstr(principal, L"</Principal>") : NULL;
+    return end && user && user < end && close && owner && owner < close &&
+           !wcsstr(end, L"<LogonTrigger") && !autostart_trigger_disabled(xml) &&
+           autostart_element(xml, L"<Command>", exe) &&
+           autostart_element(xml, L"<Arguments>", L"--silent") &&
+           autostart_element(xml, L"<WorkingDirectory>", dir) &&
+           autostart_element(xml, L"<LogonType>", L"InteractiveToken") &&
+           !wcsstr(xml, L"<RunLevel>HighestAvailable") &&
+           !wcsstr(xml, L"<RunOnlyIfIdle>true") && !wcsstr(xml, L"<RunOnlyIfNetworkAvailable>true") &&
+           !wcsstr(xml, L"<Delay>") && !wcsstr(xml, L"<Repetition>") &&
+           autostart_element(xml, L"<DisallowStartIfOnBatteries>", L"false") &&
+           autostart_element(xml, L"<StopIfGoingOnBatteries>", L"false") &&
+           autostart_element(xml, L"<ExecutionTimeLimit>", L"PT0S") &&
+           autostart_element(xml, L"<Priority>", L"5");
+}
+
+static int autostart_register(octans_task_session_t *s, BSTR name, const wchar_t *sid,
+                              const wchar_t *exe_path, const wchar_t *current) {
+    wchar_t esc_exe[MAX_PATH * 6], esc_dir[MAX_PATH * 6], dir[MAX_PATH];
+    const wchar_t *slash = wcsrchr(exe_path, L'\\');
+    if (!slash || slash - exe_path >= MAX_PATH) return -1;
+    size_t len = (size_t)(slash - exe_path);
+    if (len == 2 && exe_path[1] == L':') ++len;
+    memcpy(dir, exe_path, len * sizeof(wchar_t));
+    dir[len] = L'\0';
+    if (!octans_autostart_xml_escape(exe_path, esc_exe, ARRAYSIZE(esc_exe)) ||
+        !octans_autostart_xml_escape(dir, esc_dir, ARRAYSIZE(esc_dir))) return -1;
+    if (current && octans_autostart_task_matches(current, sid, esc_exe, esc_dir)) return 0;
+
+    wchar_t xml[MAX_PATH * 12 + 2048];
+    int n = _snwprintf(
+        xml, sizeof(xml) / sizeof(xml[0]),
+        L"<?xml version=\"1.0\" encoding=\"UTF-16\"?>"
+        L"<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
+        L"<RegistrationInfo><Description>Octans Wireless Peripheral Battery Monitor</Description></RegistrationInfo>"
+        L"<Triggers><LogonTrigger><Enabled>true</Enabled><UserId>%ls</UserId></LogonTrigger></Triggers>"
+        L"<Principals><Principal id=\"Author\"><UserId>%ls</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>"
+        L"<Settings>"
+        L"<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"
+        L"<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"
+        L"<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"
+        L"<AllowHardTerminate>false</AllowHardTerminate>"
+        L"<StartWhenAvailable>false</StartWhenAvailable>"
+        L"<RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>"
+        L"<IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>"
+        L"<AllowStartOnDemand>true</AllowStartOnDemand>"
+        L"<Enabled>true</Enabled>"
+        L"<Hidden>false</Hidden>"
+        L"<RunOnlyIfIdle>false</RunOnlyIfIdle>"
+        L"<WakeToRun>false</WakeToRun>"
+        L"<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"
+        L"<Priority>5</Priority>"
+        L"</Settings>"
+        L"<Actions Context=\"Author\"><Exec><Command>%ls</Command><Arguments>--silent</Arguments>"
+        L"<WorkingDirectory>%ls</WorkingDirectory></Exec></Actions></Task>",
+        sid, sid, esc_exe, esc_dir);
+    if (n <= 0 || (size_t)n >= ARRAYSIZE(xml)) return -1;
+    BSTR bstr_xml = s->sys_alloc(xml);
+    if (!bstr_xml) return -1;
+    VARIANT empty = {0};
+    IRegisteredTask *reg = NULL;
+    HRESULT hr = ITaskFolder_RegisterTask(s->root, name, bstr_xml, TASK_CREATE_OR_UPDATE,
+        empty, empty, TASK_LOGON_INTERACTIVE_TOKEN, empty, &reg);
+    if (reg) IRegisteredTask_Release(reg);
+    s->sys_free(bstr_xml);
+    /* Success with a warning may still create a task. Never add Run beside it. */
+    return hr == S_OK ? 0 : (SUCCEEDED(hr) ? 1 : -1);
+}
+
+static int autostart_reg_run_get(void) {
+    HKEY hkey = NULL;
+    LONG opened = RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                                0, KEY_QUERY_VALUE, &hkey);
+    if (opened != ERROR_SUCCESS) return opened == ERROR_FILE_NOT_FOUND ? 0 : -1;
     DWORD type = 0;
     DWORD sz = 0;
     LONG rc = RegQueryValueExW(hkey, L"Octans", NULL, &type, NULL, &sz);
     RegCloseKey(hkey);
-    return (rc == ERROR_SUCCESS && type == REG_SZ && sz > sizeof(wchar_t)) ? 1 : 0;
+    if (rc != ERROR_SUCCESS) return rc == ERROR_FILE_NOT_FOUND ? 0 : -1;
+    return type == REG_SZ && sz > sizeof(wchar_t);
 }
 
-static int ops_set_autostart(void *ctx, int enabled) {
-    (void)ctx;
+static int autostart_reg_run_set(int enabled, const wchar_t *exe) {
     HKEY hkey = NULL;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER,
-                      L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                      0,
-                      KEY_QUERY_VALUE | KEY_SET_VALUE,
-                      &hkey) != ERROR_SUCCESS) {
-        return -1;
+    const wchar_t *key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    LONG opened = RegOpenKeyExW(HKEY_CURRENT_USER, key, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &hkey);
+    if (opened == ERROR_FILE_NOT_FOUND) {
+        if (!enabled) return 0;
+        opened = RegCreateKeyExW(HKEY_CURRENT_USER, key, 0, NULL, 0,
+                                 KEY_QUERY_VALUE | KEY_SET_VALUE, NULL, &hkey, NULL);
     }
+    if (opened != ERROR_SUCCESS) return -1;
     LONG rc;
     if (enabled) {
-        wchar_t exe[MAX_PATH];
-        DWORD len = GetModuleFileNameW(NULL, exe, MAX_PATH);
-        if (len == 0 || len >= MAX_PATH) {
+        if (!exe || !exe[0]) {
             RegCloseKey(hkey);
             return -1;
         }
@@ -1742,10 +1995,6 @@ static int ops_set_autostart(void *ctx, int enabled) {
         _snwprintf(cmd, MAX_PATH + 15, L"\"%ls\" --silent", exe);
         cmd[MAX_PATH + 15] = L'\0';
 
-        /* app_main calls this on every start (including logon autostart) to
-           keep the Run path in sync with a moved portable exe. Skip the write
-           when the command is already identical: rewriting the same value
-           every boot is needless registry churn and trips startup monitors. */
         wchar_t existing[MAX_PATH + 16];
         DWORD type = 0;
         DWORD cb = sizeof(existing);
@@ -1766,6 +2015,94 @@ static int ops_set_autostart(void *ctx, int enabled) {
     }
     RegCloseKey(hkey);
     return (rc == ERROR_SUCCESS) ? 0 : -1;
+}
+
+enum { STARTUP_QUERY, STARTUP_ENABLE, STARTUP_DISABLE, STARTUP_REFRESH, STARTUP_FIRST };
+
+static int autostart_missing(HRESULT hr) {
+    return hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) ||
+           hr == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
+}
+
+/* One Scheduler connection per operation. Do not infer absence from a failed
+ * read, or install a second launch path when updating a known task fails. */
+static int autostart_apply(int mode) {
+    wchar_t sid[184], key[200], exe[MAX_PATH];
+    int run = autostart_reg_run_get();
+    if (mode == STARTUP_QUERY && run > 0) return 1;
+    if (mode != STARTUP_QUERY && mode != STARTUP_DISABLE) {
+        DWORD len = GetModuleFileNameW(NULL, exe, ARRAYSIZE(exe));
+        if (!len || len >= ARRAYSIZE(exe)) return -1;
+    }
+    octans_task_session_t s;
+    if (!autostart_current_user_sid(sid, ARRAYSIZE(sid)) || !autostart_task_session_open(&s)) {
+        if (mode == STARTUP_DISABLE) (void)autostart_reg_run_set(0, NULL);
+        if (mode == STARTUP_ENABLE || mode == STARTUP_FIRST || (mode == STARTUP_REFRESH && run > 0))
+            return autostart_reg_run_set(1, exe);
+        return -1;
+    }
+    _snwprintf(key, ARRAYSIZE(key), L"Octans-%ls", sid);
+    BSTR name = s.sys_alloc(key), xml = NULL;
+    IRegisteredTask *task = NULL;
+    int rc = -1;
+    if (mode == STARTUP_DISABLE) {
+        HRESULT hr = name ? ITaskFolder_DeleteTask(s.root, name, 0) : E_OUTOFMEMORY;
+        int reg = run == 0 ? 0 : autostart_reg_run_set(0, NULL);
+        if (reg == 0 && (SUCCEEDED(hr) || autostart_missing(hr))) rc = 0;
+        goto done;
+    }
+    if (!name) goto done;
+    HRESULT hr = ITaskFolder_GetTask(s.root, name, &task);
+    int absent = autostart_missing(hr);
+    int enabled = 0;
+    if (!absent) {
+        VARIANT_BOOL vb = VARIANT_FALSE;
+        if (FAILED(hr) || !task || FAILED(IRegisteredTask_get_Enabled(task, &vb))) goto done;
+        if (vb != VARIANT_FALSE) {
+            if (FAILED(IRegisteredTask_get_Xml(task, &xml)) || !xml) goto done;
+            enabled = !autostart_trigger_disabled(xml);
+        }
+    }
+    if (mode == STARTUP_QUERY) {
+        rc = enabled ? 1 : run;
+    } else if (!enabled && run == 0 && (mode == STARTUP_REFRESH || (mode == STARTUP_FIRST && !absent))) {
+        rc = 0;
+    } else if (run >= 0) {
+        rc = autostart_register(&s, name, sid, exe, enabled ? xml : NULL);
+        if (rc > 0) {
+            if (absent) (void)ITaskFolder_DeleteTask(s.root, name, 0);
+            rc = -1;
+        } else if (rc == 0 && run > 0) {
+            rc = autostart_reg_run_set(0, NULL);
+            if (rc != 0 && absent) (void)ITaskFolder_DeleteTask(s.root, name, 0);
+        } else if (rc < 0 && absent) {
+            rc = autostart_reg_run_set(1, exe);
+        }
+    }
+done:
+    if (xml) s.sys_free(xml);
+    if (task) IRegisteredTask_Release(task);
+    if (name) s.sys_free(name);
+    autostart_task_session_close(&s);
+    return rc;
+}
+
+int octans_refresh_autostart(int first) {
+    return autostart_apply(first ? STARTUP_FIRST : STARTUP_REFRESH);
+}
+
+int octans_autostart_status(void) {
+    return autostart_apply(STARTUP_QUERY);
+}
+
+static int ops_get_autostart(void *ctx) {
+    (void)ctx;
+    return octans_autostart_status() > 0;
+}
+
+static int ops_set_autostart(void *ctx, int enabled) {
+    (void)ctx;
+    return autostart_apply(enabled ? STARTUP_ENABLE : STARTUP_DISABLE);
 }
 
 static void ops_request_quit(void *ctx) {

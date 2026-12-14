@@ -2665,7 +2665,11 @@ static void test_v110_leobog_darmoshark_and_audit(void) {
     ASSERT_EQ_INT(1, octans_proto_parse_atk_54l15(atk54_win, sizeof(atk54_win), &r));
     ASSERT_EQ_INT(92, r.battery_percent);
 
-    ASSERT_EQ_INT((int)VAR_COMPX_A_OUTPUT, first_matching_variant(0x3554u, 0xF502u, 0xFF04u, 0x0002u, 1));
+    octans_hid_info_t f1 = {0};
+    f1.vid = 0x3554u; f1.pid = 0xF502u; f1.interface_num = 1;
+    f1.usage_page = 0xFF04u; f1.usage = 2u;
+    f1.input_len = f1.output_len = 17u;
+    ASSERT_EQ_INT((int)VAR_COMPX_A_OUTPUT, first_matching_variant_info(&f1));
     ASSERT_EQ_INT((int)VAR_ATK_MOUSEINFO, first_matching_variant(0x373Bu, 0x1020u, 0xFFA0u, 0x0002u, 1));
     ASSERT_EQ_INT((int)VAR_ATK_MOUSEINFO, first_matching_variant(0x373Bu, 0x1041u, 0xFF88u, 0x0088u, 1));
     ASSERT_EQ_INT((int)VAR_KB_ATK_EVISION, first_matching_variant(0x373Bu, 0x10B6u, 0xFFB2u, 0x0001u, 1));
@@ -8750,15 +8754,20 @@ static void test_v200_issues_batch(void) {
 }
 
 /* Mirror the engine's two-pass scan: exact-PID rows are always tried before wildcards. */
-static int first_matching_variant_two_pass(const octans_hid_info_t *info) {
+static const proto_entry_t *first_matching_entry_two_pass(const octans_hid_info_t *info) {
     for (int pass = 0; pass < 2; ++pass) {
         for (size_t i = 0; i < g_protocols_count; ++i) {
             int is_wild = (octans_dec16(g_protocols[i].pid, 2u) == 0xFFFFu);
             if (is_wild != pass) continue;
-            if (octans_proto_matches_iface(&g_protocols[i], info)) return (int)g_protocols[i].variant;
+            if (octans_proto_matches_iface(&g_protocols[i], info)) return &g_protocols[i];
         }
     }
-    return -1;
+    return NULL;
+}
+
+static int first_matching_variant_two_pass(const octans_hid_info_t *info) {
+    const proto_entry_t *entry = first_matching_entry_two_pass(info);
+    return entry ? (int)entry->variant : -1;
 }
 
 static void test_exact_receiver_status_readers(void) {
@@ -12570,7 +12579,252 @@ static void test_isolated_receivers(void) {
     ASSERT_TRUE(!octans_proto_parse_vgn_kc2_battery(battery, 64, &reading));
 }
 
+static void test_vxe_r1_wireless_wired_and_merge(void) {
+    /* 1. Verify official ATK HUB (atk.asar) CompX 2.4G receiver vs wired USB classification.
+     * Regression guard: 3554:F58A is the 2.4G 1K dongle (must NOT be WIRED), while 3554:F58C
+     * is the wired VXE R1 Pro/Pro Max mouse (must be ATK/VXE WIRED, never Compx ODM 2.4G). */
+    static const struct { uint16_t vid, pid; int wired; } cases[] = {
+        {0x3554u, 0xF58Au, 0}, {0x3554u, 0xF58Du, 0}, {0x3554u, 0xF58Eu, 0}, {0x3554u, 0xFB12u, 0},
+        {0x3554u, 0xF503u, 0}, {0x3554u, 0xF505u, 0}, {0x3554u, 0xF50Bu, 0}, {0x373Bu, 0x1085u, 0},
+        {0x3554u, 0xF58Cu, 1}, {0x3554u, 0xF58Fu, 1}, {0x3554u, 0xF502u, 1}, {0x3554u, 0xF506u, 1},
+        {0x3554u, 0xF50Au, 1}, {0x373Bu, 0x1271u, 1}, {0x373Bu, 0x1272u, 1}, {0x373Bu, 0x1273u, 1},
+    };
+    const uint16_t pages[2] = {0xFF02u, 0xFF04u};
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        for (int pi = 0; pi < 2; ++pi) {
+            octans_hid_info_t info = {0};
+            info.vid = cases[i].vid;
+            info.pid = cases[i].pid;
+            info.usage_page = pages[pi];
+            info.usage = 0x0002u;
+            info.input_len = 17u;
+            info.output_len = 17u;
+            const proto_entry_t *e = first_matching_entry_two_pass(&info);
+            if (info.vid == 0x373Bu && info.usage_page == 0xFF02u) {
+                ASSERT_TRUE(e == NULL);
+                continue;
+            }
+            ASSERT_TRUE(e != NULL);
+            if (!e) continue;
+            ASSERT_TRUE(strcmp(e->brand, "ATK/VXE") == 0);
+            ASSERT_EQ_INT(info.pid, octans_dec16(e->pid, 2u));
+            ASSERT_EQ_INT(pi ? TX_OUTPUT_INTR : TX_OUTPUT_REPORT, e->tx);
+            ASSERT_EQ_INT(0x08, octans_dec8(e->report_id, 5u));
+            int hits = 0;
+            for (size_t p = 0; p < g_protocols_count; ++p)
+                hits += octans_proto_matches_iface(&g_protocols[p], &info);
+            ASSERT_EQ_INT(1, hits);  /* no second query via a wireless wildcard */
+            ASSERT_EQ_INT((int)VAR_COMPX_A_OUTPUT, (int)e->variant);
+            ASSERT_EQ_INT(cases[i].wired ? OCTANS_CONN_WIRED : OCTANS_CONN_DONGLE_24G, (int)e->conn);
+            ASSERT_EQ_INT(cases[i].wired, (e->flags & PROTO_F_WIRED) != 0);
+            info.is_bluetooth = 1;
+            ASSERT_TRUE(!first_matching_entry_two_pass(&info));
+            info.is_bluetooth = 0;
+            info.is_system_exclusive = 1;
+            ASSERT_TRUE(!first_matching_entry_two_pass(&info));
+            info.is_system_exclusive = 0;
+            info.usage = 1;
+            ASSERT_TRUE(!first_matching_entry_two_pass(&info));
+            info.usage = 2;
+            info.input_len = 0;
+            ASSERT_TRUE(!first_matching_entry_two_pass(&info));
+            info.input_len = info.output_len = 0;
+            info.feature_len = 8;
+            ASSERT_TRUE(!first_matching_entry_two_pass(&info));
+            info.feature_len = 0;
+            info.input_len = info.output_len = 20;
+            ASSERT_TRUE(!first_matching_entry_two_pass(&info));
+            info.input_len = info.output_len = 64;
+            ASSERT_TRUE(!first_matching_entry_two_pass(&info));
+        }
+    }
+
+    /* Shared ODM neighbours retain their original transports and identities. */
+    static const struct { uint16_t vid, pid, page, size; const char *brand; } neighbours[] = {
+        {0x3554, 0xF512, 0xFF02, 17, "Kysona"},
+        {0x3554, 0xF5F6, 0xFF02, 17, "Scyrox"},
+        {0x25A7, 0xFA7C, 0xFF02, 17, "Pulsar"},
+        {0x373B, 0x1147, 0xFFA0, 64, "ATK"},
+    };
+    for (size_t i = 0; i < sizeof(neighbours) / sizeof(neighbours[0]); ++i) {
+        octans_hid_info_t info = {0};
+        info.vid = neighbours[i].vid; info.pid = neighbours[i].pid;
+        info.usage_page = neighbours[i].page; info.usage = 2;
+        info.input_len = info.output_len = neighbours[i].size;
+        const proto_entry_t *e = first_matching_entry_two_pass(&info);
+        ASSERT_TRUE(e && !strcmp(e->brand, neighbours[i].brand));
+    }
+
+    /* 2. Switch from 2.4G dongle (3554:F58A, generic receiver name) to wired USB (3554:F58C)
+     * must stay ONE card, update to Wired + Charging, keep alias and upgrade name. */
+    octans_merge_state_t m = {0};
+    octans_device_view_t views[4] = {0};
+    octans_proto_reading_t rx;
+    octans_reading_init(&rx);
+    rx.valid = 1; rx.vid = 0x3554u; rx.pid = 0xF58Au;
+    rx.kind = OCTANS_DEV_MOUSE; rx.conn = OCTANS_CONN_DONGLE_24G;
+    rx.battery_percent = 74; rx.power_state = OCTANS_PWR_DISCHARGING;
+    wcscpy(rx.brand, L"ATK/VXE");
+    wcscpy(rx.name, L"Mouse 1K Dongle");
+    strcpy(rx.stable_id, "3554:rx_f58a");
+    octans_merge_apply(&m, &rx, 1, 1000);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&m, views, 4));
+    ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, (int)views[0].conn);
+    ASSERT_EQ_INT(0, octans_merge_set_alias(&m, views[0].id, L"My R1 Pro"));
+
+    octans_proto_reading_t usb;
+    octans_reading_init(&usb);
+    usb.valid = 1; usb.vid = 0x3554u; usb.pid = 0xF58Cu;
+    usb.kind = OCTANS_DEV_MOUSE; usb.conn = OCTANS_CONN_WIRED;
+    usb.battery_percent = 75; usb.power_state = OCTANS_PWR_CHARGING;
+    wcscpy(usb.brand, L"ATK/VXE");
+    wcscpy(usb.name, L"VXE R1 PRO");
+    strcpy(usb.stable_id, "3554:usb_f58c");
+    octans_merge_apply(&m, &usb, 1, 16000);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&m, views, 4));
+    ASSERT_EQ_INT(OCTANS_CONN_WIRED, (int)views[0].conn);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, (int)views[0].power_state);
+    ASSERT_EQ_INT(75, views[0].battery_percent);
+    ASSERT_TRUE(wcscmp(views[0].brand, L"ATK/VXE") == 0);
+    ASSERT_TRUE(wcscmp(views[0].name, L"My R1 Pro") == 0);
+
+    /* 3. Simultaneous 2.4G dongle + wired USB charging must merge into ONE card preferring 2.4G. */
+    octans_proto_reading_t both[2] = {rx, usb};
+    octans_merge_apply(&m, both, 2, 31000);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&m, views, 4));
+    ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, (int)views[0].conn);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, (int)views[0].power_state);
+    ASSERT_TRUE(wcscmp(views[0].name, L"My R1 Pro") == 0);
+
+    /* 4. Cross-VID pair (373B:1085 2.4G + 3554:F58F Wired SE+) merges cleanly. */
+    octans_merge_state_t m2 = {0};
+    octans_proto_reading_t se_rx = rx, se_usb = usb;
+    se_rx.vid = 0x373Bu; se_rx.pid = 0x1085u; wcscpy(se_rx.name, L"VXE R1 Wireless"); strcpy(se_rx.stable_id, "373b:rx_1085");
+    se_usb.vid = 0x3554u; se_usb.pid = 0xF58Fu; wcscpy(se_usb.name, L"VXE R1 SE+"); strcpy(se_usb.stable_id, "3554:usb_f58f");
+    octans_proto_reading_t se_both[2] = {se_rx, se_usb};
+    octans_merge_apply(&m2, se_both, 2, 1000);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&m2, views, 4));
+    ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, (int)views[0].conn);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, (int)views[0].power_state);
+    ASSERT_TRUE(wcscmp(views[0].name, L"VXE R1 SE+") == 0);
+
+    /* 5. Two distinct named models (VXE R1 Pro 2.4G vs VXE R1 SE+ Wired) must NOT falsely merge. */
+    octans_merge_state_t m3 = {0};
+    octans_proto_reading_t pro_rx = rx, se_only = se_usb;
+    wcscpy(pro_rx.name, L"VXE R1 PRO");
+    octans_proto_reading_t distinct[2] = {pro_rx, se_only};
+    octans_merge_apply(&m3, distinct, 2, 1000);
+    ASSERT_EQ_INT(2, (int)octans_merge_export(&m3, views, 4));
+    octans_merge_init(&m3);
+    wcscpy(distinct[0].name, L"VXE R1 PRO Receiver");
+    octans_merge_apply(&m3, distinct, 2, 1000);
+    ASSERT_EQ_INT(2, (int)octans_merge_export(&m3, views, 4));
+
+    /* Start on USB, alternate enumeration order, unplug and reconnect. */
+    octans_merge_init(&m);
+    octans_merge_apply(&m, &usb, 1, 1000);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&m, views, 4));
+    char original[64];
+    strcpy(original, views[0].id);
+    octans_merge_set_alias(&m, original, L"Desk");
+    octans_proto_reading_t reversed[] = {usb, rx};
+    reversed[0].power_state = OCTANS_PWR_FULL;
+    reversed[0].battery_percent = 100;
+    for (int i = 0; i < 6; ++i) {
+        octans_merge_apply(&m, i % 2 ? both : reversed, 2, 2000 + i * 1000);
+        ASSERT_EQ_INT(1, (int)octans_merge_export(&m, views, 4));
+        ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, views[0].conn);
+        ASSERT_EQ_INT(rx.pid, views[0].pid);
+        ASSERT_EQ_INT(i % 2 ? 75 : 100, views[0].battery_percent);
+        ASSERT_EQ_INT(i % 2 ? OCTANS_PWR_CHARGING : OCTANS_PWR_FULL, views[0].power_state);
+        ASSERT_TRUE(!strcmp(original, views[0].id) && !wcscmp(L"Desk", views[0].name));
+    }
+    octans_merge_apply(&m, &rx, 1, 9000);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&m, views, 4));
+    ASSERT_TRUE(!strcmp(original, views[0].id) && !wcscmp(L"Desk", views[0].name));
+    ASSERT_EQ_INT(74, views[0].battery_percent);
+    both[0].valid = 0;
+    both[0].offline = 1;
+    octans_merge_apply(&m, both, 2, 10000);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&m, views, 4));
+    ASSERT_EQ_INT(OCTANS_CONN_WIRED, views[0].conn);
+    ASSERT_TRUE(!strcmp(original, views[0].id) && !wcscmp(L"Desk", views[0].name));
+
+    /* Two identical receiver names, swapped order. A third ambiguous USB
+     * reading must not replace either receiver's battery or alias. */
+    octans_merge_init(&m);
+    octans_proto_reading_t group[] = {rx, rx, usb};
+    strcpy(group[1].stable_id, "3554:second");
+    group[1].battery_percent = 17;
+    octans_merge_apply(&m, group, 2, 1000);
+    ASSERT_EQ_INT(2, (int)octans_merge_export(&m, views, 4));
+    for (int i = 0; i < 2; ++i)
+        octans_merge_set_alias(&m, views[i].id, views[i].battery_percent == 17 ? L"B" : L"A");
+    group[0] = group[1];
+    group[1] = rx;
+    octans_merge_apply(&m, group, 3, 2000);
+    ASSERT_EQ_INT(3, (int)octans_merge_export(&m, views, 4));
+    int correct = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (!wcscmp(views[i].name, L"A") && views[i].battery_percent == 74) correct |= 1;
+        if (!wcscmp(views[i].name, L"B") && views[i].battery_percent == 17) correct |= 2;
+        if (views[i].conn == OCTANS_CONN_WIRED && views[i].battery_percent == 75) correct |= 4;
+    }
+    ASSERT_EQ_INT(7, correct);
+
+    /* A generic dongle label cannot bridge the R1 and Dragonfly F1 lines. */
+    octans_merge_init(&m);
+    group[0] = rx;
+    group[1] = usb;
+    group[1].pid = 0xF502;
+    wcscpy(group[1].name, L"ATK Dragonfly F1 PRO");
+    octans_merge_apply(&m, group, 2, 1000);
+    ASSERT_EQ_INT(2, (int)octans_merge_export(&m, views, 4));
+    octans_merge_init(&m);
+    group[0].pid = 0xF505;
+    wcscpy(group[0].name, L"Mouse 4K Dongle");
+    octans_merge_apply(&m, group, 2, 1000);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&m, views, 4));
+    ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, views[0].conn);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, views[0].power_state);
+}
+
+extern int octans_autostart_xml_escape(const wchar_t *, wchar_t *, size_t);
+extern int octans_autostart_task_matches(const wchar_t *, const wchar_t *, const wchar_t *, const wchar_t *);
+
+static void test_autostart_xml(void) {
+    wchar_t dir[64], exe[80];
+    ASSERT_TRUE(!octans_autostart_xml_escape(L"&", dir, 5));
+    ASSERT_TRUE(octans_autostart_xml_escape(L"C:\\中文 & A's", dir, 64));
+    ASSERT_TRUE(!wcscmp(dir, L"C:\\中文 &amp; A's"));
+    ASSERT_TRUE(octans_autostart_xml_escape(L"C:\\中文 & A's\\Octans.exe", exe, 80));
+    wchar_t xml[] =
+        L"<LogonTrigger><Enabled>true</Enabled><UserId>S-1-2</UserId></LogonTrigger>"
+        L"<Principal id=\"Author\"><UserId>S-1-2</UserId><LogonType>InteractiveToken</LogonType></Principal>"
+        L"<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"
+        L"<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"
+        L"<ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>5</Priority>"
+        L"<Command>C:\\中文 &amp; A's\\Octans.exe</Command><Arguments>--silent</Arguments>"
+        L"<WorkingDirectory>C:\\中文 &amp; A's</WorkingDirectory>";
+    ASSERT_TRUE(octans_autostart_task_matches(xml, L"S-1-2", exe, dir));
+    ASSERT_TRUE(!octans_autostart_task_matches(xml, L"S-1-2", L"D:\\Octans.exe", dir));
+    ASSERT_TRUE(!octans_autostart_task_matches(xml, L"S-1-2", exe, L"C:\\"));
+    ASSERT_TRUE(!octans_autostart_task_matches(xml, L"S-1-20", exe, dir));
+    wchar_t *priority = wcsstr(xml, L"<Priority>5") + 10;
+    *priority = L'7';
+    ASSERT_TRUE(!octans_autostart_task_matches(xml, L"S-1-2", exe, dir));
+    *priority = L'5';
+    wchar_t *off = wcsstr(xml, L"true</Enabled>");
+    /* Replace the enable flag in a separate buffer with room for the extra character. */
+    wchar_t disabled[sizeof(xml) / sizeof(*xml) + 1];
+    wmemcpy(disabled, xml, off - xml);
+    wcscpy(disabled + (off - xml), L"false");
+    wcscat(disabled, off + 4);
+    ASSERT_TRUE(!octans_autostart_task_matches(disabled, L"S-1-2", exe, dir));
+}
+
 int main(void) {
+    test_autostart_xml();
     test_isolated_receivers();
     test_power_pause_and_receiver_policy();
     test_vgn_v4();
@@ -12685,6 +12939,7 @@ int main(void) {
     test_xiberia_f016();
     test_darmoshark_ff30();
     test_rainy75_bus_merge();
+    test_vxe_r1_wireless_wired_and_merge();
 
     printf("test_engine: %d/%d assertions passed\n",
            g_tests_run - g_tests_failed, g_tests_run);

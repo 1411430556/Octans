@@ -57,10 +57,6 @@ Name: "{autoprograms}\Octans\{cm:DiagnosticsShortcut}"; Filename: "{app}\Octans.
 Name: "{autoprograms}\Octans\{cm:UninstallShortcut}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Octans"; Filename: "{app}\Octans.exe"; Tasks: desktopicon
 
-[Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Octans"; ValueData: """{app}\Octans.exe"" --silent"; Flags: uninsdeletevalue; Check: ShouldAutostart
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "Octans"; Flags: deletevalue; Check: not ShouldAutostart
-
 [INI]
 Filename: "{userappdata}\Octans\config.ini"; Section: "General"; Key: "AutostartInitialized"; String: "1"
 
@@ -73,7 +69,7 @@ const
   WM_CLOSE_MSG = $0010;
 
 var
-  HadStartupPreference, WasStartupEnabled: Boolean;
+  HadStartupPreference, WasStartupEnabled, StartupUnknown: Boolean;
   VersionChecked, VersionMatched: Boolean;
 
 function InstalledVersionOK(): Boolean;
@@ -109,21 +105,25 @@ begin
                       ExpandConstant('{userappdata}\Octans\config.ini')) = 1;
 end;
 
-function StartupEnabled(): Boolean;
-begin
-  Result := RegValueExists(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Octans');
-end;
-
 procedure InitializeWizard();
+var
+  Code: Integer;
 begin
-  { A user can change this in Octans after the previous installation. }
   HadStartupPreference := HasStartupPreference();
-  WasStartupEnabled := StartupEnabled();
-  if HadStartupPreference then
+  if not HadStartupPreference then Exit;
+  { Query the bundled build, even when upgrading a version without this switch. }
+  ExtractTemporaryFile('Octans.exe');
+  StartupUnknown := True;
+  if Exec(ExpandConstant('{tmp}\Octans.exe'), '--startup-state', '', SW_HIDE,
+          ewWaitUntilTerminated, Code) then
   begin
-    if WasStartupEnabled then WizardSelectTasks('autostart')
-    else WizardSelectTasks('!autostart');
+    StartupUnknown := (Code <> 10) and (Code <> 11);
+    WasStartupEnabled := Code = 11;
   end;
+  if StartupUnknown then
+    Log('Startup state unavailable. Leaving existing startup entries untouched.')
+  else if WasStartupEnabled then WizardSelectTasks('autostart')
+  else WizardSelectTasks('!autostart');
 end;
 
 function ShouldAutostart(): Boolean;
@@ -192,10 +192,29 @@ begin
   Result := True;
 end;
 
+procedure ConfigureStartup(Enable: Boolean);
+var
+  Args: String;
+  Code: Integer;
+begin
+  if Enable then Args := '--startup-enable' else Args := '--startup-disable';
+  if not Exec(ExpandConstant('{app}\Octans.exe'), Args, '', SW_HIDE, ewWaitUntilTerminated, Code)
+     or (Code <> 0) then
+  begin
+    Log('Could not synchronize Octans startup entries.');
+    SuppressibleMsgBox('无法完成开机自启设置，请检查任务计划程序和当前用户权限。', mbError, MB_OK, IDOK);
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    if not StartupUnknown and InstalledVersionOK() then ConfigureStartup(ShouldAutostart());
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
+  if CurUninstallStep = usUninstall then ConfigureStartup(False);
   if CurUninstallStep = usPostUninstall then
-  begin
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Octans');
-  end;
 end;

@@ -43,6 +43,7 @@ struct Span {
  * span still fits entirely inside the new one. */
 struct SpanHistory {
     ULONGLONG last_good = 0;
+    ULONGLONG miss_since = 0;
     LONG pending = 0;
     bool waiting = false;
 };
@@ -52,8 +53,11 @@ static constexpr Span FilterSpan(SpanHistory &h, Span old, Span next, bool measu
     if (!same_layout) h = {};
     if (!measured) {
         h.waiting = false;
-        return h.last_good && now - h.last_good <= 3000 ? old : Span{};
+        if (!h.last_good) return Span{};
+        if (!h.miss_since) h.miss_since = now;
+        return now - h.miss_since < 3000 ? old : Span{};
     }
+    h.miss_since = 0;
     const bool expanding = same_layout && old.end > old.first &&
         next.first <= old.first && next.end - old.end >= 16;
     const bool defer = expanding && (!h.waiting || h.pending != next.end);
@@ -66,14 +70,16 @@ static constexpr Span FilterSpan(SpanHistory &h, Span old, Span next, bool measu
 static constexpr bool CheckSpanFilter() {
     SpanHistory h = {};
     Span a = FilterSpan(h, {}, {-120, -20}, true, false, 10);
-    if (FilterSpan(h, a, {}, false, true, 760).end != -20 ||
-        FilterSpan(h, a, {}, false, true, 3011).end != 0) return false;
-    if (FilterSpan(h, a, {-120, 10}, true, true, 3100).end != -20 ||
-        FilterSpan(h, a, {-120, 10}, true, true, 3850).end != 10) return false;
-    if (FilterSpan(h, a, {-120, -60}, true, true, 3900).end != -60 ||
-        FilterSpan(h, a, {}, true, true, 4000).end != 0) return false;
-    FilterSpan(h, {}, a, true, false, 4100);
-    return FilterSpan(h, a, {}, false, false, 4200).end == 0;
+    // Single transient miss even after a long quiet interval must keep the cached span.
+    if (FilterSpan(h, a, {}, false, true, 20000).end != -20 ||
+        FilterSpan(h, a, {}, false, true, 22999).end != -20 ||
+        FilterSpan(h, a, {}, false, true, 23000).end != 0) return false;
+    if (FilterSpan(h, a, {-120, 10}, true, true, 23100).end != -20 ||
+        FilterSpan(h, a, {-120, 10}, true, true, 23850).end != 10) return false;
+    if (FilterSpan(h, a, {-120, -60}, true, true, 23900).end != -60 ||
+        FilterSpan(h, a, {}, true, true, 24000).end != 0) return false;
+    FilterSpan(h, {}, a, true, false, 24100);
+    return FilterSpan(h, a, {}, false, false, 24200).end == 0;
 }
 static_assert(CheckSpanFilter());
 
@@ -178,6 +184,8 @@ struct TaskbarWidget {
     HWND tip_window = nullptr;
     HWND tracked_bar = nullptr;
     HWND owner_bar = nullptr;
+    ULONGLONG retry_order_ms = 0;
+    HWINEVENTHOOK layout_hook = nullptr;
     HWINEVENTHOOK fg_hook = nullptr;
     bool host_timer_active = false;
     bool shutting_down = false;
@@ -240,11 +248,19 @@ struct TaskbarWidget {
     uint64_t probe_res_gen = 0;
     bool probe_res_valid = false;
     bool probe_res_measured = false;
+    bool probe_res_popup = false;
     TaskbarGaps probe_res_gaps = {};
     Span probe_res_space = {};
     HWND probe_res_bar = nullptr;
     RECT probe_res_bar_rect = {};
     bool probe_res_vertical = false;
+
+    ULONGLONG last_probe_req_ms = 0;
+    ULONGLONG last_activity_ms = 0;
+    bool probe_fg_dirty = false;
+    bool cleanup_pending = false;
+    ULONGLONG last_cleanup_ms = 0;
+    RECT tray_rect = {};
 
     ComPtr<ID2D1Factory> factory;
     ComPtr<IDWriteFactory> dwrite;
@@ -526,7 +542,9 @@ static DWORD WINAPI TaskbarProbeThreadProc(LPVOID ctx) {
         AccessibleObjectFromWindowFn acc_fn = nullptr;
 
         for (;;) {
-            WaitForSingleObject(widget.probe_event, INFINITE);
+            // Keep the client across the 30 s fallback. Per-query UIA elements and
+            // caches are local to ReadTaskbarControls and already released.
+            if (WaitForSingleObject(widget.probe_event, INFINITE) != WAIT_OBJECT_0) break;
 
             HWND bar = nullptr;
             RECT bar_rect = {};
@@ -579,16 +597,21 @@ static DWORD WINAPI TaskbarProbeThreadProc(LPVOID ctx) {
             bool post = false;
             AcquireSRWLockExclusive(&widget.probe_lock);
             widget.probe_in_flight = false;
-            if (!popup && !widget.probe_stop && gen == widget.probe_req_gen) {
-                widget.probe_res_gen = gen;
-                widget.probe_res_space = space;
-                widget.probe_res_measured = measured;
-                widget.probe_res_gaps = gaps;
-                widget.probe_res_bar = bar;
-                widget.probe_res_bar_rect = bar_rect;
-                widget.probe_res_vertical = vertical;
-                widget.probe_res_valid = true;
-                post = (host_hwnd != nullptr);
+            if (!widget.probe_stop && gen == widget.probe_req_gen) {
+                if (popup) {
+                    widget.probe_res_popup = true;
+                } else {
+                    widget.probe_res_popup = false;
+                    widget.probe_res_gen = gen;
+                    widget.probe_res_space = space;
+                    widget.probe_res_measured = measured;
+                    widget.probe_res_gaps = gaps;
+                    widget.probe_res_bar = bar;
+                    widget.probe_res_bar_rect = bar_rect;
+                    widget.probe_res_vertical = vertical;
+                    widget.probe_res_valid = true;
+                    post = (host_hwnd != nullptr);
+                }
             }
             bool more = (!widget.probe_stop && widget.probe_pending);
             ReleaseSRWLockExclusive(&widget.probe_lock);
@@ -613,9 +636,9 @@ static DWORD WINAPI TaskbarProbeThreadProc(LPVOID ctx) {
     return 0;
 }
 
-static void RequestAsyncProbe(TaskbarWidget &widget, HWND bar,
+static bool RequestAsyncProbe(TaskbarWidget &widget, HWND bar,
                               const RECT &bar_rect, bool vertical) {
-    if (!bar) return;
+    if (!bar) return false;
 
     if (widget.probe_thread) {
         if (WaitForSingleObject(widget.probe_thread, 0) == WAIT_OBJECT_0) {
@@ -626,7 +649,7 @@ static void RequestAsyncProbe(TaskbarWidget &widget, HWND bar,
 
     if (!widget.probe_event) {
         widget.probe_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        if (!widget.probe_event) return;
+        if (!widget.probe_event) return false;
     }
 
     if (!widget.probe_thread) {
@@ -636,7 +659,7 @@ static void RequestAsyncProbe(TaskbarWidget &widget, HWND bar,
         widget.probe_in_flight = false;
         ReleaseSRWLockExclusive(&widget.probe_lock);
         widget.probe_thread = CreateThread(nullptr, 0, TaskbarProbeThreadProc, &widget, 0, nullptr);
-        if (!widget.probe_thread) return;
+        if (!widget.probe_thread) return false;
     }
 
     bool signal = false;
@@ -650,6 +673,7 @@ static void RequestAsyncProbe(TaskbarWidget &widget, HWND bar,
             widget.probe_bar = bar;
             widget.probe_bar_rect = bar_rect;
             widget.probe_vertical = vertical;
+            widget.probe_res_popup = false;
             widget.probe_req_gen++;
             widget.probe_pending = true;
             signal = true;
@@ -658,8 +682,10 @@ static void RequestAsyncProbe(TaskbarWidget &widget, HWND bar,
     ReleaseSRWLockExclusive(&widget.probe_lock);
 
     if (signal) {
+        widget.last_probe_req_ms = GetTickCount64();
         SetEvent(widget.probe_event);
     }
+    return signal;
 }
 
 static void StopProbeWorker(TaskbarWidget &widget) {
@@ -667,6 +693,7 @@ static void StopProbeWorker(TaskbarWidget &widget) {
     widget.probe_stop = true;
     widget.probe_pending = false;
     widget.probe_res_valid = false;
+    widget.probe_res_popup = false;
     widget.probe_req_gen++;
     ReleaseSRWLockExclusive(&widget.probe_lock);
 
@@ -707,6 +734,7 @@ static void SetHostRefreshTimer(TaskbarWidget &widget, bool enable) {
 }
 
 static bool EnsureRenderResources(TaskbarWidget &widget) {
+    widget.cleanup_pending = true;
     if (!widget.factory && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,
         __uuidof(ID2D1Factory), nullptr, widget.factory.PutVoid()))) return false;
     if (!widget.dwrite && FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
@@ -1240,18 +1268,17 @@ static bool GetWindowVisibleRect(HWND hwnd, RECT *out) {
     return GetWindowRect(hwnd, out) != FALSE;
 }
 
-struct FullscreenEnumCtx {
+struct FullscreenContext {
     HWND bar;
     HWND self;
     HWND tip;
     DWORD own_pid;
     RECT monitor_rect;
-    bool covered;
 };
 
 static bool IsWindowAbove(HWND top, HWND bottom) {
     HWND cur = GetWindow(bottom, GW_HWNDPREV);
-    for (int steps = 0; cur && steps < 256; ++steps) {
+    for (int steps = 0; cur && steps < 4096; ++steps) {
         if (cur == top) return true;
         cur = GetWindow(cur, GW_HWNDPREV);
     }
@@ -1272,7 +1299,7 @@ static_assert(CoversMonitorRect({-1918, 2, -2, 1078}, {-1920, 0, 0, 1080}));
 static_assert(!CoversMonitorRect({-1920, 0, 0, 1080}, {0, 0, 1920, 1080}));
 static_assert(!CoversMonitorRect({0, 0, 1920, 1032}, {0, 0, 1920, 1080}));
 
-static bool IsFullscreenCandidate(HWND hwnd, const FullscreenEnumCtx &ctx, bool require_above_bar) {
+static bool IsFullscreenCandidate(HWND hwnd, const FullscreenContext &ctx) {
     if (!hwnd || hwnd == ctx.bar || hwnd == ctx.self || hwnd == ctx.tip ||
         hwnd == GetShellWindow()) {
         return false;
@@ -1303,33 +1330,22 @@ static bool IsFullscreenCandidate(HWND hwnd, const FullscreenEnumCtx &ctx, bool 
     if (!GetWindowVisibleRect(hwnd, &rect) || !CoversMonitorRect(rect, ctx.monitor_rect)) {
         return false;
     }
-    if (require_above_bar && !IsWindowAbove(hwnd, ctx.bar)) return false;
     return true;
 }
 
-static BOOL CALLBACK FullscreenEnumProc(HWND hwnd, LPARAM lp) {
-    auto *ctx = reinterpret_cast<FullscreenEnumCtx *>(lp);
-    if (IsFullscreenCandidate(hwnd, *ctx, true)) {
-        ctx->covered = true;
-        return FALSE;
-    }
-    return TRUE;
-}
-
 static bool IsMonitorCoveredByFullscreen(TaskbarWidget &widget, HWND bar, const RECT &monitor_rect) {
-    FullscreenEnumCtx ctx = {};
+    FullscreenContext ctx = {};
     ctx.bar = bar;
     ctx.self = widget.window;
     ctx.tip = widget.tip_window;
     ctx.own_pid = GetCurrentProcessId();
     ctx.monitor_rect = monitor_rect;
-    ctx.covered = false;
 
     /* A fullscreen app does not have to sit above the topmost taskbar in
      * z-order. Check the foreground window and the window actually visible
      * at the monitor centre without that requirement. */
     HWND foreground = GetAncestor(GetForegroundWindow(), GA_ROOT);
-    if (IsFullscreenCandidate(foreground, ctx, false)) {
+    if (IsFullscreenCandidate(foreground, ctx)) {
         return true;
     }
     POINT center = {
@@ -1337,77 +1353,95 @@ static bool IsMonitorCoveredByFullscreen(TaskbarWidget &widget, HWND bar, const 
         (monitor_rect.top + monitor_rect.bottom) / 2
     };
     HWND top = GetAncestor(WindowFromPoint(center), GA_ROOT);
-    if (IsFullscreenCandidate(top, ctx, false)) {
+    if (top != foreground && IsFullscreenCandidate(top, ctx)) {
         return true;
     }
 
-    EnumWindows(FullscreenEnumProc, reinterpret_cast<LPARAM>(&ctx));
-    return ctx.covered;
-}
-
-static HWND FindInsertAfterTaskbar(TaskbarWidget &widget, HWND bar, HWND self) {
+    // The common case has only a handful of windows above the bar. Do
+    // not compare DPI-virtualized bounds with physical DWM coordinates.
     HWND cur = GetWindow(bar, GW_HWNDPREV);
-    for (int steps = 0; cur && steps < 256; ++steps) {
-        if (cur != self && cur != widget.tip_window && GetWindow(cur, GW_OWNER) != self) {
-            return (GetWindowLongPtrW(cur, GWL_EXSTYLE) & WS_EX_TOPMOST) ? cur : HWND_TOPMOST;
+    for (unsigned steps = 0; cur; ++steps) {
+        if (steps == 256 || !IsWindow(cur)) {
+            // Restart from the desktop on an interrupted or unusually long walk.
+            // Stop at this monitor's bar, ignoring ordinary windows below it.
+            struct Scan { FullscreenContext *ctx; bool covered; } scan{&ctx, false};
+            EnumWindows([](HWND hwnd, LPARAM param) -> BOOL {
+                auto &state = *reinterpret_cast<Scan *>(param);
+                if (hwnd == state.ctx->bar) return FALSE;
+                state.covered = IsFullscreenCandidate(hwnd, *state.ctx);
+                return !state.covered;
+            }, reinterpret_cast<LPARAM>(&scan));
+            return scan.covered;
         }
+        if (cur != top && cur != foreground && IsFullscreenCandidate(cur, ctx)) return true;
         cur = GetWindow(cur, GW_HWNDPREV);
     }
-    return HWND_TOPMOST;
+    return false;
+}
+
+static bool ShellPopupActive() {
+    GUITHREADINFO gui = {};
+    gui.cbSize = sizeof(gui);
+    if (GetGUIThreadInfo(0, &gui) &&
+        (gui.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE))) return true;
+    wchar_t cls[64] = {};
+    GetClassNameW(GetForegroundWindow(), cls, ARRAYSIZE(cls));
+    return !wcscmp(cls, L"Windows.UI.Core.CoreWindow") ||
+           !wcscmp(cls, L"XamlExplorerHostIslandWindow") ||
+           !wcscmp(cls, L"TaskListThumbnailWnd") || !wcscmp(cls, L"#32768");
 }
 
 static bool EnsureAboveTaskbar(TaskbarWidget &widget, HWND bar) {
-    if (!widget.window || !bar || !IsWindow(bar) || !IsWindowVisible(bar)) return false;
-    if (widget.hidden_by_fullscreen || !widget.has_layout) return false;
+    HWND window = widget.window;
+    if (!window || !bar || !IsWindow(bar) || !IsWindowVisible(bar) ||
+        widget.hidden_by_fullscreen || !widget.has_layout) return false;
 
-    // Start temporarily moves the taskbar and its owned popups out of
-    // the normal z-order. Enumerating siblings during this transition can
-    // miss the capsule. Forcing HWND_TOPMOST then breaks the next Win press.
-    if (widget.owner_bar != bar) {
+    const ULONGLONG now = GetTickCount64();
+    // Start temporarily hides the real GW_OWNER. Reassigning the very
+    // same owner during this transition can break the next Win key.
+    if (widget.owner_bar != bar && now >= widget.retry_order_ms && !ShellPopupActive()) {
         SetLastError(0);
-        if (SetWindowLongPtrW(widget.window, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(bar)) ||
+        if (SetWindowLongPtrW(window, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(bar)) ||
             GetLastError() == 0) widget.owner_bar = bar;
     }
-    if (widget.owner_bar == bar) {
-        if (!IsWindowVisible(widget.window)) ShowWindow(widget.window, SW_SHOWNOACTIVATE);
-        return IsWindowVisible(widget.window) != FALSE;
-    }
+    const UINT flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER;
+    if (!IsWindowVisible(window))
+        SetWindowPos(window, nullptr, 0, 0, 0, 0, flags | SWP_SHOWWINDOW | SWP_NOZORDER);
+    if (now < widget.retry_order_ms) return IsWindowVisible(window) != FALSE;
+    if (widget.owner_bar != bar) widget.retry_order_ms = now + 5000;
 
-    // Retain the standalone positioning fallback if Windows rejects ownership.
-    bool visible = IsWindowVisible(widget.window) != FALSE;
-    bool above = IsWindowAbove(widget.window, bar);
-    if (visible && above) return true;
-
-    UINT flags = SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
-    if (above) {
-        SetWindowPos(widget.window, nullptr, 0, 0, 0, 0, flags | SWP_NOZORDER);
-    } else {
-        HWND insert_after = FindInsertAfterTaskbar(widget, bar, widget.window);
-        SetWindowPos(widget.window, insert_after, 0, 0, 0, 0, flags);
+    // Start may temporarily take the two windows out of the same enumerable
+    // z-order. Missing our popup is not proof that the bar covers it.
+    if (!IsWindowAbove(window, bar) && !ShellPopupActive() && IsWindowAbove(bar, window)) {
+        HWND prev = GetWindow(bar, GW_HWNDPREV);
+        // Insert immediately below any shell preview, tooltip or menu. Only
+        // use TOPMOST if the bar itself heads the topmost list.
+        if (prev != window && (prev || (GetWindowLongPtrW(bar, GWL_EXSTYLE) & WS_EX_TOPMOST))) {
+            if (!SetWindowPos(window, prev ? prev : HWND_TOPMOST, 0, 0, 0, 0, flags) ||
+                !IsWindowAbove(window, bar)) widget.retry_order_ms = now + 5000;
+        }
     }
-
-    if (!IsWindowVisible(widget.window) || !IsWindowAbove(widget.window, bar)) {
-        SetWindowPos(widget.window, HWND_TOPMOST, 0, 0, 0, 0, flags);
-    }
-    return IsWindowVisible(widget.window) != FALSE;
+    return IsWindowVisible(window) != FALSE;
 }
 
-static void RefreshWidget(TaskbarWidget &widget, bool notify_availability_change, bool trigger_probe);
+static void RefreshWidget(TaskbarWidget &widget, bool notify_availability_change);
 
 static void HideForFullscreen(TaskbarWidget &widget) {
     if (widget.hidden_by_fullscreen) return;
     EndMotion(widget);
     widget.hidden_by_fullscreen = true;
-    widget.span_history = {};
+    widget.span_history.waiting = false;
+    widget.span_history.miss_since = 0;
     /* A probe started before entry can complete after exit. Discard its
      * generation so it cannot replace the last usable non-fullscreen span. */
     AcquireSRWLockExclusive(&widget.probe_lock);
     ++widget.probe_req_gen;
     widget.probe_pending = false;
     widget.probe_res_valid = false;
+    widget.probe_res_popup = false;
     ReleaseSRWLockExclusive(&widget.probe_lock);
     KillTimer(widget.window, kTimerTooltip);
-    widget.hover_index = -1;
+    widget.hover_index = widget.pressed_index = widget.rpressed_index = -1;
     HideCapsuleTooltip(widget);
     if (IsWindowVisible(widget.window)) ShowWindow(widget.window, SW_HIDE);
 }
@@ -1415,26 +1449,33 @@ static void HideForFullscreen(TaskbarWidget &widget) {
 static void CALLBACK TaskbarWinEventProc(
     HWINEVENTHOOK hook,
     DWORD event,
-    HWND,
-    LONG,
-    LONG,
-    DWORD,
-    DWORD
+    HWND hwnd, LONG object, LONG, DWORD, DWORD
 ) {
-    TaskbarWidget *target = nullptr;
-    for (auto *w : widgets) if (w && w->fg_hook == hook) target = w;
-    if (!target) return;
-    auto &widget = *target;
-    if (!widget.window || !widget.tracked_bar) return;
-    if (event == EVENT_SYSTEM_FOREGROUND) {
-        if (widget.hidden_by_fullscreen) {
-            RefreshWidget(widget, true, true);
-        } else if (IsMonitorCoveredByFullscreen(widget, widget.tracked_bar, widget.monitor_rect)) {
-            HideForFullscreen(widget);
-        } else if (widget.has_layout) {
-            EnsureAboveTaskbar(widget, widget.tracked_bar);
+    for (auto *w : widgets) {
+        if (!w || !w->window || !w->tracked_bar) continue;
+        if (hook == w->layout_hook) {
+            // Coalesce background app buttons and shell child changes on
+            // the host timer. Do not run UIA in the accessibility callback.
+            if (!hwnd || (object != OBJID_WINDOW && object != OBJID_CLIENT)) continue;
+            if (hwnd != w->tracked_bar && !IsChild(w->tracked_bar, hwnd) &&
+                (event == EVENT_OBJECT_REORDER || object != OBJID_WINDOW ||
+                 (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CHILD) ||
+                 (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) ||
+                 GetWindow(hwnd, GW_OWNER))) continue;
+            w->probe_fg_dirty = true;
+            w->last_activity_ms = GetTickCount64();
+        } else if (hook == w->fg_hook) {
+            w->last_activity_ms = GetTickCount64();
+            w->probe_fg_dirty = true;
+            RefreshWidget(*w, true);
         }
     }
+}
+
+static void RemoveBarHooks(TaskbarWidget &widget) {
+    if (widget.fg_hook) UnhookWinEvent(widget.fg_hook);
+    if (widget.layout_hook) UnhookWinEvent(widget.layout_hook);
+    widget.fg_hook = widget.layout_hook = nullptr;
 }
 
 static void EnsureBarHooks(TaskbarWidget &widget, HWND bar) {
@@ -1443,6 +1484,10 @@ static void EnsureBarHooks(TaskbarWidget &widget, HWND bar) {
             EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
             nullptr, TaskbarWinEventProc, 0, 0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    }
+    if (!widget.layout_hook) {
+        widget.layout_hook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_REORDER,
+            nullptr, TaskbarWinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     }
     widget.tracked_bar = bar;
 }
@@ -1453,6 +1498,7 @@ static void HideUnavailableWidget(TaskbarWidget &widget, bool prev_available, bo
     widget.has_layout = false;
     widget.hidden_by_fullscreen = false;
     widget.span_history = {};
+    widget.hover_index = widget.pressed_index = widget.rpressed_index = -1;
     HideCapsuleTooltip(widget);
     if (widget.window) {
         ShowWindow(widget.window, SW_HIDE);
@@ -1462,7 +1508,18 @@ static void HideUnavailableWidget(TaskbarWidget &widget, bool prev_available, bo
     }
 }
 
-static void RefreshWidget(TaskbarWidget &widget, bool notify_availability_change, bool trigger_probe) {
+static constexpr ULONGLONG ProbeDelay(bool retry, bool changed, bool active, ULONGLONG quiet_ms) {
+    if (retry) return 750;
+    if (changed) return 1000;
+    return active || quiet_ms < 30000 ? 3000 : 30000;
+}
+static_assert(ProbeDelay(true, true, false, 60000) == 750);
+static_assert(ProbeDelay(false, true, false, 60000) == 1000);
+static_assert(ProbeDelay(false, false, true, 60000) == 3000);
+static_assert(ProbeDelay(false, false, false, 29999) == 3000);
+static_assert(ProbeDelay(false, false, false, 30000) == 30000);
+
+static void RefreshWidget(TaskbarWidget &widget, bool notify_availability_change) {
     bool prev_available = widget.available;
     MONITORINFOEXW monitor = {};
     HWND bar = FindSelectedTaskbar(widget, monitor);
@@ -1474,10 +1531,12 @@ static void RefreshWidget(TaskbarWidget &widget, bool notify_availability_change
         HideForFullscreen(widget);
         return;
     }
-    if (widget.hidden_by_fullscreen) {
+    const bool restoring = widget.hidden_by_fullscreen;
+    if (restoring) {
         /* Restore cached geometry immediately. Let the next regular tick
          * sample the settled shell unless the display geometry changed. */
-        trigger_probe = false;
+        widget.last_activity_ms = GetTickCount64();
+        widget.probe_fg_dirty = true;
         widget.hidden_by_fullscreen = false;
     }
     RECT bar_rect = {};
@@ -1508,14 +1567,40 @@ static void RefreshWidget(TaskbarWidget &widget, bool notify_availability_change
         widget.cached_space_valid = false;
         cached_matches = false;
     }
-    if (trigger_probe || !cached_matches) {
-        RequestAsyncProbe(widget, bar, bar_rect, vertical);
+
+    const ULONGLONG now = GetTickCount64();
+    RECT tray = {};
+    if (HWND child = FindWindowExW(bar, nullptr, L"TrayNotifyWnd", nullptr))
+        GetWindowRect(child, &tray);
+    if (!EqualRect(&tray, &widget.tray_rect)) {
+        widget.tray_rect = tray;
+        widget.probe_fg_dirty = true;
+        widget.last_activity_ms = now;
+    }
+    if (!cached_matches) widget.last_activity_ms = now;
+    AcquireSRWLockShared(&widget.probe_lock);
+    const bool popup = widget.probe_res_popup;
+    ReleaseSRWLockShared(&widget.probe_lock);
+
+    const ULONGLONG quiet = now - widget.last_activity_ms;
+    const bool retry = popup || widget.span_history.waiting || widget.span_history.miss_since ||
+                       (!widget.has_layout && quiet < 3000);
+    const bool active = GetState().active_settings_hwnd || !widget.layout_hook ||
+                        !widget.fg_hook || !widget.has_layout;
+    const auto delay = ProbeDelay(retry, widget.probe_fg_dirty, active, quiet);
+    if ((!cached_matches || (!restoring && now - widget.last_probe_req_ms >= delay)) &&
+        RequestAsyncProbe(widget, bar, bar_rect, vertical)) {
+        widget.probe_fg_dirty = false;
     }
     if (!cached_matches) {
         HideUnavailableWidget(widget, prev_available, notify_availability_change);
         return;
     }
 
+    if (widget.motion_start && !widget.dirty && widget.preview_position < 0 && !widget.preset_changed) {
+        EnsureAboveTaskbar(widget, bar);
+        return;
+    }
     const int gap = MulDiv(4, dpi, 96);
     const unsigned before = VisibleMask(widget);
     const RECT bounds = PlaceCapsules(widget, vertical, dpi, thickness, gap);
@@ -1608,13 +1693,15 @@ static LRESULT CALLBACK WidgetWindowProc(HWND window, UINT msg, WPARAM wp, LPARA
                 widget.cached_space = {};
                 widget.cached_space_bar = nullptr;
                 widget.cached_space_bar_rect = {};
+                widget.retry_order_ms = widget.last_cleanup_ms = 0;
+                widget.last_probe_req_ms = 0;
+                widget.last_activity_ms = 0;
+                widget.probe_fg_dirty = false;
+                widget.cleanup_pending = false;
                 if (!widget.shutting_down) {
                     SetHostRefreshTimer(widget, false);
                     StopProbeWorker(widget);
-                    if (widget.fg_hook) {
-                        UnhookWinEvent(widget.fg_hook);
-                        widget.fg_hook = nullptr;
-                    }
+                    RemoveBarHooks(widget);
                     if (widget.tip_window) {
                         DestroyWindow(widget.tip_window);
                         widget.tip_window = nullptr;
@@ -1739,7 +1826,17 @@ static LRESULT CALLBACK WidgetWindowProc(HWND window, UINT msg, WPARAM wp, LPARA
 }
 
 void OnTaskbarRefreshTimer() {
-    for (auto *w : widgets) if (w && w->window) RefreshWidget(*w, true, true);
+    const auto now = GetTickCount64();
+    for (auto *w : widgets) if (w && w->window) {
+        RefreshWidget(*w, true);
+        if (w->cleanup_pending && now - w->last_cleanup_ms >= 10000 &&
+            !w->motion_start && !w->tip_visible && w->hover_index < 0 &&
+            !GetState().modal_open && !GetState().active_settings_hwnd) {
+            w->cleanup_pending = false;
+            w->last_cleanup_ms = now;
+            ScheduleIdleCleanup(1500u);
+        }
+    }
 }
 
 // The device slider excludes its neighbours. Global travel uses the combined
@@ -1806,7 +1903,7 @@ void PreviewTaskbarOption(int value, const char *id, unsigned field) {
         w->preview_value = value;
         w->dirty = true;
         if (field == DISP_GAP) {
-            if (w->cached_space_valid) RefreshWidget(*w, true, false);
+            if (w->cached_space_valid) RefreshWidget(*w, true);
         } else if (w->has_layout) RedrawWidgetNow(*w);
     }
 }
@@ -1825,24 +1922,50 @@ void PreviewTaskbarPosition(int position, const char *id) {
     for (auto *w : widgets) if (w && w->window) {
         strcpy(w->preview_id, id ? id : "");
         w->preview_position = position;
-        if (w->cached_space_valid) RefreshWidget(*w, true, false);
+        if (w->cached_space_valid) RefreshWidget(*w, true);
     }
+}
+
+static bool GapsEqual(const TaskbarGaps &a, const TaskbarGaps &b) {
+    if (a.count != b.count || a.apps.first != b.apps.first || a.apps.end != b.apps.end) return false;
+    for (size_t i = 0; i < a.count; ++i) {
+        if (a.items[i].first != b.items[i].first || a.items[i].end != b.items[i].end) return false;
+    }
+    return true;
 }
 
 static void ApplyProbe(TaskbarWidget &widget) {
     const auto &st = GetState();
     if (!widget.window) return;
     bool applied = false;
+    bool layout_inputs_changed = false;
     AcquireSRWLockExclusive(&widget.probe_lock);
     if (widget.probe_res_valid && widget.probe_res_gen == widget.probe_req_gen) {
-        const bool same = widget.has_layout && widget.cached_space_valid &&
+        const bool same = widget.cached_space_valid &&
             widget.cached_space_bar == widget.probe_res_bar &&
             widget.cached_space_vertical == widget.probe_res_vertical &&
             EqualRect(&widget.cached_space_bar_rect, &widget.probe_res_bar_rect);
+        const Span prev_space = widget.cached_space;
         widget.cached_space = FilterSpan(widget.span_history, widget.cached_space,
             widget.probe_res_space, widget.probe_res_measured, same, GetTickCount64());
-        if (widget.probe_res_measured) widget.cached_gaps = widget.probe_res_gaps;
-        else if (widget.cached_space.end <= widget.cached_space.first) widget.cached_gaps = {};
+        // PlaceCapsules uses the complete XAML gap list. Hold only the
+        // expanding gap, so contractions elsewhere still take effect now.
+        if (widget.span_history.waiting) {
+            auto &gaps = widget.probe_res_gaps;
+            for (size_t i = 0; i < gaps.count; ++i) {
+                auto &gap = gaps.items[i];
+                if (gap.first == widget.probe_res_space.first && gap.end == widget.probe_res_space.end)
+                    gap = prev_space;
+            }
+        }
+        const bool replace = widget.probe_res_measured;
+        const bool clear = !replace && widget.cached_space.end <= widget.cached_space.first;
+        layout_inputs_changed = !same || prev_space.first != widget.cached_space.first ||
+            prev_space.end != widget.cached_space.end ||
+            (replace && !GapsEqual(widget.cached_gaps, widget.probe_res_gaps)) ||
+            (clear && widget.cached_gaps.count);
+        if (replace && layout_inputs_changed) widget.cached_gaps = widget.probe_res_gaps;
+        else if (clear) widget.cached_gaps = {};
         widget.cached_space_bar = widget.probe_res_bar;
         widget.cached_space_bar_rect = widget.probe_res_bar_rect;
         widget.cached_space_vertical = widget.probe_res_vertical;
@@ -1853,7 +1976,13 @@ static void ApplyProbe(TaskbarWidget &widget) {
     ReleaseSRWLockExclusive(&widget.probe_lock);
 
     if (applied) {
-        RefreshWidget(widget, true, false);
+        widget.cleanup_pending = true;
+        if (layout_inputs_changed) {
+            widget.last_activity_ms = GetTickCount64();
+            if (widget.motion_start) EndMotion(widget);
+        }
+        if (layout_inputs_changed || !widget.has_layout || !widget.available || widget.dirty)
+            RefreshWidget(widget, true);
         if (st.active_settings_hwnd) InvalidateRect(st.active_settings_hwnd, nullptr, FALSE);
     }
 }
@@ -1867,10 +1996,7 @@ static void ShutdownWidget(TaskbarWidget &widget) {
     SetHostRefreshTimer(widget, false);
     StopProbeWorker(widget);
 
-    if (widget.fg_hook) {
-        UnhookWinEvent(widget.fg_hook);
-        widget.fg_hook = nullptr;
-    }
+    RemoveBarHooks(widget);
     widget.tracked_bar = nullptr;
 
     HideCapsuleTooltip(widget);
@@ -1897,6 +2023,10 @@ static void ShutdownWidget(TaskbarWidget &widget) {
     widget.cached_space = {};
     widget.cached_space_bar = nullptr;
     widget.cached_space_bar_rect = {};
+    widget.last_probe_req_ms = 0;
+    widget.last_activity_ms = 0;
+    widget.probe_fg_dirty = false;
+    widget.cleanup_pending = false;
     widget.preview_position = -1;
     widget.preview_field = 0;
     widget.cached_gaps = {};
@@ -2058,7 +2188,7 @@ static bool SyncWidget(TaskbarWidget &widget, const wchar_t *display,
 
     if (changed || widget.dirty || !widget.available) {
         widget.dirty = true;
-        RefreshWidget(widget, false, false);
+        RefreshWidget(widget, false);
     }
     if (tip_changed && widget.tip_visible && widget.tip_index >= 0 &&
         static_cast<size_t>(widget.tip_index) < widget.visible) {
@@ -2133,6 +2263,29 @@ static uint64_t suppress_until[2];
 static constexpr UINT_PTR kTrayHover = 10;
 static UINT hover_uid;
 static RECT hover_rect;
+
+bool TaskbarReleaseIdleResources(bool settled) {
+    if (drag.id[0]) return false;
+    for (auto *w : widgets) {
+        if (w && w->window && (w->motion_start || w->tip_visible || w->hover_index >= 0 ||
+            w->pressed_index >= 0 || w->rpressed_index >= 0 || w->preview_position >= 0 || w->preview_field)) {
+            w->cleanup_pending = true;
+            return false;
+        }
+    }
+    if (settled) return true;
+    for (auto *w : widgets) {
+        if (!w || !w->window) continue;
+        w->cleanup_pending = false;
+        w->last_cleanup_ms = GetTickCount64();
+        w->tip_fmt.Reset();
+        w->text.Reset();
+        w->bold.Reset();
+        w->dwrite.Reset();
+        w->factory.Reset();
+    }
+    return true;
+}
 
 static bool PrimaryDown() {
     return (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000) != 0;
