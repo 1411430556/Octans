@@ -35,8 +35,6 @@ struct Wizard {
     int step, pending, result, kind, link, hover, pressed, focus, seconds;
     bool standalone, rescan, editing, marked, fixed_link, removed, matched_once;
     int fallback;
-    ULONGLONG retry_at;
-    int retry_seconds;
     wchar_t target[128], message[128], digits[4];
     D2D1_RECT_F rect[End];
 
@@ -557,11 +555,6 @@ void Paint(HDC dc) {
                     ? L10n(L"重连后自动继续", L"Continues automatically once reconnected")
                     : L10n(L"插回后自动继续", L"Continues automatically once replugged");
             }
-            if (!busy && w.retry_at) {
-                swprintf(detail, ARRAYSIZE(detail), L10n(L"%d 秒后重试，未识别将自动全面诊断",
-                    L"Retry in %d s, then full scan if unmatched"), w.retry_seconds);
-                sub2 = detail;
-            }
             main = L10n(L"全面诊断", L"Full scan");
             if (w.matched_once) other = L10n(L"返回", L"Back");
             break;
@@ -678,7 +671,7 @@ void Paint(HDC dc) {
                  WithAlpha(sub, stage_e), w.center.Get());
         }
         if (sub2) {
-            bool notice = matching || !*w.message;
+            bool notice = !*w.message;
             float ma = notice ? stage_e : EaseOutCubic(w.mark_t) * stage_e;
             text(sub2, MakeRect(cardLeft + 12, headTop + 56.f, Right - 12, headTop + 76.f),
                  WithAlpha(notice ? sub : green, ma), w.segment.Get());
@@ -857,7 +850,6 @@ void Save() {
 
 void StartCapture(int mode) {
     auto j = w.job;
-    w.retry_at = 0;
     KillTimer(w.hwnd, TimerHotplug);
     w.rescan = false;
     w.removed = false;
@@ -903,12 +895,6 @@ void Tick() {
         Layout();
         return;
     }
-    if (!w.pending && w.step == Match && w.retry_at) {
-        auto now = GetTickCount64();
-        if (now >= w.retry_at) { Identify(DIAG_BROAD_TIMER); return; }
-        int left = int((w.retry_at - now + 999) / 1000);
-        if (w.retry_seconds != left) { w.retry_seconds = left; Repaint(); }
-    }
     if (!w.pending || Read(j->command)) return;
     int cmd = w.pending;
     if (cmd == CAP_BEGIN && seconds < 4) return;
@@ -923,15 +909,9 @@ void Tick() {
         if (j->arrived) { StartCapture(DIAG_BROAD_RECONNECT); return; }
         bool changed = false;
         if (j->removed && !w.removed) { w.removed = true; changed = true; }
-        // Hotplug notifications can be missing, duplicated or unrelated. Keep one deadline.
         if (!w.matched_once) {
             w.matched_once = true;
-            w.retry_seconds = 12;
-            w.retry_at = GetTickCount64() + w.retry_seconds * 1000;
             if (w.rescan) Layout();
-        } else if (GetTickCount64() >= w.retry_at) {
-            Identify(DIAG_BROAD_TIMER);
-            return;
         }
         if (w.rescan) { Identify(0, true); return; }
         if (was_silent) {
@@ -988,14 +968,13 @@ void Action(int id) {
     } else if (w.step == Match && skip) {
         KillTimer(w.hwnd, TimerHotplug);
         w.step = Pick;
-        w.retry_at = 0;
         w.rescan = false;
         w.removed = false;
         w.matched_once = false;
         BeginStage(-1.f);
         Layout();
     } else if (w.step == Match) {
-        StartCapture(DIAG_BROAD_MANUAL);
+        Identify(DIAG_BROAD_MANUAL);
     } else if (w.step == Pick) {
         j->selected = -3;
         j->removed = 0;
@@ -1138,7 +1117,7 @@ LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_DEVICECHANGE:
         if (wp == DBT_DEVNODES_CHANGED && w.step > Pick && w.step < Complete)
-            SetTimer(hwnd, TimerHotplug, 400, nullptr);
+            SetTimer(hwnd, TimerHotplug, w.step == Match ? 250 : 400, nullptr);
         return TRUE;
     case WM_TIMER:
         if (wp == TimerAnim) {
