@@ -17,15 +17,15 @@
   ·
   <b>English</b>
   ·
-  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.12/Octans-Setup-v2.1.12.exe"><b>Download (v2.1.12)</b></a>
+  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.13/Octans-Setup-v2.1.13.exe"><b>Download (v2.1.13)</b></a>
   ·
-  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.12/Octans-Setup-v2.1.12.exe">CN Mirror</a>
+  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.13/Octans-Setup-v2.1.13.exe">CN Mirror</a>
   ·
   <a href="#supported-brands--devices">Supported Devices</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.12/Octans-Setup-v2.1.12.exe"><img alt="Download v2.1.12" src="https://img.shields.io/badge/download-v2.1.12-E05D44"></a>
+  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.13/Octans-Setup-v2.1.13.exe"><img alt="Download v2.1.13" src="https://img.shields.io/badge/download-v2.1.13-E05D44"></a>
   <a href="https://github.com/s0ng1v/Octans/releases"><img alt="Total Downloads" src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/s0ng1v/Octans/badges/downloads-en.json"></a>
   <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-007EC6"></a>
   <img alt="Platform Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%2F11-007EC6">
@@ -50,30 +50,30 @@
 ## Highlights
 
 - **At-a-Glance Taskbar Battery**: Click any device card in the panel to pin it directly to the Windows system tray or render live battery capsules directly on the taskbar (with multi-monitor selection and a standalone taskbar-only mode).
-- **Ultra-Low Resource Footprint**: Uses **0% CPU** and **< 5 MB RAM** while sitting quietly in the tray, without loading GPU 3D drivers or browser runtimes. Panel buffers are released automatically when hidden, with zero telemetry (new installations check the public version at most once a day by default. Upgrades preserve your preference).
+- **Ultra-Low Resource Footprint**: Uses **0% CPU** and **< 5 MB RAM** while sitting quietly in the tray, without loading GPU 3D drivers or browser runtimes. Panel buffers are released automatically when hidden, with zero telemetry (automatic checks run at 24-hour intervals by default on new installations. Upgrades preserve your preference).
 - **Plug-and-Play**: Supports **110+ mainstream brands** of 2.4G wireless mice, keyboards, headsets, and gamepads, automatically tracking USB 2.4G receiver hot-plug events and Windows sleep/wake cycles with no vendor driver software required.
 
 ---
 
 ## Download & Install
 
-Download the installer **`Octans-Setup-v2.1.12.exe`** and double-click to install (supports silent startup at login and standard Windows uninstallation):
+Download the installer **`Octans-Setup-v2.1.13.exe`** and double-click to install (supports silent startup at login and standard Windows uninstallation):
 
 | Channel | Description | Link |
 |---|---|---|
-| **GitHub Releases (Recommended)** | Official global releases & version archive | [Download Octans-Setup-v2.1.12.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.12/Octans-Setup-v2.1.12.exe) · [Releases Page](https://github.com/s0ng1v/Octans/releases/latest) |
-| **CN Mirror (AtomGit)** | High-speed direct download in Mainland China without login | [Download Octans-Setup-v2.1.12.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.12/Octans-Setup-v2.1.12.exe) · [All Releases](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
+| **GitHub Releases (Recommended)** | Official global releases & version archive | [Download Octans-Setup-v2.1.13.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.13/Octans-Setup-v2.1.13.exe) · [Releases Page](https://github.com/s0ng1v/Octans/releases/latest) |
+| **CN Mirror (AtomGit)** | High-speed direct download in Mainland China without login | [Download Octans-Setup-v2.1.13.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.13/Octans-Setup-v2.1.13.exe) · [All Releases](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
 
-Installer **2.57 MiB** (2,690,222 bytes) · App **890 KiB** · CLI **298 KiB**.
+Installer **2.57 MiB** (2,691,685 bytes) · App **891.5 KiB** · CLI **298 KiB**.
 
 > **Tips**:
 > 1. If Windows hides the newly installed tray icon inside the `^` overflow menu, drag it out to the taskbar once to keep it permanently visible.
 > 2. Right-click a device card, tray icon, or taskbar indicator to rename the device or change its theme, icon, style, and size. Open **Device settings** for low-battery alerts, polling interval (15 seconds by default), and display location.
-> 3. Open **… → Global settings** in the top right of the panel to manage startup, update checks, and language. Selecting a global theme or polling interval applies just that setting to all devices. You can also check for updates in **About Octans**. Octans verifies SHA-256 before installation.
+> 3. Open **… → Global settings** in the top right of the panel to manage startup, update checks, and language. Selecting a global theme or polling interval applies just that setting to all devices. When you check for updates or click Update in **About Octans**, Octans checks AtomGit and GitHub for the newest verifiable stable release. It verifies the SHA-256 checksum before installation and checks the installed app version before relaunching.
 > 4. Place the taskbar indicator at either edge or on either side of the app icons. Customize its position, background opacity, corner radius, and battery digits. With the percentage visible, drag **Icon gap** in global or device settings for a live preview. Nebula icons can match the theme or stay white.
 > 5. In **Global settings → AI device setup**, enter each device’s brand, model and connection. Follow the guided diagnostics for each device. Review the raw reports, then choose **Copy prompt** to copy the complete reports for your coding agent.
 > 6. In **Settings → Support ticket**, device requests and bug reports use the same read-only diagnostics. Suggestions need no report. Nothing is uploaded automatically. Paste the report or attach the full .txt file on GitHub and review it before submitting.
-> 7. For standalone diagnostics, open **Octans 设备诊断 (Diagnostics)** from the Start menu or double-click `Octans-Diagnostics.cmd` in the installation folder. Select the device type and connection. If the retry cannot identify your device, a full scan starts automatically. Check the report for information about other peripherals before sharing it. Confirm each step after switching power or connecting the cable. Skip steps that do not apply. For stale readings, keep Octans running and leave the last step open until the battery changes.
+> 7. For standalone diagnostics, open **Global settings → Device diagnostics** above the ticket entry. You can also open **Octans 设备诊断 (Diagnostics)** from the Start menu or double-click `Octans-Diagnostics.cmd` in the installation folder. Select the device type and connection. If the retry cannot identify your device, a full scan starts automatically. Check the report for information about other peripherals before sharing it. Confirm each step after switching power or connecting the cable. Skip steps that do not apply. For stale readings, keep Octans running and leave the last step open until the battery changes.
 
 ---
 
@@ -111,7 +111,7 @@ See [docs/当前已支持外设清单.md](docs/当前已支持外设清单.md) f
 ### Architecture & Lightweight Design
 
 - **Pure Native Zero-Dependency Stack**: C11 backend protocol engine with Win32 + Direct2D / DirectWrite lightweight software rendering (avoiding persistent D3D11/GPU module loading and unbinding IME from non-input windows); zero Electron / Chromium / WebView2 / .NET / `libstdc++` runtime dependencies.
-- **Tiny Footprint**: `Octans.exe` is only ~**890 KiB**, and the standalone CLI `octans-cli.exe` is ~**298 KiB**.
+- **Tiny Footprint**: `Octans.exe` is only ~**891.5 KiB**, and the standalone CLI `octans-cli.exe` is ~**298 KiB**.
 - **On-Demand Cleanup & Zero Static Network Imports**: Releases off-screen panel surfaces and trims working set when collapsed; zero static network DLL imports in PE tables (`winhttp.dll` and `bcrypt.dll` are dynamically loaded only during update checks/downloads and immediately unloaded afterward).
 
 ### Repository Layout
@@ -125,7 +125,7 @@ cli/        Standalone headless CLI tool (list --json, test-rule, probe --dump)
 include/    Stable C ABI headers and version definitions
 assets/     Octans brand visual assets and multi-DPI icons
 installer/  Inno Setup script and one-click packaging script
-tests/      Unit tests covering protocol parsing, table lookup, deduplication & ABI (5698 assertions)
+tests/      Unit tests covering protocol parsing, table lookup, deduplication, ABI and updater behavior (5717 assertions)
 ```
 
 ### Build from Source
@@ -133,10 +133,10 @@ tests/      Unit tests covering protocol parsing, table lookup, deduplication & 
 Requires Windows 10/11 and the LLVM-MinGW (UCRT) toolchain (plus Inno Setup 6 for packaging):
 
 ```powershell
-# Build CLI, run all 5698 unit test assertions, and build build\Octans.exe
+# Build CLI, run all 5717 unit test assertions, and build build\Octans.exe
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-# Build and package the Windows installer (outputs dist\Octans-Setup-v2.1.12.exe)
+# Build and package the Windows installer (outputs dist\Octans-Setup-v2.1.13.exe)
 powershell -ExecutionPolicy Bypass -File .\installer\package.ps1
 
 # Build and launch the hardware-free UI preview demo

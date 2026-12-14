@@ -1,3 +1,4 @@
+#include <new>
 #include "ui_about_dlg.h"
 #include "ui_i18n.h"
 #include "ui_updater.h"
@@ -31,6 +32,18 @@ enum AboutBtnId : int {
     BTN_SECONDARY = 1,
     BTN_PRIMARY   = 2,
     BTN_CLOSE     = 3
+};
+
+struct UpdateJob {
+    volatile LONG refs = 2;
+    volatile LONG cancel = 0;
+    volatile LONG complete = 0;
+    volatile LONG downloading = 0;
+    LONG id;
+    HWND hwnd;
+    bool install;
+    UpdateInfo info;
+    wchar_t exe[MAX_PATH] = {};
 };
 
 struct AboutState {
@@ -69,8 +82,7 @@ struct AboutState {
     wchar_t detail_line[256] = {};
 
     HWND hwnd = nullptr;
-    HANDLE worker = nullptr;
-    volatile LONG cancel_flag = 0;
+    UpdateJob *worker = nullptr;
 
     D2D1_RECT_F card_rc = {};
     D2D1_RECT_F notes_rc = {};
@@ -544,7 +556,6 @@ static const wchar_t *GetPrimaryBtnLabel(const AboutState &st) {
         case ABOUT_DOWNLOADING: return Tr(STR_ABOUT_BTN_DOWNLOADING);
         case ABOUT_VERIFYING:   return Tr(STR_ABOUT_BTN_VERIFYING);
         case ABOUT_INSTALLING:  return Tr(STR_ABOUT_BTN_INSTALLING);
-        case ABOUT_ERROR:       return Tr(STR_ABOUT_BTN_OPEN_RELEASE);
         default:                return Tr(STR_ABOUT_BTN_CHECK);
     }
 }
@@ -1037,40 +1048,76 @@ static void RenderAboutToDC(AboutState &st, HDC target_dc, const RECT *override_
     DeleteDC(mem_dc);
 }
 
-static DWORD WINAPI CheckWorkerProc(LPVOID param) {
-    auto *st = static_cast<AboutState *>(param);
-    UpdateInfo info = {};
-    bool ok = CheckForUpdatesSync(&info);
-    if (InterlockedCompareExchange(&st->cancel_flag, 0, 0) == 0 && st->hwnd) {
-        st->upd = info;
-        PostMessageW(st->hwnd, WM_ABOUT_CHECK_DONE, ok ? 1 : 0, 0);
-    }
-    return 0;
+// Slow WinHTTP calls may finish after the dialog has gone away.
+static void ReleaseJob(UpdateJob *job) {
+    if (InterlockedDecrement(&job->refs)) return;
+    if (job->complete > 0 && job->exe[0]) DeleteFileW(job->exe);
+    job->~UpdateJob();
+    HeapFree(GetProcessHeap(), 0, job);
 }
 
 static void OnDlProgress(int pct, bool verifying, void *ctx) {
-    auto *st = static_cast<AboutState *>(ctx);
-    if (InterlockedCompareExchange(&st->cancel_flag, 0, 0) == 0 && st->hwnd) {
-        PostMessageW(st->hwnd, WM_ABOUT_DL_PROG, static_cast<WPARAM>(pct), verifying ? 1 : 0);
-    }
+    auto *job = static_cast<UpdateJob *>(ctx);
+    if (!InterlockedCompareExchange(&job->cancel, 0, 0))
+        PostMessageW(job->hwnd, WM_ABOUT_DL_PROG, MAKEWPARAM(pct, verifying), job->id);
 }
 
-static DWORD WINAPI DownloadWorkerProc(LPVOID param) {
-    auto *st = static_cast<AboutState *>(param);
-    wchar_t exe[MAX_PATH] = {};
-    wchar_t err[128] = {};
-    bool ok = DownloadAndVerifyInstallerSync(st->upd, OnDlProgress, st, exe, MAX_PATH, err, 128);
-    if (InterlockedCompareExchange(&st->cancel_flag, 0, 0) == 0 && st->hwnd) {
-        if (ok) {
-            wcsncpy(st->downloaded_exe, exe, MAX_PATH - 1);
-            st->downloaded_exe[MAX_PATH - 1] = L'\0';
-        } else {
-            wcsncpy(st->upd.error_msg, err, 127);
-            st->upd.error_msg[127] = L'\0';
-        }
-        PostMessageW(st->hwnd, WM_ABOUT_DL_DONE, ok ? 1 : 0, 0);
+static DWORD WINAPI UpdateWorkerProc(LPVOID param) {
+    auto *job = static_cast<UpdateJob *>(param);
+    UpdateInfo fresh = {};
+    bool ok = CheckForUpdatesSync(&fresh, true, &job->cancel);
+    if (ok && job->info.has_update) ok = ConfirmUpdate(job->info, &fresh);
+    job->info = fresh;
+    if (ok && job->install && !InterlockedCompareExchange(&job->cancel, 0, 0)) {
+        InterlockedExchange(&job->downloading, 1);
+        ok = DownloadAndVerifyInstallerSync(job->info, OnDlProgress, job, job->exe, MAX_PATH,
+                                           job->info.error_msg, ARRAYSIZE(job->info.error_msg), &job->cancel);
     }
+    InterlockedExchange(&job->complete, ok ? 1 : -1);
+    if (!InterlockedCompareExchange(&job->cancel, 0, 0))
+        PostMessageW(job->hwnd, job->install ? WM_ABOUT_DL_DONE : WM_ABOUT_CHECK_DONE, 0, job->id);
+    ReleaseJob(job);
     return 0;
+}
+
+static bool StartUpdate(AboutState &st, bool install) {
+    static volatile LONG serial = 0;
+    void *mem = HeapAlloc(GetProcessHeap(), 0, sizeof(UpdateJob));
+    if (!mem) return false;
+    auto *job = new (mem) UpdateJob{};
+    job->id = InterlockedIncrement(&serial);
+    job->hwnd = st.hwnd;
+    job->install = install;
+    job->info = st.upd;
+    HANDLE thread = CreateThread(nullptr, 0, UpdateWorkerProc, job, 0, nullptr);
+    if (!thread) {
+        job->refs = 1;
+        ReleaseJob(job);
+        return false;
+    }
+    CloseHandle(thread);
+    st.worker = job;
+    return true;
+}
+
+static bool TakeResult(AboutState &st, LPARAM id, bool install, WPARAM &ok) {
+    auto *job = st.worker;
+    if (!job || job->id != id || job->install != install) return false;
+    LONG result = InterlockedCompareExchange(&job->complete, 0, 0);
+    if (!result) return false;
+    ok = result > 0;
+    if (ok || !st.upd.has_update || (job->info.has_update &&
+        CompareSemver(job->info.latest_version, st.upd.latest_version) > 0))
+        st.upd = job->info;
+    else
+        wcscpy(st.upd.error_msg, job->info.error_msg);
+    if (install && ok) {
+        wcscpy(st.downloaded_exe, job->exe);
+        job->exe[0] = 0;
+    }
+    st.worker = nullptr;
+    ReleaseJob(job);
+    return true;
 }
 
 static void OpenReleasePage(const AboutState &st) {
@@ -1097,25 +1144,7 @@ static void TriggerAboutButtonAction(AboutState &st, int btn_id) {
     }
     if (btn_id == BTN_PRIMARY) {
         if (IsPrimaryBusy(st)) return;
-        if (st.phase == ABOUT_ERROR) {
-            OpenReleasePage(st);
-            return;
-        }
-        if (st.phase == ABOUT_AVAILABLE) {
-            st.phase = ABOUT_DOWNLOADING;
-            st.dl_percent = 2;
-            st.anim_dl_pct = 2.0f;
-            st.hover_btn = BTN_NONE;
-            st.pressed_btn = BTN_NONE;
-            wcsncpy(st.status_line, Tr(STR_ABOUT_DL_STATUS), 159);
-            wcsncpy(st.detail_line, Tr(STR_ABOUT_DL_DETAIL), 255);
-            UpdateAboutLayoutForPhase(st, true);
-            st.worker = CreateThread(nullptr, 0, DownloadWorkerProc, &st, 0, nullptr);
-            EnsureAboutAnimTimer(st);
-            RepaintAbout(st);
-            return;
-        }
-        /* Start check for updates */
+        bool install = st.phase == ABOUT_AVAILABLE;
         st.phase = ABOUT_CHECKING;
         st.pulse_t = 0.0f;
         st.hover_btn = BTN_NONE;
@@ -1123,7 +1152,12 @@ static void TriggerAboutButtonAction(AboutState &st, int btn_id) {
         wcsncpy(st.status_line, Tr(STR_ABOUT_CHECKING_STATUS), 159);
         wcsncpy(st.detail_line, Tr(STR_ABOUT_CHECKING_DETAIL), 255);
         EnsureAboutAnimTimer(st);
-        st.worker = CreateThread(nullptr, 0, CheckWorkerProc, &st, 0, nullptr);
+        if (!StartUpdate(st, install)) {
+            st.phase = ABOUT_ERROR;
+            wcsncpy(st.status_line, Tr(STR_ABOUT_CHECK_ERR), 159);
+            wcsncpy(st.detail_line, Tr(STR_ABOUT_OPEN_RELEASE_HINT), 255);
+        }
+        UpdateAboutLayoutForPhase(st, true);
         RepaintAbout(st);
     }
 }
@@ -1187,8 +1221,7 @@ static LRESULT CALLBACK AboutSheetProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             break;
 
         case WM_ABOUT_CHECK_DONE:
-            if (st) {
-                if (st->worker) { CloseHandle(st->worker); st->worker = nullptr; }
+            if (st && TakeResult(*st, lp, false, wp)) {
                 if (wp == 1) {
                     if (st->upd.has_update) {
                         st->phase = ABOUT_AVAILABLE;
@@ -1218,15 +1251,17 @@ static LRESULT CALLBACK AboutSheetProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             return 0;
 
         case WM_ABOUT_DL_PROG:
-            if (st) {
-                st->dl_percent = static_cast<int>(wp);
-                if (lp != 0) {
+            if (st && st->worker && st->worker->id == lp &&
+                InterlockedCompareExchange(&st->worker->downloading, 0, 0)) {
+                st->dl_percent = LOWORD(wp);
+                if (HIWORD(wp)) {
                     st->phase = ABOUT_VERIFYING;
                     wcsncpy(st->status_line, Tr(STR_ABOUT_VERIFY_STATUS), 159);
                     wcsncpy(st->detail_line, Tr(STR_ABOUT_VERIFY_DETAIL), 255);
                 } else {
                     st->phase = ABOUT_DOWNLOADING;
-                    wcsncpy(st->status_line, Tr(STR_ABOUT_DL_STATUS), 159);
+                    _snwprintf(st->status_line, 159, L"%ls v%hs", Tr(STR_ABOUT_DL_STATUS),
+                               st->worker->info.latest_version);
                     wcsncpy(st->detail_line, Tr(STR_ABOUT_DL_DETAIL), 255);
                 }
                 EnsureAboutAnimTimer(*st);
@@ -1235,8 +1270,7 @@ static LRESULT CALLBACK AboutSheetProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             return 0;
 
         case WM_ABOUT_DL_DONE:
-            if (st) {
-                if (st->worker) { CloseHandle(st->worker); st->worker = nullptr; }
+            if (st && TakeResult(*st, lp, true, wp)) {
                 if (wp == 1 && st->downloaded_exe[0]) {
                     st->phase = ABOUT_INSTALLING;
                     st->dl_percent = 100;
@@ -1251,6 +1285,7 @@ static LRESULT CALLBACK AboutSheetProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                         EnsureAboutAnimTimer(*st);
                         return 0;
                     }
+                    DeleteFileW(st->downloaded_exe);
                     st->phase = ABOUT_ERROR;
                     wcsncpy(st->status_line, Tr(STR_ABOUT_LAUNCH_ERR), 159);
                     wcsncpy(st->detail_line, Tr(STR_ABOUT_OPEN_RELEASE_HINT), 255);
@@ -1516,14 +1551,13 @@ bool ShowAboutDialog(HWND owner, bool is_dark, const UpdateInfo *prefetched_upda
     }
 
     FadePopup(hwnd, false);
-    InterlockedExchange(&st.cancel_flag, 1);
     if (st.anim_running) {
         KillTimer(hwnd, TIMER_ABOUT_ANIM);
         st.anim_running = false;
     }
     if (st.worker) {
-        WaitForSingleObject(st.worker, 1500);
-        CloseHandle(st.worker);
+        InterlockedExchange(&st.worker->cancel, 1);
+        ReleaseJob(st.worker);
         st.worker = nullptr;
     }
 

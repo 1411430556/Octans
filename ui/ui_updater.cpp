@@ -26,8 +26,6 @@ static constexpr DWORD kWinHttpFlagSecure           = 0x00800000;
 static constexpr DWORD kWinHttpQueryStatusCode      = 19;
 static constexpr DWORD kWinHttpQueryContentLen      = 5;
 static constexpr DWORD kWinHttpQueryFlagNumber      = 0x20000000;
-static constexpr DWORD kWinHttpOptionRedirect       = 88; /* WINHTTP_OPTION_REDIRECT_POLICY (63 was DISABLE_FEATURE!) */
-static constexpr DWORD kWinHttpRedirectAlways       = 2;  /* WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS */
 
 struct WinHttpUrlComponents {
     DWORD dwStructSize;
@@ -54,7 +52,6 @@ struct WinHttpApi {
     BOOL (WINAPI *CrackUrl)(LPCWSTR, DWORD, DWORD, WinHttpUrlComponents *) = nullptr;
     HINTERNET (WINAPI *Connect)(HINTERNET, LPCWSTR, INTERNET_PORT, DWORD) = nullptr;
     HINTERNET (WINAPI *OpenRequest)(HINTERNET, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR *, DWORD) = nullptr;
-    BOOL (WINAPI *SetOption)(HINTERNET, DWORD, LPVOID, DWORD) = nullptr;
     BOOL (WINAPI *SendRequest)(HINTERNET, LPCWSTR, DWORD, LPVOID, DWORD, DWORD, DWORD_PTR) = nullptr;
     BOOL (WINAPI *ReceiveResponse)(HINTERNET, LPVOID) = nullptr;
     BOOL (WINAPI *QueryHeaders)(HINTERNET, DWORD, LPCWSTR, LPVOID, LPDWORD, LPDWORD) = nullptr;
@@ -69,7 +66,6 @@ struct WinHttpApi {
         CrackUrl        = reinterpret_cast<decltype(CrackUrl)>(GetProcAddress(dll, "WinHttpCrackUrl"));
         Connect         = reinterpret_cast<decltype(Connect)>(GetProcAddress(dll, "WinHttpConnect"));
         OpenRequest     = reinterpret_cast<decltype(OpenRequest)>(GetProcAddress(dll, "WinHttpOpenRequest"));
-        SetOption       = reinterpret_cast<decltype(SetOption)>(GetProcAddress(dll, "WinHttpSetOption"));
         SendRequest     = reinterpret_cast<decltype(SendRequest)>(GetProcAddress(dll, "WinHttpSendRequest"));
         ReceiveResponse = reinterpret_cast<decltype(ReceiveResponse)>(GetProcAddress(dll, "WinHttpReceiveResponse"));
         QueryHeaders    = reinterpret_cast<decltype(QueryHeaders)>(GetProcAddress(dll, "WinHttpQueryHeaders"));
@@ -128,7 +124,8 @@ static bool ComputeFileSha256Hex(const wchar_t *path, char out_hex[65]) {
                 BYTE io[16384];
                 DWORD rd = 0;
                 bool read_ok = true;
-                while (ReadFile(fh, io, sizeof(io), &rd, nullptr)) {
+                while (read_ok) {
+                    if (!ReadFile(fh, io, sizeof(io), &rd, nullptr)) { read_ok = false; break; }
                     if (rd == 0) break;
                     if (pHashData(hash, io, rd, 0) < 0) {
                         read_ok = false;
@@ -219,7 +216,7 @@ static bool JsonExtractString(const char *json, const char *key, char *out, size
         }
     }
     out[pos] = '\0';
-    return pos > 0;
+    return pos > 0 && *p == '"';
 }
 
 static void Utf8ToWide(const char *u8, wchar_t *out, size_t cap) {
@@ -409,10 +406,6 @@ static bool HttpGetToBuffer(WinHttpApi &api, const wchar_t *url, char *out_buf, 
     if (hCon) {
         HINTERNET hReq = api.OpenRequest(hCon, L"GET", path[0] ? path : L"/", nullptr, nullptr, nullptr, is_https ? kWinHttpFlagSecure : 0);
         if (hReq) {
-            if (api.SetOption) {
-                DWORD redir = kWinHttpRedirectAlways;
-                api.SetOption(hReq, kWinHttpOptionRedirect, &redir, sizeof(redir));
-            }
             const wchar_t *hdrs = L"Accept: application/json\r\nCache-Control: no-cache\r\n";
             if (api.SendRequest(hReq, hdrs, static_cast<DWORD>(wcslen(hdrs)), nullptr, 0, 0, 0) &&
                 api.ReceiveResponse(hReq, nullptr)) {
@@ -423,12 +416,13 @@ static bool HttpGetToBuffer(WinHttpApi &api, const wchar_t *url, char *out_buf, 
                     DWORD avail = 0;
                     while (total + 1 < max_bytes) {
                         DWORD want = static_cast<DWORD>((max_bytes - 1 - total > 4096) ? 4096 : (max_bytes - 1 - total));
-                        if (!api.ReadData(hReq, out_buf + total, want, &avail) || avail == 0) break;
+                        if (!api.ReadData(hReq, out_buf + total, want, &avail)) { total = 0; break; }
+                        if (!avail) break;
                         total += avail;
                     }
                     out_buf[total] = '\0';
                     if (out_len) *out_len = total;
-                    ok = (total > 2);
+                    ok = (total > 2 && total + 1 < max_bytes);
                 }
             }
             api.CloseHandle(hReq);
@@ -511,7 +505,8 @@ static bool HttpDownloadToFile(
     const wchar_t *url,
     const wchar_t *dest_path,
     UpdateProgressFn cb,
-    void *user_ctx
+    void *user_ctx,
+    volatile LONG *cancel
 ) {
     if (!url || !url[0] || !dest_path || !dest_path[0]) return false;
 
@@ -535,10 +530,6 @@ static bool HttpDownloadToFile(
     if (hCon) {
         HINTERNET hReq = api.OpenRequest(hCon, L"GET", path[0] ? path : L"/", nullptr, nullptr, nullptr, is_https ? kWinHttpFlagSecure : 0);
         if (hReq) {
-            if (api.SetOption) {
-                DWORD redir = kWinHttpRedirectAlways;
-                api.SetOption(hReq, kWinHttpOptionRedirect, &redir, sizeof(redir));
-            }
             if (api.SendRequest(hReq, nullptr, 0, nullptr, 0, 0, 0) &&
                 api.ReceiveResponse(hReq, nullptr)) {
                 DWORD status = 0, slen = sizeof(status);
@@ -547,7 +538,7 @@ static bool HttpDownloadToFile(
                 api.QueryHeaders(hReq, kWinHttpQueryContentLen | kWinHttpQueryFlagNumber, nullptr, &content_len, &clen_sz, nullptr);
 
                 if (status >= 200 && status < 300) {
-                    HANDLE fh = CreateFileW(dest_path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                    HANDLE fh = CreateFileW(dest_path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
                     if (fh != INVALID_HANDLE_VALUE) {
                         BYTE buf[16384];
                         DWORD got = 0;
@@ -556,11 +547,12 @@ static bool HttpDownloadToFile(
                         bool write_ok = true;
                         int last_pct = -1;
 
-                        while (api.ReadData(hReq, buf, sizeof(buf), &got) && got > 0) {
-                            if (total == 0 && got >= 2) {
-                                first2[0] = buf[0];
-                                first2[1] = buf[1];
-                            }
+                        while (write_ok) {
+                            if ((cancel && InterlockedCompareExchange(cancel, 0, 0)) ||
+                                !api.ReadData(hReq, buf, sizeof(buf), &got)) { write_ok = false; break; }
+                            if (!got) break;
+                            for (DWORD i = 0; total + i < 2 && i < got; ++i)
+                                first2[total + i] = buf[i];
                             DWORD wr = 0;
                             if (!WriteFile(fh, buf, got, &wr, nullptr) || wr != got) {
                                 write_ok = false;
@@ -580,7 +572,7 @@ static bool HttpDownloadToFile(
                         }
                         CloseHandle(fh);
                         /* Sanity: Windows PE installer must start with "MZ" and be >= 100 KB */
-                        if (write_ok && total >= 102400ULL && first2[0] == 'M' && first2[1] == 'Z') {
+                        if (write_ok && (!content_len || content_len == total) && total >= 102400ULL && first2[0] == 'M' && first2[1] == 'Z') {
                             ok = true;
                         } else {
                             DeleteFileW(dest_path);
@@ -600,151 +592,135 @@ static bool HttpDownloadToFile(
  * Public Update API
  * ============================================================================ */
 
-static void ExtractSha256FromDigestField(const char *obj_start, char out_sha[65]) {
-    if (!obj_start || !out_sha) return;
-    const char *obj_end = strchr(obj_start, '}');
-    char dig[80] = {};
-    if (JsonExtractString(obj_start, "digest", dig, sizeof(dig))) {
-        const char *dig_pos = strstr(obj_start, "\"digest\"");
-        if (dig_pos && (!obj_end || dig_pos < obj_end)) {
-            const char *hex = dig;
-            if (_strnicmp(hex, "sha256:", 7) == 0) hex += 7;
-            if (strlen(hex) == 64) {
-                strncpy(out_sha, hex, 64);
-                out_sha[64] = '\0';
-            }
-        }
+static bool ValidVersion(const char *s) {
+    for (int part = 0; part < 3; ++part) {
+        const char *begin = s;
+        while (*s >= '0' && *s <= '9') ++s;
+        if (s == begin || s - begin > 5 || (s - begin > 1 && *begin == '0')) return false;
+        if (part < 2 && *s++ != '.') return false;
     }
+    return !*s;
 }
 
-bool CheckForUpdatesSync(UpdateInfo *out) {
+static bool ValidDigest(const char *s) {
+    return strlen(s) == 64 && strspn(s, "0123456789abcdefABCDEF") == 64;
+}
+
+static bool JsonTrue(const char *body, const char *field) {
+    const char *p = strstr(body, field);
+    if (!p) return false;
+    p += strlen(field);
+    p += strspn(p, " \t\r\n");
+    if (*p++ != ':') return false;
+    return !strncmp(p + strspn(p, " \t\r\n"), "true", 4);
+}
+
+/* GitHub places digest before the URL and nests uploader inside the asset.
+ * Limit both fields to one asset, regardless of order. */
+static bool InstallerDigest(char *body, const char *expected, char sha[65]) {
+    char *p = strstr(body, "\"assets\"");
+    if (!p || !(p = strchr(p, '['))) return false;
+    int depth = 0;
+    char *start = nullptr;
+    for (++p; *p; ++p) {
+        if (*p == '"') {
+            while (*++p && *p != '"') if (*p == '\\' && p[1]) ++p;
+            if (!*p) break;
+        } else if (!depth && *p == ']') break;
+        else if (*p == '{') {
+            if (!depth++) start = p;
+        } else if (*p == '}' && depth && !--depth) {
+            char url[300], digest[80];
+            *p = 0;
+            bool found = JsonExtractString(start, "browser_download_url", url, sizeof(url)) &&
+                         !strcmp(url, expected) && JsonExtractString(start, "digest", digest, sizeof(digest)) &&
+                         !_strnicmp(digest, "sha256:", 7) && ValidDigest(digest + 7);
+            *p = '}';
+            if (found) { memcpy(sha, digest + 7, 65); return true; }
+        }
+    }
+    return false;
+}
+
+static bool ParseRelease(char *body, bool cn, bool manifest, UpdateInfo *out) {
+    char tag[40] = {};
+    if (!JsonExtractString(body, manifest ? "version" : "tag_name", tag, sizeof(tag)) ||
+        JsonTrue(body, "\"draft\"") || JsonTrue(body, "\"prerelease\"")) return false;
+    const char *ver = tag + (*tag == 'v' || *tag == 'V');
+    if (!ValidVersion(ver)) return false;
+    strcpy(out->latest_version, ver);
+    char urls[2][256] = {};
+    static const char *const bases[] = {"https://atomgit.com/gcw_dkdsv0bD/Octans", "https://github.com/s0ng1v/Octans"};
+    for (int i = 0; i < 2; ++i)
+        snprintf(urls[i], sizeof(urls[i]), "%s/releases/download/v%s/Octans-Setup-v%s.exe", bases[i], ver, ver);
+    if (manifest) {
+        char url[300], sha[80];
+        if (!JsonExtractString(body, "sha256", sha, sizeof(sha)) || !ValidDigest(sha) ||
+            !JsonExtractString(body, cn ? "download_cn" : "download_global", url, sizeof(url)) ||
+            strcmp(url, urls[cn ? 0 : 1])) return false;
+        memcpy(out->sha256, sha, 65);
+    } else if (!InstallerDigest(body, urls[cn ? 0 : 1], out->sha256)) return false;
+    Utf8ToWide(urls[0], out->download_cn, 256);
+    Utf8ToWide(urls[1], out->download_global, 256);
+    wcscpy(out->page_cn, kDefaultPageCn);
+    wcscpy(out->page_global, kDefaultPageGlobal);
+    char raw[4096] = {}, fmt[1024] = {};
+    JsonExtractString(body, manifest ? "notes" : "body", raw, sizeof(raw));
+    FormatReleaseNotesFromMarkdown(raw, fmt, sizeof(fmt));
+    Utf8ToWide(fmt, out->release_notes, 1024);
+    out->used_cn_mirror = cn;
+    out->has_update = CompareSemver(ver, OCTANS_VERSION_STR) > 0;
+    return true;
+}
+
+static bool ResolveUpdates(WinHttpApi &api, UpdateInfo *out, bool manual, volatile LONG *cancel,
+                           decltype(&HttpGetToBuffer) fetch) {
+    constexpr size_t cap = 65536;
+    auto body = static_cast<char *>(malloc(cap));
+    if (!body) return false;
+    const wchar_t *sources[] = {kUrlAtomGitApi, kUrlGithubApi, kUrlManifestCn, kUrlManifestGlobal};
+    bool available[2] = {};
+    char highest[32] = {};
+    bool conflict = false;
+    for (int i = 0; i < 4; ++i) {
+        // Background checks stop on the first valid response. A click compares both platforms.
+        int platform = i % 2;
+        if (cancel && InterlockedCompareExchange(cancel, 0, 0)) break;
+        if (available[platform] || !fetch(api, sources[i], body, cap, nullptr)) continue;
+        UpdateInfo next = {};
+        bool valid = ParseRelease(body, !platform, i >= 2, &next);
+        if (CompareSemver(next.latest_version, highest) > 0) strcpy(highest, next.latest_version);
+        if (!valid) continue;
+        available[platform] = true;
+        int cmp = CompareSemver(next.latest_version, out->latest_version);
+        if (!out->latest_version[0] || cmp > 0) *out = next;
+        else if (!cmp && _stricmp(next.sha256, out->sha256)) conflict = true;
+        if (!manual) break;
+    }
+    free(body);
+    if (conflict || CompareSemver(highest, out->latest_version) > 0 ||
+        (manual && *out->latest_version && CompareSemver(out->latest_version, OCTANS_VERSION_STR) < 0)) {
+        *out = {};
+        wcscpy(out->error_msg, L"更新源尚未同步或校验码不一致，请稍后重试。");
+    }
+    return out->latest_version[0] != 0;
+}
+
+bool CheckForUpdatesSync(UpdateInfo *out, bool manual, volatile LONG *cancel) {
     if (!out) return false;
     *out = {};
-    wcsncpy(out->page_cn, kDefaultPageCn, 255);
-    wcsncpy(out->page_global, kDefaultPageGlobal, 255);
-
     WinHttpApi api;
-    if (!api.Load()) {
-        wcscpy(out->error_msg, L"\u7cfb\u7edf\u7f51\u7edc\u7ec4\u4ef6\u4e0d\u53ef\u7528");
-        return false;
-    }
+    if (api.Load() && ResolveUpdates(api, out, manual, cancel, HttpGetToBuffer)) return true;
+    if (!*out->error_msg) wcscpy(out->error_msg, L"无法确认最新版本，请检查网络后重试。");
+    return false;
+}
 
-    static constexpr size_t kManifestBufCap = 65536;
-    static constexpr size_t kNotesRawCap    = 4096;
-    static constexpr size_t kNotesFmtCap    = 1024;
-    char *alloc_buf = static_cast<char *>(malloc(kManifestBufCap + kNotesRawCap + kNotesFmtCap));
-    if (!alloc_buf) return false;
-    char *body      = alloc_buf;
-    char *notes_raw = alloc_buf + kManifestBufCap;
-    char *notes_fmt = notes_raw + kNotesRawCap;
-    notes_raw[0] = '\0';
-    notes_fmt[0] = '\0';
-
-    bool fetched = false;
-    bool is_release_api = false;
-    bool is_atomgit_api = false;
-
-    /* 1. Primary: AtomGit public v5 Releases API (fast in China, no login, no 403) */
-    if (HttpGetToBuffer(api, kUrlAtomGitApi, body, kManifestBufCap, nullptr) && strstr(body, "\"tag_name\"")) {
-        fetched = true;
-        is_release_api = true;
-        is_atomgit_api = true;
-        out->used_cn_mirror = true;
-    }
-    /* 2. Secondary CN: AtomGit raw latest.json */
-    if (!fetched && HttpGetToBuffer(api, kUrlManifestCn, body, kManifestBufCap, nullptr) && strstr(body, "\"version\"")) {
-        fetched = true;
-        out->used_cn_mirror = true;
-    }
-    /* 3. Tertiary Global: GitHub raw latest.json */
-    if (!fetched && HttpGetToBuffer(api, kUrlManifestGlobal, body, kManifestBufCap, nullptr) && strstr(body, "\"version\"")) {
-        fetched = true;
-        out->used_cn_mirror = false;
-    }
-    /* 4. Quaternary Global: GitHub Releases REST API */
-    if (!fetched && HttpGetToBuffer(api, kUrlGithubApi, body, kManifestBufCap, nullptr) && strstr(body, "\"tag_name\"")) {
-        fetched = true;
-        is_release_api = true;
-        is_atomgit_api = false;
-        out->used_cn_mirror = false;
-    }
-
-    if (!fetched) {
-        free(alloc_buf);
-        wcscpy(out->error_msg, L"\u65e0\u6cd5\u8fde\u63a5\u66f4\u65b0\u670d\u52a1\u5668\uff0c\u8bf7\u68c0\u67e5\u7f51\u7edc\u6216\u624b\u52a8\u4e0b\u8f7d");
-        return false;
-    }
-
-    char ver[32] = {};
-    char sha[65] = {};
-    char dl_cn[256] = {};
-    char dl_gl[256] = {};
-    char pg_cn[256] = {};
-    char pg_gl[256] = {};
-
-    if (!is_release_api) {
-        JsonExtractString(body, "version", ver, sizeof(ver));
-        JsonExtractString(body, "notes", notes_raw, kNotesRawCap);
-        JsonExtractString(body, "sha256", sha, sizeof(sha));
-        JsonExtractString(body, "download_cn", dl_cn, sizeof(dl_cn));
-        JsonExtractString(body, "download_global", dl_gl, sizeof(dl_gl));
-        JsonExtractString(body, "page_cn", pg_cn, sizeof(pg_cn));
-        JsonExtractString(body, "page_global", pg_gl, sizeof(pg_gl));
-    } else {
-        JsonExtractString(body, "tag_name", ver, sizeof(ver));
-        JsonExtractString(body, "body", notes_raw, kNotesRawCap);
-        if (!is_atomgit_api) {
-            JsonExtractString(body, "html_url", pg_gl, sizeof(pg_gl));
-        }
-        /* Find first .exe browser_download_url inside assets and its sha256 digest */
-        const char *assets_pos = strstr(body, "\"assets\"");
-        const char *scan = assets_pos ? assets_pos : body;
-        while ((scan = strstr(scan, "\"browser_download_url\"")) != nullptr) {
-            char cand[256] = {};
-            if (JsonExtractString(scan, "browser_download_url", cand, sizeof(cand))) {
-                if (strstr(cand, ".exe") != nullptr) {
-                    if (is_atomgit_api) {
-                        strncpy(dl_cn, cand, sizeof(dl_cn) - 1);
-                    } else {
-                        strncpy(dl_gl, cand, sizeof(dl_gl) - 1);
-                    }
-                    ExtractSha256FromDigestField(scan, sha);
-                    break;
-                }
-            }
-            scan += 22;
-        }
-    }
-
-    FormatReleaseNotesFromMarkdown(notes_raw, notes_fmt, kNotesFmtCap);
-    Utf8ToWide(notes_fmt, out->release_notes, 1024);
-    free(alloc_buf);
-
-    if (!ver[0]) {
-        wcscpy(out->error_msg, L"\u66f4\u65b0\u6e05\u5355\u89e3\u6790\u5931\u8d25\uff0c\u8bf7\u524d\u5f80\u53d1\u5e03\u9875\u67e5\u770b");
-        return false;
-    }
-
-    const char *clean_v = ver;
-    while (*clean_v == 'v' || *clean_v == 'V') ++clean_v;
-    strncpy(out->latest_version, clean_v, sizeof(out->latest_version) - 1);
-
-    /* Ensure global GitHub URL fallback exists when fetched from AtomGit API */
-    if (is_atomgit_api && !dl_gl[0]) {
-        _snprintf(dl_gl, sizeof(dl_gl) - 1,
-                  "https://github.com/s0ng1v/Octans/releases/download/v%s/Octans-Setup-v%s.exe",
-                  out->latest_version, out->latest_version);
-        dl_gl[sizeof(dl_gl) - 1] = '\0';
-    }
-
-    strncpy(out->sha256, sha, sizeof(out->sha256) - 1);
-    if (dl_cn[0]) Utf8ToWide(dl_cn, out->download_cn, 256);
-    if (dl_gl[0]) Utf8ToWide(dl_gl, out->download_global, 256);
-    if (pg_cn[0]) Utf8ToWide(pg_cn, out->page_cn, 256);
-    if (pg_gl[0]) Utf8ToWide(pg_gl, out->page_global, 256);
-
-    out->has_update = (CompareSemver(out->latest_version, OCTANS_VERSION_STR) > 0);
-    return true;
+bool ConfirmUpdate(const UpdateInfo &previous, UpdateInfo *fresh) {
+    int cmp = CompareSemver(fresh->latest_version, previous.latest_version);
+    if (fresh->has_update && cmp >= 0 && ValidDigest(fresh->sha256) &&
+        (cmp || !previous.sha256[0] || !_stricmp(previous.sha256, fresh->sha256))) return true;
+    wcscpy(fresh->error_msg, L"更新源与上次检查的版本或校验码不一致，请稍后重试。");
+    return false;
 }
 
 bool DownloadAndVerifyInstallerSync(
@@ -754,7 +730,8 @@ bool DownloadAndVerifyInstallerSync(
     wchar_t *out_exe_path,
     size_t out_cap,
     wchar_t *err_msg,
-    size_t err_cap
+    size_t err_cap,
+    volatile LONG *cancel
 ) {
     if (!out_exe_path || out_cap < 32) return false;
     out_exe_path[0] = L'\0';
@@ -762,50 +739,39 @@ bool DownloadAndVerifyInstallerSync(
 
     WinHttpApi api;
     if (!api.Load()) {
-        if (err_msg) wcsncpy(err_msg, L"\u7cfb\u7edf\u7f51\u7edc\u7ec4\u4ef6\u4e0d\u53ef\u7528", err_cap - 1);
+        if (err_msg && err_cap) wcsncpy(err_msg, L"\u7cfb\u7edf\u7f51\u7edc\u7ec4\u4ef6\u4e0d\u53ef\u7528", err_cap - 1);
         return false;
     }
 
     wchar_t tmp_dir[MAX_PATH] = {};
-    if (GetTempPathW(MAX_PATH, tmp_dir) == 0) {
-        if (err_msg) wcsncpy(err_msg, L"\u65e0\u6cd5\u8bbf\u95ee\u4e34\u65f6\u76ee\u5f55", err_cap - 1);
+    DWORD n = GetTempPathW(MAX_PATH, tmp_dir);
+    if (!n || n >= MAX_PATH || !ValidVersion(info.latest_version) || !ValidDigest(info.sha256)) {
+        if (err_msg && err_cap) wcsncpy_s(err_msg, err_cap, L"更新信息不完整或临时目录不可用。", _TRUNCATE);
         return false;
     }
-
-    wchar_t ver_w[32] = {};
-    Utf8ToWide(info.latest_version[0] ? info.latest_version : "latest", ver_w, 32);
-    _snwprintf(out_exe_path, out_cap - 1, L"%lsOctans-Setup-v%ls.exe", tmp_dir, ver_w);
-    out_exe_path[out_cap - 1] = L'\0';
-
-    /* Try CN AtomGit mirror first, then fallback to GitHub */
-    bool dl_ok = false;
-    if (info.download_cn[0]) {
-        dl_ok = HttpDownloadToFile(api, info.download_cn, out_exe_path, cb, user_ctx);
-    }
-    if (!dl_ok && info.download_global[0]) {
+    wchar_t ver[32] = {};
+    Utf8ToWide(info.latest_version, ver, ARRAYSIZE(ver));
+    // A cancelled download can still be winding down when the user starts a new one.
+    static volatile LONG sequence = 0;
+    if (_snwprintf_s(out_exe_path, out_cap, _TRUNCATE, L"%lsOctans-Setup-v%ls-%lu-%ld.exe",
+                     tmp_dir, ver, GetCurrentProcessId(), InterlockedIncrement(&sequence)) < 0) return false;
+    bool mismatch = false;
+    const wchar_t *urls[] = {info.download_cn, info.download_global};
+    for (int i = 0; i < 2; ++i) {
+        if (cancel && InterlockedCompareExchange(cancel, 0, 0)) break;
+        int mirror = info.used_cn_mirror ? i : 1-i;
         if (cb) cb(0, false, user_ctx);
-        dl_ok = HttpDownloadToFile(api, info.download_global, out_exe_path, cb, user_ctx);
-    }
-
-    if (!dl_ok) {
-        if (err_msg) wcsncpy(err_msg, L"\u81ea\u52a8\u4e0b\u8f7d\u5931\u8d25\uff0c\u8bf7\u70b9\u51fb\u4e0b\u65b9\u6309\u94ae\u524d\u5f80\u53d1\u5e03\u9875\u624b\u52a8\u4e0b\u8f7d", err_cap - 1);
-        return false;
-    }
-
-    /* Verify SHA-256 integrity if provided in manifest */
-    if (cb) cb(97, true, user_ctx);
-    if (strlen(info.sha256) == 64) {
+        if (!HttpDownloadToFile(api, urls[mirror], out_exe_path, cb, user_ctx, cancel)) continue;
+        if (cb) cb(97, true, user_ctx);
         char actual[65] = {};
-        if (!ComputeFileSha256Hex(out_exe_path, actual) || _stricmp(actual, info.sha256) != 0) {
-            DeleteFileW(out_exe_path);
-            out_exe_path[0] = L'\0';
-            if (err_msg) wcsncpy(err_msg, L"\u5b89\u88c5\u5305 SHA256 \u6821\u9a8c\u5931\u8d25\uff0c\u5df2\u4e2d\u6b62\u5b89\u88c5\uff0c\u8bf7\u624b\u52a8\u4e0b\u8f7d", err_cap - 1);
-            return false;
-        }
+        if (ComputeFileSha256Hex(out_exe_path, actual) && !_stricmp(actual, info.sha256)) return true;
+        DeleteFileW(out_exe_path);
+        mismatch = true;
     }
-
-    if (cb) cb(100, false, user_ctx);
-    return true;
+    out_exe_path[0] = 0;
+    if (err_msg && err_cap) wcsncpy_s(err_msg, err_cap, mismatch
+        ? L"安装包 SHA-256 校验失败，已停止更新。" : L"下载未完成，请稍后重试或手动下载。", _TRUNCATE);
+    return false;
 }
 
 bool LaunchSilentInstaller(const wchar_t *exe_path) {

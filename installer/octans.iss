@@ -1,5 +1,5 @@
 ﻿#ifndef MyAppVersion
-  #define MyAppVersion "2.1.12"
+  #define MyAppVersion "2.1.13"
 #endif
 
 [Setup]
@@ -65,8 +65,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: 
 Filename: "{userappdata}\Octans\config.ini"; Section: "General"; Key: "AutostartInitialized"; String: "1"
 
 [Run]
-Filename: "{app}\Octans.exe"; Description: "{cm:LaunchAfterInstall}"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\Octans.exe"; Flags: nowait skipifnotsilent
+Filename: "{app}\Octans.exe"; Description: "{cm:LaunchAfterInstall}"; Flags: nowait postinstall skipifsilent; Check: InstalledVersionOK
+Filename: "{app}\Octans.exe"; Flags: nowait skipifnotsilent; Check: InstalledVersionOK
 
 [Code]
 const
@@ -74,6 +74,34 @@ const
 
 var
   HadStartupPreference, WasStartupEnabled: Boolean;
+  VersionChecked, VersionMatched: Boolean;
+
+function InstalledVersionOK(): Boolean;
+var
+  Actual, Reason: String;
+begin
+  if not VersionChecked then
+  begin
+    VersionChecked := True;
+    if not GetVersionNumbersString(ExpandConstant('{app}\Octans.exe'), Actual) then
+      Actual := '未知';
+    VersionMatched := Actual = '{#MyAppVersion}.0';
+    if not VersionMatched then
+    begin
+      Reason := '安装未完成。主程序版本为 ' + Actual + '，应为 {#MyAppVersion}.0。请退出 Octans 后重新安装。';
+      Log(Reason);
+      SuppressibleMsgBox(Reason, mbError, MB_OK, IDOK);
+      WizardForm.FinishedHeadingLabel.Caption := 'Octans 安装未完成';
+      WizardForm.FinishedLabel.Caption := Reason;
+    end;
+  end;
+  Result := VersionMatched;
+end;
+
+function GetCustomSetupExitCode(): Integer;
+begin
+  if InstalledVersionOK() then Result := 0 else Result := 1;
+end;
 
 function HasStartupPreference(): Boolean;
 begin

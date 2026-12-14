@@ -24,7 +24,8 @@ int CompareSemver(const char *a, const char *b);
 
 /* Blocking check for updates (run on worker thread; dynamically loads winhttp.dll on demand).
  * Returns true if check completed (even if already up-to-date), false on network error. */
-bool CheckForUpdatesSync(UpdateInfo *out);
+bool CheckForUpdatesSync(UpdateInfo *out, bool manual = false, volatile LONG *cancel = nullptr);
+bool ConfirmUpdate(const UpdateInfo &previous, UpdateInfo *fresh);
 
 /* Return current UTC-based system time in seconds (for 24h update check throttling). */
 uint64_t GetCurrentUnixTimeSec();
@@ -32,7 +33,7 @@ uint64_t GetCurrentUnixTimeSec();
 typedef void (*UpdateProgressFn)(int percent, bool verifying_sha, void *user_ctx);
 
 /* Blocking download + SHA256 verification (bcrypt.dll dynamically loaded on demand).
- * Tries AtomGit CN mirror first, falls back to GitHub. Returns true when verified .exe is ready. */
+ * Prefers the source with the newest verified metadata. Returns true when verified .exe is ready. */
 bool DownloadAndVerifyInstallerSync(
     const UpdateInfo &info,
     UpdateProgressFn cb,
@@ -40,7 +41,8 @@ bool DownloadAndVerifyInstallerSync(
     wchar_t *out_exe_path,
     size_t out_cap,
     wchar_t *err_msg,
-    size_t err_cap
+    size_t err_cap,
+    volatile LONG *cancel = nullptr
 );
 
 /* Launch verified Inno Setup installer silently to upgrade & relaunch Octans. */

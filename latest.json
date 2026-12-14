@@ -1,9 +1,9 @@
 {
-  "version": "2.1.12",
-  "notes": "Octans v2.1.12 新增凌豹 LB-M1Pro 鼠标支持。升级设备诊断，识别失败后可自动全面诊断，工单和 AI 适配助手同步使用完整报告。调整部分键盘、鼠标、耳机和手柄的电量读取，修复 VXE R1 NK 插线充电时重复显示的问题。",
-  "sha256": "318D9153DF5CF20745DC254BD500CB0FD6DE4599E51A751FA4B2AA92644BE8A4",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.12/Octans-Setup-v2.1.12.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.12/Octans-Setup-v2.1.12.exe",
+  "version": "2.1.13",
+  "notes": "Octans v2.1.13 在全局设置的工单上方增加设备诊断入口。手动检查和下载前会核对 GitHub 与 AtomGit 的正式版，避免沿用过期的更新提示。安装后核对主程序版本。",
+  "sha256": "1EC183F97345381DE30D61B51B9CCD5C82AC44E002B85AB265140461AA0EA0DF",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.13/Octans-Setup-v2.1.13.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.13/Octans-Setup-v2.1.13.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }

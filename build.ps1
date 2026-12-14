@@ -160,6 +160,11 @@ if ($DebugBuild) {
     $uiFlags += @("-Oz", "-ffunction-sections", "-fdata-sections")
 }
 
+& clang++ @uiFlags -nostdlib++ tests\test_updater.cpp -lshell32 -luser32 -o build\test_updater.exe
+if ($LASTEXITCODE -ne 0) { throw "Updater test compilation failed" }
+& .\build\test_updater.exe
+if ($LASTEXITCODE -ne 0) { throw "Updater tests failed" }
+
 $uiObjs = @()
 foreach ($src in $uiSources) {
     $name = [System.IO.Path]::GetFileNameWithoutExtension($src)
