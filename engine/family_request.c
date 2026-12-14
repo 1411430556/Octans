@@ -1188,6 +1188,15 @@ void octans_proto_build_rapoo_gen1_ba(uint8_t out33[33]) {
     out33[2] = 0xAAu;
 }
 
+/* Windows includes the report ID. A receiver and its USB cable have distinct
+ * PIDs even if their status frames report identical wireless link bits. */
+int octans_parse_rapoo_v2_push(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    if (!buf || !out || len < 9u || buf[0] != 7u || !octans_rapoo_v2_push(out->vid, out->pid)) return 0;
+    if (!octans_proto_parse_rapoo(buf, len, VAR_RAPOO_MOUSE_R7, out)) return 0;
+    out->conn = out->pid == 0x465Bu ? OCTANS_CONN_WIRED : OCTANS_CONN_DONGLE_24G;
+    return 1;
+}
+
 int octans_proto_parse_rapoo(const uint8_t *buf,
                              size_t len,
                              octans_proto_variant_t var,
@@ -4817,6 +4826,22 @@ int octans_proto_parse_vgn_king(const uint8_t *buf, size_t len, octans_proto_rea
     return 1;
 }
 
+int octans_proto_parse_vgn_kc2_link(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    if (!buf || !out || len != 64u || buf[0] != 0xB6u || buf[1] != 3u || buf[7] > 1u) return 0;
+    out->link_online = buf[7];
+    out->asleep = !buf[7];
+    if (out->asleep) out->power_state = OCTANS_PWR_SLEEPING;
+    return 1;
+}
+
+int octans_proto_parse_vgn_kc2_battery(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    if (!buf || !out || len != 64u || buf[0] != 0xB4u || buf[1] != 6u || (buf[20] & 127u) > 100u) return 0;
+    out->battery_percent = (int8_t)(buf[20] & 127u);
+    out->power_state = (buf[20] & 128u) ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
+    out->valid = 1;
+    return 1;
+}
+
 int octans_proto_parse_vgn_ldms(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
     if (!buf || !out || len < 3u) return 0;
     const uint8_t *d = (buf[0] == 0xA0u && len >= 4u && buf[1] == 0x02u) ? (buf + 1) : buf;
@@ -5998,6 +6023,7 @@ int octans_proto_parse_indep(const uint8_t *buf,
 /* ---- Live interface matcher & runner ---- */
 
 int octans_proto_skip_generic(uint16_t vid, uint16_t pid) {
+    if (octans_rapoo_v2_push(vid, pid)) return 1;
     /* #169: the FF02 lighting dock also fits broad discovery templates.
      * Keep shared HX receivers and #171 on their exact queries even on timeout. */
     if (vid == 0x38A6u && (pid == 0x2915u || pid == 0x2F1Au || pid == 0x28F9u)) return 1;
@@ -6232,6 +6258,10 @@ int octans_proto_query_rainy75(const octans_hid_info_t *info, octans_proto_readi
 }
 
 int octans_proto_skip_generic_iface(const octans_hid_info_t *info) {
+    /* V HUB KC2 has no Feature reports. Leave other collections alone. */
+    if (info->vid == 0x391Du && (info->pid == 0x1A23u || info->pid == 0x1A36u) &&
+        info->usage_page == 0xFFC1u && info->usage == 1u && !info->feature_len &&
+        !info->is_bluetooth) return 1;
     /* #153: this is an audio control interface. A generic headset probe
      * produces 1% even with the headset off and masks valid Bluetooth data. */
     if (info->vid == 0x36F9u && info->pid == 0xF002u && !info->is_bluetooth &&
@@ -6287,10 +6317,11 @@ static int is_semico_aa55_iface(const octans_hid_info_t *info) {
 }
 
 static int is_atk_phantom_8k_interface(const octans_hid_info_t *info) {
-    return info->vid == 0x373Bu && info->pid == 0x12F5u && info->interface_num == 3 &&
+    return info->vid == 0x373Bu &&
+           (((info->pid == 0x12F5u || info->pid == 0x124Fu) && info->interface_num == 3 && !info->feature_len) ||
+            (info->pid == 0x12F5u && info->interface_num == 1 && info->feature_len == 32u)) &&
            info->usage_page == 0xFF05u && info->usage == 0x0001u && !info->is_bluetooth &&
-           !info->is_system_exclusive && info->input_len == 64u && info->output_len == 64u &&
-           info->feature_len == 0u;
+           !info->is_system_exclusive && info->input_len == 64u && info->output_len == 64u;
 }
 
 int octans_proto_is_incott_mouse(const octans_hid_info_t *info) {
@@ -6326,6 +6357,12 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     if (pid == 0xFFFFu && !info->is_bluetooth && octans_proto_skip_generic_iface(info)) return 0;
     if (up != 0u && up != info->usage_page) return 0;
     if (u != 0u && u != info->usage) return 0;
+    if (octans_rapoo_v2_push(info->vid, info->pid) &&
+        (e->variant != VAR_RAPOO_MOUSE_R7 || info->is_bluetooth || info->is_system_exclusive ||
+         info->usage_page != 0xFF00u || info->usage != 2u || info->input_len < 9u || info->input_len > 128u)) return 0;
+    if (e->variant == VAR_INDEP_VGN_KC2 &&
+        (info->is_bluetooth || info->is_system_exclusive || info->feature_len ||
+         info->input_len != 64u || info->output_len != 64u)) return 0;
     /* A HUB 2.0.0 VT3 V2 and VT7 V2: FF00:000E/0001 are firmware-update only. */
     if (info->vid == 0x24AEu && (info->pid == 0x1462u || info->pid == 0x4662u ||
                                 info->pid == 0x1460u || info->pid == 0x4660u) &&
@@ -6339,7 +6376,8 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     /* Semico AA55 dongles are shared across brands (1A2C:7FFF/8FFF): only the 64/65-byte
      * vendor collection carries the status exchange, never a sibling keyboard/mouse node. */
     if (e->variant == VAR_KB_SEMICO_AA55 && !is_semico_aa55_iface(info)) return 0;
-    if (e->variant == VAR_ATK_PHANTOM_8K) return is_atk_phantom_8k_interface(info);
+    if (e->variant == VAR_ATK_PHANTOM_8K)
+        return e->interface_num == info->interface_num && is_atk_phantom_8k_interface(info);
     if (e->variant == VAR_ATK_54L15_64B && is_atk_phantom_8k_interface(info)) return 0;
     /* Barracuda X RACE bridge: only the 64B vendor collection of the 0552 dongle (never the
      * consumer-control sibling, nor Bluetooth / system-exclusive collections). */
@@ -7317,9 +7355,10 @@ static int run_passive_listen_live(const proto_entry_t *e,
 
     int ok = 0;
 
+    const int push_only = octans_rapoo_v2_push(info->vid, info->pid);
     /* For Rapoo VT / N54 Gen-2 mice (Report ID 0x07), try instant zero-write HidD_GetInputReport(0x07) first:
      * works immediately even while stationary/sleeping or when official A-HUB holds write access. */
-    if (e->family == FAM_RAPOO_PUSH && e->variant == VAR_RAPOO_MOUSE_R7 && dev.input_len >= 9u) {
+    if (e->family == FAM_RAPOO_PUSH && e->variant == VAR_RAPOO_MOUSE_R7 && !push_only && dev.input_len >= 9u) {
         uint8_t gbuf[128];
         size_t glen = dev.input_len <= sizeof(gbuf) ? dev.input_len : sizeof(gbuf);
         int gn = octans_hid_get_input_report(&dev, 0x07u, gbuf, glen);
@@ -7381,6 +7420,11 @@ static int run_passive_listen_live(const proto_entry_t *e,
         uint8_t buf[128];
         int n = octans_hid_read_input(&dev, buf, sizeof(buf), 80);
         if (n <= 0) continue;
+        if (push_only) {
+            ok = octans_parse_rapoo_v2_push(buf, (size_t)n, out);
+            if (ok) break;
+            continue;
+        }
         if (e->family == FAM_RAPOO_PUSH && octans_proto_parse_rapoo(buf, (size_t)n, e->variant, out)) {
             ok = 1;
             break;
@@ -10714,6 +10758,16 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             size_t olen = (dev.output_len <= sizeof(req)) ? dev.output_len : 64u;
             req[0] = 0x20u; req[1] = 0x11u; req[3] = 0x28u; req[4] = 0x01u; req[6] = 0x01u; req[8] = 0x08u;
             ok = hid_query_out_parse(&dev, req, olen, 6, 200u, -17, octans_proto_parse_vgn_king, out);
+        } else if (e->variant == VAR_INDEP_VGN_KC2 && dev.output_len == 64u && dev.input_len == 64u && dev.can_read) {
+            req[0] = 0xB5u; req[1] = 3u;
+            ok = hid_query_tx_ctx(&dev, 3, req, 64, 3, 150u, -64, wrap_plain_parse,
+                                  (void *)octans_proto_parse_vgn_kc2_link, out);
+            if (ok && out->link_online) {
+                req[0] = 0xB3u; req[1] = 6u;
+                ok = octans_hid_wait(NULL, 50u) == WAIT_TIMEOUT &&
+                     hid_query_tx_ctx(&dev, 3, req, 64, 3, 150u, -64, wrap_plain_parse,
+                                      (void *)octans_proto_parse_vgn_kc2_battery, out);
+            }
         } else if (e->variant == VAR_INDEP_VGN_LDMS && dev.output_len >= 4u && dev.can_read) {
             size_t olen = (dev.output_len <= sizeof(req)) ? dev.output_len : 33u;
             req[0] = 0xA0u; req[1] = 0x02u; req[2] = 0x25u;
@@ -11082,6 +11136,8 @@ int octans_proto_query_iface_ex(const proto_entry_t *e,
          e->variant == VAR_INDEP_MCHOSE_BLK || e->variant == VAR_INDEP_AULA_A7PRO ||
          e->variant == VAR_INDEP_NICEBOY_MW400 || e->variant == VAR_INDEP_FANTECH_RAIGOR ||
          e->variant == VAR_INDEP_8BITDO_ULT2 || e->variant == VAR_INDEP_LEADJOY_XENO ||
+         e->variant == VAR_ATK_PHANTOM_8K || e->variant == VAR_INDEP_VGN_KC2 ||
+         octans_rapoo_v2_push(info->vid, info->pid) ||
          e->variant == VAR_INDEP_LBM1PRO) &&
         !octans_proto_matches_iface(e, info)) return 0;
     /* Auto-discovery can call the old template directly after the exact query

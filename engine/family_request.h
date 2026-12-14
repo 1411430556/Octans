@@ -366,6 +366,8 @@ int octans_proto_parse_eweadn_ydx(const uint8_t *buf, size_t len, octans_proto_r
 int octans_proto_parse_vgn_zhou(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_vgn_siren_v2(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out);
 int octans_proto_parse_vgn_king(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_vgn_kc2_link(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_vgn_kc2_battery(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_vgn_ldms(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_aula_sc580(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_lbm1pro(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
@@ -481,6 +483,12 @@ int octans_proto_parse_leadjoy_xeno(const uint8_t *buf, size_t len, octans_proto
 
 /** Check whether a proto_entry_t matches an enumerated HID interface. */
 int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *info);
+
+static inline int octans_rapoo_v2_push(uint16_t vid, uint16_t pid) {
+    return vid == 0x24AEu && (pid == 0x145Bu || pid == 0x465Bu || pid == 0x1B11u);
+}
+
+int octans_parse_rapoo_v2_push(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 
 /** Exact USB IDs whose vendor protocol is incompatible with generic probes. */
 int octans_proto_skip_generic(uint16_t vid, uint16_t pid);
