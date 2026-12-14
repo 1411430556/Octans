@@ -17,15 +17,15 @@
   ·
   <b>English</b>
   ·
-  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.13/Octans-Setup-v2.1.13.exe"><b>Download (v2.1.13)</b></a>
+  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.14/Octans-Setup-v2.1.14.exe"><b>Download (v2.1.14)</b></a>
   ·
-  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.13/Octans-Setup-v2.1.13.exe">CN Mirror</a>
+  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.14/Octans-Setup-v2.1.14.exe">CN Mirror</a>
   ·
   <a href="#supported-brands--devices">Supported Devices</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.13/Octans-Setup-v2.1.13.exe"><img alt="Download v2.1.13" src="https://img.shields.io/badge/download-v2.1.13-E05D44"></a>
+  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.14/Octans-Setup-v2.1.14.exe"><img alt="Download v2.1.14" src="https://img.shields.io/badge/download-v2.1.14-E05D44"></a>
   <a href="https://github.com/s0ng1v/Octans/releases"><img alt="Total Downloads" src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/s0ng1v/Octans/badges/downloads-en.json"></a>
   <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-007EC6"></a>
   <img alt="Platform Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%2F11-007EC6">
@@ -57,14 +57,14 @@
 
 ## Download & Install
 
-Download the installer **`Octans-Setup-v2.1.13.exe`** and double-click to install (supports silent startup at login and standard Windows uninstallation):
+Download the installer **`Octans-Setup-v2.1.14.exe`** and double-click to install (supports silent startup at login and standard Windows uninstallation):
 
 | Channel | Description | Link |
 |---|---|---|
-| **GitHub Releases (Recommended)** | Official global releases & version archive | [Download Octans-Setup-v2.1.13.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.13/Octans-Setup-v2.1.13.exe) · [Releases Page](https://github.com/s0ng1v/Octans/releases/latest) |
-| **CN Mirror (AtomGit)** | High-speed direct download in Mainland China without login | [Download Octans-Setup-v2.1.13.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.13/Octans-Setup-v2.1.13.exe) · [All Releases](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
+| **GitHub Releases (Recommended)** | Official global releases & version archive | [Download Octans-Setup-v2.1.14.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.14/Octans-Setup-v2.1.14.exe) · [Releases Page](https://github.com/s0ng1v/Octans/releases/latest) |
+| **CN Mirror (AtomGit)** | High-speed direct download in Mainland China without login | [Download Octans-Setup-v2.1.14.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.14/Octans-Setup-v2.1.14.exe) · [All Releases](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
 
-Installer **2.57 MiB** (2,691,685 bytes) · App **891.5 KiB** · CLI **298 KiB**.
+Installer **2.57 MiB** (2,691,563 bytes) · App **891.5 KiB** · CLI **298 KiB**.
 
 > **Tips**:
 > 1. If Windows hides the newly installed tray icon inside the `^` overflow menu, drag it out to the taskbar once to keep it permanently visible.
@@ -73,7 +73,7 @@ Installer **2.57 MiB** (2,691,685 bytes) · App **891.5 KiB** · CLI **298 KiB**
 > 4. Place the taskbar indicator at either edge or on either side of the app icons. Customize its position, background opacity, corner radius, and battery digits. With the percentage visible, drag **Icon gap** in global or device settings for a live preview. Nebula icons can match the theme or stay white.
 > 5. In **Global settings → AI device setup**, enter each device’s brand, model and connection. Follow the guided diagnostics for each device. Review the raw reports, then choose **Copy prompt** to copy the complete reports for your coding agent.
 > 6. In **Settings → Support ticket**, device requests and bug reports use the same read-only diagnostics. Suggestions need no report. Nothing is uploaded automatically. Paste the report or attach the full .txt file on GitHub and review it before submitting.
-> 7. For standalone diagnostics, open **Global settings → Device diagnostics** above the ticket entry. You can also open **Octans 设备诊断 (Diagnostics)** from the Start menu or double-click `Octans-Diagnostics.cmd` in the installation folder. Select the device type and connection. If the retry cannot identify your device, a full scan starts automatically. Check the report for information about other peripherals before sharing it. Confirm each step after switching power or connecting the cable. Skip steps that do not apply. For stale readings, keep Octans running and leave the last step open until the battery changes.
+> 7. For standalone diagnostics, open **Global settings → Device diagnostics** above the ticket entry. You can also open **Octans 设备诊断 (Diagnostics)** from the Start menu or double-click `Octans-Diagnostics.cmd` in the installation folder. Select the device type and connection. If reconnecting does not isolate your device automatically, click **Full scan** at any time. Check the report for information about other peripherals before sharing it. Confirm each step after switching power or connecting the cable. Skip steps that do not apply. For stale readings, keep Octans running and leave the last step open until the battery changes.
 
 ---
 
@@ -136,7 +136,7 @@ Requires Windows 10/11 and the LLVM-MinGW (UCRT) toolchain (plus Inno Setup 6 fo
 # Build CLI, run all 5717 unit test assertions, and build build\Octans.exe
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-# Build and package the Windows installer (outputs dist\Octans-Setup-v2.1.13.exe)
+# Build and package the Windows installer (outputs dist\Octans-Setup-v2.1.14.exe)
 powershell -ExecutionPolicy Bypass -File .\installer\package.ps1
 
 # Build and launch the hardware-free UI preview demo

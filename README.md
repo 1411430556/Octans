@@ -17,7 +17,7 @@
   ·
   <a href="README_EN.md">English</a>
   ·
-  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.13/Octans-Setup-v2.1.13.exe"><b>国内高速下载</b></a>
+  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.14/Octans-Setup-v2.1.14.exe"><b>国内高速下载</b></a>
   ·
   <a href="https://github.com/s0ng1v/Octans/releases/latest"><b>GitHub Releases</b></a>
   ·
@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.13/Octans-Setup-v2.1.13.exe"><img alt="Download v2.1.13" src="https://img.shields.io/badge/download-v2.1.13-E05D44"></a>
+  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.14/Octans-Setup-v2.1.14.exe"><img alt="Download v2.1.14" src="https://img.shields.io/badge/download-v2.1.14-E05D44"></a>
   <a href="https://github.com/s0ng1v/Octans/releases"><img alt="Total Downloads" src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/s0ng1v/Octans/badges/downloads-en.json"></a>
   <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-007EC6"></a>
   <img alt="Platform Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%2F11-007EC6">
@@ -57,14 +57,14 @@
 
 ## 下载与安装
 
-推荐直接下载安装程序 **`Octans-Setup-v2.1.13.exe`**，双击一键完成安装（自动配置开机静默启动并支持 Windows 系统标准卸载）：
+推荐直接下载安装程序 **`Octans-Setup-v2.1.14.exe`**，双击一键完成安装（自动配置开机静默启动并支持 Windows 系统标准卸载）：
 
 | 下载通道 | 说明 | 地址 |
 |---|---|---|
-| **国内高速下载（推荐）** | AtomGit 官方 CDN 免登录直下，国内网络流畅 | [直接下载 Octans-Setup-v2.1.13.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.13/Octans-Setup-v2.1.13.exe) · [全部版本](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
-| **GitHub 官方发布** | 全球主发布页与完整版本归档 | [直接下载 Octans-Setup-v2.1.13.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.13/Octans-Setup-v2.1.13.exe) · [Releases 页面](https://github.com/s0ng1v/Octans/releases/latest) |
+| **国内高速下载（推荐）** | AtomGit 官方 CDN 免登录直下，国内网络流畅 | [直接下载 Octans-Setup-v2.1.14.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.14/Octans-Setup-v2.1.14.exe) · [全部版本](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
+| **GitHub 官方发布** | 全球主发布页与完整版本归档 | [直接下载 Octans-Setup-v2.1.14.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.14/Octans-Setup-v2.1.14.exe) · [Releases 页面](https://github.com/s0ng1v/Octans/releases/latest) |
 
-安装包 **2.57 MiB**（2,691,685 字节），主程序 **891.5 KiB**，CLI **298 KiB**。
+安装包 **2.57 MiB**（2,691,563 字节），主程序 **891.5 KiB**，CLI **298 KiB**。
 
 > **使用提示**：
 > 1. 首次安装运行后，若任务栏图标被系统折叠进右下角 `^` 箭头内，直接将其拖出到任务栏即可永久常驻显示。
@@ -73,7 +73,7 @@
 > 4. 任务栏胶囊可放在两端或应用图标两侧，也可自定义位置、背景透明度、圆角和电量数字。开启电量数字后，在全局或设备设置中拖动「图文间距」即可实时预览。使用 Nebula 样式时，图标颜色可跟随主题或固定为白色。
 > 5. 在**全局设置 → AI 适配助手**中填写厂商、型号和连接方式，多台设备会依次诊断。核对原始报文后，点击「复制提示词」交给编程助手。可滚动查看完整报告，复制时包含全部设备的记录。
 > 6. 在**设置 → 工单**中可申请适配、反馈 Bug 或提出建议。设备和 Bug 工单使用同一套只读诊断，建议无需诊断。报告不会自动上传，请在 GitHub 粘贴报告或附上完整的 .txt 文件，检查后提交。
-> 7. 单独诊断可从**全局设置 → 设备诊断**进入，入口在工单上方。也可在开始菜单打开「Octans 设备诊断 (Diagnostics)」，也可双击安装目录的 `Octans-Diagnostics.cmd`。选择设备类型和连接方式，按提示开关设备、插拔充电线，完成操作后点击确认。重试后仍无法确定目标时，会自动进入全面诊断。报告可能包含其他外设的信息，分享前请核对。不适用的步骤可跳过。要排查电量不更新，请保持 Octans 运行，在最后一步等待电量变化后再结束。
+> 7. 单独诊断可从**全局设置 → 设备诊断**进入，入口在工单上方。也可在开始菜单打开「Octans 设备诊断 (Diagnostics)」，也可双击安装目录的 `Octans-Diagnostics.cmd`。选择设备类型和连接方式，按提示开关设备、插拔充电线，完成操作后点击确认。拔插后若未能自动识别目标，也可随时点击「全面诊断」。报告可能包含其他外设的信息，分享前请核对。不适用的步骤可跳过。要排查电量不更新，请保持 Octans 运行，在最后一步等待电量变化后再结束。
 
 
 
@@ -136,7 +136,7 @@ tests/      协议解析、协议表匹配、多端去重、ABI 与更新器 单
 # 一键编译命令行工具、运行 5717 项单元测试断言并构建 build\Octans.exe
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-# 一键构建并打包为 Windows 安装程序（输出 dist\Octans-Setup-v2.1.13.exe）
+# 一键构建并打包为 Windows 安装程序（输出 dist\Octans-Setup-v2.1.14.exe）
 powershell -ExecutionPolicy Bypass -File .\installer\package.ps1
 
 # 单独编译并预览无硬件 UI Demo

@@ -1,9 +1,9 @@
 {
-  "version": "2.1.13",
-  "notes": "Octans v2.1.13 在全局设置的工单上方增加设备诊断入口。手动检查和下载前会核对 GitHub 与 AtomGit 的正式版，避免沿用过期的更新提示。安装后核对主程序版本。",
-  "sha256": "1EC183F97345381DE30D61B51B9CCD5C82AC44E002B85AB265140461AA0EA0DF",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.13/Octans-Setup-v2.1.13.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.13/Octans-Setup-v2.1.13.exe",
+  "version": "2.1.14",
+  "notes": "Octans v2.1.14 优化设备诊断向导：取消拔插识别阶段的 12 秒倒计时与自动跳转，安静等待热插拔并在点击「全面诊断」前自动复核设备，同时缩短匹配阶段热插拔防抖。",
+  "sha256": "62B08DED53E6FA7A7FA6438FF4300934C7A544952583EACF771F9096D28F9E3D",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.14/Octans-Setup-v2.1.14.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.14/Octans-Setup-v2.1.14.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }
