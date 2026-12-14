@@ -27,7 +27,7 @@ typedef struct octans_capture {
     volatile LONG command, cancel, refs, frames, changes, errors, limited;
     /* CAP_LIST: -3 resets the comparison. -2 missing, -1 ambiguous, >=0 selected. */
     int category, selected, skipped, count, reference, monitor;
-    int broad, event_only, arrived;
+    int broad, event_only, arrived, removed;
     volatile LONG rescan;
     volatile LONG64 io_start;
     octans_target_t choices[OCTANS_CHOICES];

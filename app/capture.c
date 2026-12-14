@@ -552,6 +552,7 @@ static void list(capture_t *c) {
     job->selected = octans_capture_match(job->choices, job->count, job->category, job->req.conn_hint,
                                          retry ? c->other : NULL, old_count, NULL);
     job->arrived=0;
+    job->removed=0;
     if (retry && job->event_only && job->selected<0) {
         for (int i=0; i<job->count; ++i) {
             const octans_target_t *t=job->choices+i;
@@ -559,6 +560,15 @@ static void list(capture_t *c) {
             if (job->req.conn_hint && (job->req.conn_hint==OCTANS_CONN_BLUETOOTH) !=
                     !!(t->conns & BIT(OCTANS_CONN_BLUETOOTH))) continue;
             if (appeared(t,c->other,old_count)) { job->arrived=1; break; }
+        }
+        if (!job->arrived) {
+            for (int i=0; i<old_count; ++i) {
+                const octans_target_t *t=c->other+i;
+                if (t->live<=0 || (t->type==TARGET_HID && !t->vid && !t->pid)) continue;
+                if (job->req.conn_hint && (job->req.conn_hint==OCTANS_CONN_BLUETOOTH) !=
+                        !!(t->conns & BIT(OCTANS_CONN_BLUETOOTH))) continue;
+                if (appeared(t,job->choices,job->count)) { job->removed=1; break; }
+            }
         }
     }
     trace_match(c,retry,old_count,n,m);

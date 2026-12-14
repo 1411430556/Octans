@@ -4,6 +4,7 @@
 #include "octans_capture.h"
 #include <shlobj.h>
 #include <dbt.h>
+#include <math.h>
 #include <stdio.h>
 
 #include "ui_fonts.h"
@@ -13,36 +14,215 @@
 namespace octans_ui {
 namespace {
 constexpr int Width = 408, Height = 466;
-constexpr float Left = 48, Right = Width-16, Mid = (Left+Right)/2, Rail = 26;
+constexpr float Margin = 16.f;
+constexpr float Left = 48.f, Right = Width - Margin;
+constexpr float WinMid = Width * 0.5f;
+constexpr float Rail = 26.f;
+constexpr UINT_PTR TimerPoll = 1, TimerHotplug = 2, TimerAnim = 3;
+
 enum Step { Pick, Match, Normal, Off, On, Plug, Unplug, Extend, Complete, Failed };
-enum Hit { None, FirstKind, FirstLink = FirstKind+8, Reference = FirstLink+5, Record, Secondary, Retry, Primary, Close, End };
-constexpr octans_device_kind_t kinds[] = {OCTANS_DEV_MOUSE, OCTANS_DEV_KEYBOARD, OCTANS_DEV_HEADSET, OCTANS_DEV_GAMEPAD,
-                                         OCTANS_DEV_EARBUDS, OCTANS_DEV_SPEAKER, OCTANS_DEV_STYLUS, OCTANS_DEV_OTHER};
+enum Hit { None, FirstKind, FirstLink = FirstKind + 8, Reference = FirstLink + 5, Record, Secondary, Primary, Close, End };
+constexpr octans_device_kind_t kinds[] = {
+    OCTANS_DEV_MOUSE, OCTANS_DEV_KEYBOARD, OCTANS_DEV_HEADSET, OCTANS_DEV_GAMEPAD,
+    OCTANS_DEV_EARBUDS, OCTANS_DEV_SPEAKER, OCTANS_DEV_STYLUS, OCTANS_DEV_OTHER
+};
+
 struct Wizard {
     HWND hwnd, parent;
     DiagnosticHandler handler;
     octans_capture_t *job;
     UINT dpi;
     int step, pending, result, kind, link, hover, pressed, focus, seconds;
-    bool standalone, rescan, editing, marked, fixed_link;
-    int fallback, remaining;
-    ULONGLONG deadline;
+    bool standalone, rescan, editing, marked, fixed_link, removed, matched_once;
+    int fallback;
+    ULONGLONG retry_at;
+    int retry_seconds;
     wchar_t target[128], message[128], digits[4];
     D2D1_RECT_F rect[End];
+
+    bool anim_init;
+    UINT frame_ms;
+    LARGE_INTEGER qpc_freq, qpc_last;
+    float hover_t[End], press_t[End], sel_t[End];
+    float cy_cur[3], rail_cur;
+    float card_l, card_t, card_b;
+    float stage_t, stage_dir, check_t, spin_phase;
+    float edit_t, record_t, mark_t;
+
     ComPtr<ID2D1Factory> factory;
     ComPtr<ID2D1DCRenderTarget> rt;
     ComPtr<IDWriteFactory> write;
-    ComPtr<IDWriteTextFormat> title, label, center, small, segment, heading, action, trailing;
+    ComPtr<IDWriteTextFormat> title, label, center, small, segment, heading, action, trailing, keycap;
     ComPtr<ID2D1StrokeStyle> stroke;
 };
 Wizard w;
+
 const wchar_t *L10n(const wchar_t *zh, const wchar_t *en) {
     return GetState().language <= UI_LANG_ZH_TW ? zh : en;
 }
 int Px(int value) { return MulDiv(value, w.dpi, 96); }
 
 LONG Read(volatile LONG &x) { return InterlockedCompareExchange(&x, 0, 0); }
-void Repaint() { InvalidateRect(w.hwnd, nullptr, FALSE); }
+void Repaint() { if (w.hwnd) InvalidateRect(w.hwnd, nullptr, FALSE); }
+
+D2D1_COLOR_F MixColor(D2D1_COLOR_F a, D2D1_COLOR_F b, float t) {
+    t = ClampF(t, 0.f, 1.f);
+    return MakeColor(LerpF(a.r, b.r, t), LerpF(a.g, b.g, t), LerpF(a.b, b.b, t), LerpF(a.a, b.a, t));
+}
+D2D1_COLOR_F WithAlpha(D2D1_COLOR_F c, float a) {
+    c.a *= ClampF(a, 0.f, 1.f);
+    return c;
+}
+
+bool SilentHotplug() {
+    return w.step == Match && w.pending == CAP_LIST && w.matched_once && w.job && w.job->event_only;
+}
+bool IsBusy() {
+    return w.pending != 0 && w.pending != CAP_MARK && !SilentHotplug();
+}
+bool ShowReading() {
+    return w.step == Normal && w.pending != CAP_BEGIN;
+}
+bool Wired() { return w.link == OCTANS_CONN_WIRED; }
+bool CanRecord() { return w.editing && *w.digits && _wtoi(w.digits) <= 100; }
+
+void TargetMetrics(float cy[3], float &rail, float &card_l, float &card_t, float &card_b) {
+    bool pick = w.step == Pick, done = w.step >= Complete, matching = w.step == Match;
+    int current = pick || matching ? 0 : done ? 2 : 1;
+    cy[0] = 66.f;
+    cy[1] = current == 0 ? 326.f : 104.f;
+    cy[2] = done ? 142.f : 366.f;
+    rail = cy[current];
+    card_l = done ? Margin : Left;
+    card_t = matching ? 88.f : done ? 166.f : 128.f;
+    card_b = matching ? 294.f : done ? 376.f : 334.f;
+}
+
+void StopAnim() {
+    if (w.frame_ms && w.hwnd) KillTimer(w.hwnd, TimerAnim);
+    w.frame_ms = 0;
+}
+
+void SnapAnim() {
+    float cy[3];
+    TargetMetrics(cy, w.rail_cur, w.card_l, w.card_t, w.card_b);
+    for (int i = 0; i < 3; ++i) w.cy_cur[i] = cy[i];
+    for (int i = 0; i < End; ++i) {
+        w.hover_t[i] = (w.hover == i) ? 1.f : 0.f;
+        w.press_t[i] = (w.pressed == i) ? 1.f : 0.f;
+        bool sel = (i >= FirstKind && i < FirstLink && (i - FirstKind) == w.kind) ||
+                   (i >= FirstLink && i < Reference && (i - FirstLink) == w.link);
+        w.sel_t[i] = sel ? 1.f : 0.f;
+    }
+    w.stage_t = 1.f;
+    w.check_t = (w.step == Complete) ? 1.f : 0.f;
+    w.edit_t = w.editing ? 1.f : 0.f;
+    w.record_t = CanRecord() ? 1.f : 0.f;
+    w.mark_t = (w.marked || *w.message || (w.editing && _wtoi(w.digits) > 100)) ? 1.f : 0.f;
+    w.anim_init = true;
+}
+
+void KickAnim() {
+    if (!w.hwnd) return;
+    if (!w.anim_init) SnapAnim();
+    if (!ClientAnimationsEnabled()) {
+        SnapAnim();
+        StopAnim();
+        Repaint();
+        return;
+    }
+    // The recording spinner uses software rendering and repaints the whole window.
+    UINT interval = IsBusy() ? 33 : 16;
+    if (w.frame_ms != interval) {
+        QueryPerformanceFrequency(&w.qpc_freq);
+        QueryPerformanceCounter(&w.qpc_last);
+        if (SetTimer(w.hwnd, TimerAnim, interval, nullptr)) w.frame_ms = interval;
+    }
+    Repaint();
+}
+
+void BeginStage(float dir = 1.f) {
+    if (!w.anim_init) SnapAnim();
+    w.stage_t = ClientAnimationsEnabled() ? 0.f : 1.f;
+    w.stage_dir = dir;
+    if (w.step == Complete) w.check_t = ClientAnimationsEnabled() ? 0.f : 1.f;
+    KickAnim();
+}
+
+bool StepApproach(float &val, float target, float speed, float dt) {
+    float diff = target - val;
+    if (fabsf(diff) <= 0.15f) {
+        val = target;
+        return false;
+    }
+    float k = 1.f - expf(-speed * dt);
+    val += diff * k;
+    if (fabsf(target - val) <= 0.15f) {
+        val = target;
+        return false;
+    }
+    return true;
+}
+
+bool StepLinear(float &val, float target, float duration, float dt) {
+    if (fabsf(target - val) <= 0.001f) {
+        val = target;
+        return false;
+    }
+    float step = dt / duration;
+    if (val < target) val = (val + step >= target) ? target : val + step;
+    else val = (val - step <= target) ? target : val - step;
+    return fabsf(target - val) > 0.001f;
+}
+
+void StepAnim() {
+    if (!w.frame_ms) return;
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    float dt = w.qpc_freq.QuadPart
+        ? float(double(now.QuadPart - w.qpc_last.QuadPart) / double(w.qpc_freq.QuadPart))
+        : 0.016f;
+    w.qpc_last = now;
+    dt = ClampF(dt, 0.001f, 0.05f);
+
+    bool active = false;
+    float cy[3], rail, cl, ct, cb;
+    TargetMetrics(cy, rail, cl, ct, cb);
+    for (int i = 0; i < 3; ++i) active |= StepApproach(w.cy_cur[i], cy[i], 14.f, dt);
+    active |= StepApproach(w.rail_cur, rail, 12.f, dt);
+    active |= StepApproach(w.card_l, cl, 15.f, dt);
+    active |= StepApproach(w.card_t, ct, 15.f, dt);
+    active |= StepApproach(w.card_b, cb, 15.f, dt);
+
+    active |= StepLinear(w.stage_t, 1.f, 0.24f, dt);
+    if (w.step == Complete) active |= StepLinear(w.check_t, 1.f, 0.38f, dt);
+
+    for (int i = 0; i < End; ++i) {
+        float ht = (w.hover == i) ? 1.f : 0.f;
+        float pt = (w.pressed == i) ? 1.f : 0.f;
+        bool sel = (i >= FirstKind && i < FirstLink && (i - FirstKind) == w.kind) ||
+                   (i >= FirstLink && i < Reference && (i - FirstLink) == w.link);
+        float st = sel ? 1.f : 0.f;
+        active |= StepLinear(w.hover_t[i], ht, 0.13f, dt);
+        active |= StepLinear(w.press_t[i], pt, pt > w.press_t[i] ? 0.08f : 0.14f, dt);
+        active |= StepLinear(w.sel_t[i], st, 0.18f, dt);
+    }
+
+    active |= StepLinear(w.edit_t, w.editing ? 1.f : 0.f, 0.16f, dt);
+    active |= StepLinear(w.record_t, CanRecord() ? 1.f : 0.f, 0.16f, dt);
+    bool has_mark = w.marked || *w.message || (w.editing && _wtoi(w.digits) > 100);
+    active |= StepLinear(w.mark_t, has_mark ? 1.f : 0.f, 0.18f, dt);
+
+    if (IsBusy()) {
+        w.spin_phase += dt * 4.6f;
+        if (w.spin_phase > 6.2831853f) w.spin_phase -= 6.2831853f;
+        active = true;
+    }
+
+    Repaint();
+    if (!active) StopAnim();
+}
+
 bool Resources() {
     auto &s = w;
     if (!s.factory && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,
@@ -56,15 +236,20 @@ bool Resources() {
     if (!s.write) {
         if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                 reinterpret_cast<IUnknown **>(s.write.Put())))) return false;
-        auto format = [&](ComPtr<IDWriteTextFormat> &f, float size, bool center) {
-            return CreateOctansTextFormat(s.write.Get(), size >= 12.6f ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_REGULAR,
-                size, center ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_LEADING,
+        auto format = [&](ComPtr<IDWriteTextFormat> &f, DWRITE_FONT_WEIGHT weight, float size, bool center) {
+            return CreateOctansTextFormat(s.write.Get(), weight, size,
+                center ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_LEADING,
                 DWRITE_FONT_STRETCH_NORMAL, true, f);
         };
-        if (!format(s.title, 14.5f, false) || !format(s.label, 12.6f, false) || !format(s.center, 12.f, true) ||
-            !format(s.small, 11.f, false) || !format(s.segment, 11.6f, true) ||
-            !format(s.heading, 16.f, true) || !format(s.action, 13.f, true) ||
-            !format(s.trailing, 11.6f, false)) return false;
+        if (!format(s.title, DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.5f, false) ||
+            !format(s.label, DWRITE_FONT_WEIGHT_SEMI_BOLD, 12.6f, false) ||
+            !format(s.center, DWRITE_FONT_WEIGHT_REGULAR, 12.f, true) ||
+            !format(s.small, DWRITE_FONT_WEIGHT_REGULAR, 11.f, false) ||
+            !format(s.segment, DWRITE_FONT_WEIGHT_REGULAR, 11.6f, true) ||
+            !format(s.heading, DWRITE_FONT_WEIGHT_BOLD, 17.5f, true) ||
+            !format(s.action, DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.f, true) ||
+            !format(s.trailing, DWRITE_FONT_WEIGHT_REGULAR, 11.6f, false) ||
+            !format(s.keycap, DWRITE_FONT_WEIGHT_SEMI_BOLD, 10.2f, true)) return false;
         s.trailing->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
     }
     if (!s.rt) {
@@ -77,373 +262,552 @@ bool Resources() {
     }
     return true;
 }
+
 const wchar_t *Kind(int i) {
-    const wchar_t *names[] = {L10n(L"鼠标", L"Mouse"), L10n(L"键盘", L"Keyboard"), L10n(L"头戴耳机", L"Headset"),
+    const wchar_t *names[] = {
+        L10n(L"鼠标", L"Mouse"), L10n(L"键盘", L"Keyboard"), L10n(L"头戴耳机", L"Headset"),
         L10n(L"手柄", L"Gamepad"), L10n(L"耳塞", L"Earbuds"), L10n(L"音箱", L"Speaker"),
-        L10n(L"手写笔", L"Stylus"), L10n(L"其他", L"Other")};
+        L10n(L"手写笔", L"Stylus"), L10n(L"其他", L"Other")
+    };
     return names[i];
 }
+
 const wchar_t *Link(int i) {
-    const wchar_t *names[] = {L10n(L"自动", L"Auto"), L"2.4G", L10n(L"蓝牙", L"Bluetooth"),
-                              L10n(L"有线", L"Wired"), L10n(L"星闪", L"NearLink")};
+    const wchar_t *names[] = {
+        L10n(L"自动", L"Auto"), L"2.4G", L10n(L"蓝牙", L"Bluetooth"),
+        L10n(L"有线", L"Wired"), L10n(L"星闪", L"NearLink")
+    };
     return names[i];
 }
 
 void Layout() {
     ZeroMemory(w.rect, sizeof(w.rect));
-    w.rect[Close] = MakeRect(370,11,396,37);
+    w.rect[Close] = MakeRect(366, 11, 392, 37);
     if (w.step == Pick) {
-        for (int i=0; i<8; ++i) {
-            float x = Left+88.f*(i%4), y = 86+69.f*(i/4);
-            w.rect[FirstKind+i] = MakeRect(x, y, x+80, y+61);
+        for (int i = 0; i < 8; ++i) {
+            float x = Left + 88.f * (i % 4), y = 88.f + 68.f * (i / 4);
+            w.rect[FirstKind + i] = MakeRect(x, y, x + 80.f, y + 60.f);
         }
-        const float widths[] = {54,54,76,59,69};
+        const float widths[] = {54, 54, 76, 59, 69};
         float x = Left;
-        for (int i=0; !w.fixed_link && i<5; ++i) {
+        for (int i = 0; !w.fixed_link && i < 5; ++i) {
             float width = GetState().language <= UI_LANG_ZH_TW ? 62.4f : widths[i];
-            w.rect[FirstLink+i] = MakeRect(x,257,x+width,287);
-            x += width+8;
+            w.rect[FirstLink + i] = MakeRect(x, 260.f, x + width, 290.f);
+            x += width + 8.f;
         }
     }
-    if (w.step == Normal || w.step == Extend) {
-        w.rect[Reference] = MakeRect(231,287,303,319);
-        w.rect[Record] = MakeRect(311,287,375,319);
+    if (ShowReading()) {
+        w.rect[Reference] = MakeRect(222.f, 287.f, 302.f, 319.f);
+        w.rect[Record] = MakeRect(310.f, 287.f, 376.f, 319.f);
     }
-    bool second = w.step != Pick && w.step != Extend && w.step != Failed;
-    if (second) w.rect[Secondary] = MakeRect(Left,406,Mid-4,446);
-    w.rect[Primary] = MakeRect(second ? Mid+4 : Left,406,Right,446);
-    if (w.step==Match && w.deadline && !w.pending) {
-        w.rect[Secondary] = MakeRect(Left,406,128,446);
-        w.rect[Retry] = MakeRect(136,406,254,446);
-        w.rect[Primary] = MakeRect(262,406,Right,446);
+    bool two_buttons = (w.step == Match && w.matched_once) ||
+                       (w.step >= Off && w.step <= Unplug) ||
+                       w.step == Complete;
+    if (two_buttons) {
+        w.rect[Secondary] = MakeRect(Margin, 404.f, WinMid - 5.f, 444.f);
+        w.rect[Primary] = MakeRect(WinMid + 5.f, 404.f, Right, 444.f);
+    } else {
+        w.rect[Primary] = MakeRect(Margin, 404.f, Right, 444.f);
     }
     w.focus = w.hover = w.pressed = None;
-    Repaint();
+    KickAnim();
 }
 
-bool Wired() { return w.link == OCTANS_CONN_WIRED; }
-bool CanRecord() { return w.editing && *w.digits && _wtoi(w.digits)<=100; }
 void CancelReading() {
     if (!w.editing) return;
     w.editing = false;
     w.digits[0] = 0;
-    if (w.focus==Reference) w.focus = None;
-    Repaint();
+    if (w.focus == Reference) w.focus = None;
+    KickAnim();
 }
+
 void Paint(HDC dc) {
     RECT rc;
     GetClientRect(w.hwnd, &rc);
     if (!Resources() || FAILED(w.rt->BindDC(dc, &rc))) return;
+    if (!w.anim_init) SnapAnim();
+
     auto rt = w.rt.Get();
     ComPtr<ID2D1SolidColorBrush> brush;
     if (FAILED(rt->CreateSolidColorBrush(HexColor(0), brush.Put()))) return;
     auto b = brush.Get();
+
+    // Unified fresh green palette (zero black buttons, zero black device icons)
     bool dark = GetState().is_dark;
-    auto bg = HexColor(dark ? 0x1c1c20 : 0xf3f4f7);
-    auto surface = HexColor(dark ? 0x29292c : 0xffffff);
-    auto edge = HexColor(dark ? 0x414146 : 0xe0e1e4);
-    auto accent = HexColor(dark ? 0x30d158 : 0x28b857);
-    auto green = HexColor(dark ? 0x48dd75 : 0x16853a);
-    auto tint = HexColor(dark ? 0x20392b : 0xe1f4e7);
-    auto ink = HexColor(dark ? 0xf5f5f7 : 0x1d1d1f);
-    auto sub = HexColor(dark ? 0xb1b1b6 : 0x67686e);
-    auto strong = HexColor(dark ? 0xf0f3f6 : 0x1f2328);
-    auto inverse = HexColor(dark ? 0x1f2328 : 0xffffff);
-    auto white = HexColor(0xffffff);
-    auto box = [&](D2D1_RECT_F r, D2D1_COLOR_F c, float radius, bool outline=false) {
+    auto bg          = HexColor(dark ? 0x161b18 : 0xf4f8f5);
+    auto surface     = HexColor(dark ? 0x202723 : 0xffffff);
+    auto surface_hov = HexColor(dark ? 0x27332c : 0xf0faf3);
+    auto edge        = HexColor(dark ? 0x334038 : 0xdbe7df);
+    auto edge_soft   = HexColor(dark ? 0x3c5244 : 0xc5dfd0);
+    auto accent      = HexColor(dark ? 0x30d158 : 0x26b355);
+    auto primary_bg  = HexColor(dark ? 0x26b554 : 0x20a64d);
+    auto primary_hov = HexColor(dark ? 0x2ec860 : 0x1b9644);
+    auto primary_prs = HexColor(dark ? 0x1f9946 : 0x168039);
+    auto primary_dis = HexColor(dark ? 0x24362b : 0xd9ece0);
+    auto primary_dt  = HexColor(dark ? 0x6ea680 : 0x5c8f6e);
+    auto green       = HexColor(dark ? 0x4ee07a : 0x157f38);
+    auto glyph_idle  = HexColor(dark ? 0x66ba82 : 0x3d945b);
+    auto badge_muted = HexColor(dark ? 0x3d6e4f : 0x5a9e72);
+    auto tint        = HexColor(dark ? 0x1e3829 : 0xe3f6e9);
+    auto ink         = HexColor(dark ? 0xf0f6f2 : 0x162b1f);
+    auto sub         = HexColor(dark ? 0x99afa1 : 0x567060);
+    auto white       = HexColor(0xffffff);
+    auto warn        = HexColor(0xf29927);
+
+    auto box = [&](D2D1_RECT_F r, D2D1_COLOR_F c, float radius, bool outline = false, float stroke_w = 1.f) {
         b->SetColor(c);
         auto rr = MakeRoundedRect(r, radius, radius);
-        if (outline) rt->DrawRoundedRectangle(rr, b, 1);
+        if (outline) rt->DrawRoundedRectangle(rr, b, stroke_w);
         else rt->FillRoundedRectangle(rr, b);
     };
-    auto text = [&](const wchar_t *str, D2D1_RECT_F r, D2D1_COLOR_F c, IDWriteTextFormat *font) {
+    auto text = [&](const wchar_t *str, D2D1_RECT_F r, D2D1_COLOR_F c, IDWriteTextFormat *font,
+                    float *out_width = nullptr) {
         b->SetColor(c);
-        // Align the visible glyphs, including mixed Latin and CJK font fallbacks.
         ComPtr<IDWriteTextLayout> layout;
-        if (FAILED(w.write->CreateTextLayout(str,UINT32(wcslen(str)),font,r.right-r.left,r.bottom-r.top,layout.Put()))) return;
+        if (FAILED(w.write->CreateTextLayout(str, UINT32(wcslen(str)), font,
+                r.right - r.left, r.bottom - r.top, layout.Put()))) return;
         DWRITE_OVERHANG_METRICS m{};
         layout->GetOverhangMetrics(&m);
-        float dx = font->GetTextAlignment()==DWRITE_TEXT_ALIGNMENT_CENTER ? (m.left-m.right)*.5f : 0;
-        rt->DrawTextLayout(MakePt(r.left+dx,r.top+(m.top-m.bottom)*.5f),layout.Get(),b,D2D1_DRAW_TEXT_OPTIONS_CLIP);
-    };
-    auto line = [&](float x, float y, float x2, float y2, D2D1_COLOR_F c, float weight=1.4f) {
-        b->SetColor(c);
-        rt->DrawLine(MakePt(x,y), MakePt(x2,y2), b, weight, w.stroke.Get());
-    };
-    auto check = [&](float x, float y, float k, D2D1_COLOR_F c) {
-        line(x-4*k,y,x-k,y+3*k,c,1.7f*k);
-        line(x-k,y+3*k,x+4*k,y-3*k,c,1.7f*k);
-    };
-    auto hover = [&](int id, float radius) {
-        auto r = w.rect[id];
-        if (w.hover == id || w.pressed == id) {
-            float a = w.pressed == id ? .12f : .055f;
-            box(r, dark ? MakeColor(1,1,1,a) : MakeColor(0,0,0,a), radius);
+        if (out_width) {
+            DWRITE_TEXT_METRICS tm{};
+            if (SUCCEEDED(layout->GetMetrics(&tm))) *out_width = tm.width;
         }
-        if (w.focus == id) box(MakeRect(r.left-2,r.top-2,r.right+2,r.bottom+2),green,radius+2,true);
+        float dx = font->GetTextAlignment() == DWRITE_TEXT_ALIGNMENT_CENTER ? (m.left - m.right) * 0.5f : 0;
+        rt->DrawTextLayout(MakePt(r.left + dx, r.top + (m.top - m.bottom) * 0.5f),
+                           layout.Get(), b, D2D1_DRAW_TEXT_OPTIONS_CLIP);
     };
+    auto line = [&](float x, float y, float x2, float y2, D2D1_COLOR_F c, float weight = 1.4f) {
+        b->SetColor(c);
+        rt->DrawLine(MakePt(x, y), MakePt(x2, y2), b, weight, w.stroke.Get());
+    };
+    auto check_progress = [&](float x, float y, float k, D2D1_COLOR_F c, float prog) {
+        prog = ClampF(prog, 0.f, 1.f);
+        if (prog <= 0.f) return;
+        float p1 = EaseOutCubic(ClampF(prog / 0.42f, 0.f, 1.f));
+        float x0 = x - 4 * k, y0 = y, x1 = x - k, y1 = y + 3 * k, x2 = x + 4 * k, y2 = y - 3 * k;
+        line(x0, y0, LerpF(x0, x1, p1), LerpF(y0, y1, p1), c, 1.8f * k);
+        if (prog > 0.38f) {
+            float p2 = EaseOutCubic(ClampF((prog - 0.38f) / 0.62f, 0.f, 1.f));
+            line(x1, y1, LerpF(x1, x2, p2), LerpF(y1, y2, p2), c, 1.8f * k);
+        }
+    };
+    auto draw_spinner = [&](float cx, float cy, float r, D2D1_COLOR_F c) {
+        constexpr int segs = 14;
+        constexpr float arc = 1.85f;
+        for (int i = 0; i < segs; ++i) {
+            float a0 = w.spin_phase + arc * (float(i) / segs);
+            float a1 = w.spin_phase + arc * (float(i + 1) / segs);
+            float alpha = 0.25f + 0.75f * (float(i + 1) / segs);
+            line(cx + cosf(a0) * r, cy + sinf(a0) * r,
+                 cx + cosf(a1) * r, cy + sinf(a1) * r, WithAlpha(c, alpha), 2.2f);
+        }
+    };
+    auto focus_ring = [&](int id, float radius) {
+        if (w.focus != id) return;
+        auto r = w.rect[id];
+        box(MakeRect(r.left - 2, r.top - 2, r.right + 2, r.bottom + 2), accent, radius + 2, true, 1.5f);
+    };
+    auto inset_rect = [](D2D1_RECT_F r, float d) {
+        return MakeRect(r.left + d, r.top + d, r.right - d, r.bottom - d);
+    };
+
     rt->BeginDraw();
     rt->Clear(bg);
-    box(MakeRect(.5f,.5f,Width-.5f,Height-.5f),edge,8,true);
-    line(17,24,21,24,accent);
-    line(21,24,24,18,accent);
-    line(24,18,28,30,accent);
-    line(28,30,31,24,accent);
-    line(31,24,35,24,accent);
-    text(L10n(L"设备诊断",L"Device diagnostics"),MakeRect(Left,5,360,43),ink,w.title.Get());
-    hover(Close,13);
-    line(379,20,387,28,sub);
-    line(379,28,387,20,sub);
+    box(MakeRect(0.5f, 0.5f, Width - 0.5f, Height - 0.5f), edge, 8.f, true);
 
+    // Header
+    line(17, 24, 21, 24, accent, 1.6f);
+    line(21, 24, 24, 18, accent, 1.6f);
+    line(24, 18, 28, 30, accent, 1.6f);
+    line(28, 30, 31, 24, accent, 1.6f);
+    line(31, 24, 35, 24, accent, 1.6f);
+    text(L10n(L"设备诊断", L"Device diagnostics"), MakeRect(Left, 5, 356, 43), ink, w.title.Get());
+    {
+        float ch = EaseOutCubic(w.hover_t[Close]);
+        float cp = EaseOutCubic(w.press_t[Close]);
+        if (ch > 0.01f || cp > 0.01f) {
+            box(inset_rect(w.rect[Close], cp * 0.8f), WithAlpha(tint, ch * 0.85f + cp * 0.15f), 13.f);
+        }
+        focus_ring(Close, 13.f);
+        auto xc = MixColor(sub, green, ch);
+        line(375, 20, 383, 28, xc);
+        line(375, 28, 383, 20, xc);
+    }
+
+    // Left 3-step vertical rail (strictly between node 1 and node 3, smoothly animated)
     auto j = w.job;
     bool pick = w.step == Pick, done = w.step >= Complete;
     int current = pick || w.step == Match ? 0 : done ? 2 : 1;
-    float cy[] = {65, current==0 ? 320.f : 109.f, done ? 153.f : 370.f};
     wchar_t summary[192];
-    swprintf(summary,ARRAYSIZE(summary),L"%ls  ·  %ls",Kind(w.kind),
-        w.link ? Link(w.link) : L10n(L"自动识别", L"Automatic"));
-    const wchar_t *titles[] = {pick ? L10n(L"设备类型",L"Device type") : summary,
-        L10n(L"记录状态变化",L"Record changes"), L10n(L"诊断报告",L"Diagnostic report")};
-    line(Rail,38,Rail,445,edge,2);
-    line(Rail,38,Rail,w.step==Complete ? 445.f : cy[current],accent,2);
-    for (int i=0; i<3; ++i) {
-        float y = cy[i];
-        bool active = i == current;
-        if (active) box(MakeRect(11,y-15,41,y+15),MakeColor(.16f,.75f,.34f,.15f),15);
-        auto badge = MakeRect(16,y-10,36,y+10);
-        box(badge, i<=current ? accent : edge,10);
-        if (i<current || w.step==Complete) check(Rail,y,1,white);
-        else text(i==0 ? L"1" : i==1 ? L"2" : L"3",badge,active ? white : sub,w.center.Get());
-        float end = i==0 ? (pick ? 146.f : 180.f) : 378.f;
-        text(titles[i],MakeRect(Left,y-14,end,y+14),i>current ? sub : ink,w.label.Get());
-    }
-    auto choice = [&](int id, const wchar_t *name, bool selected, int kind=-1) {
-        auto r = w.rect[id];
-        float radius = kind<0 ? 15.f : 10.f;
-        box(r,selected ? tint : surface,radius);
-        box(r,selected ? accent : edge,radius,true);
-        hover(id,radius);
-        if (kind>=0) {
-            b->SetColor(selected ? green : ink);
-            DrawDeviceGlyph(w.factory.Get(),rt,b,kinds[kind],(r.left+r.right)/2,r.top+21,13);
-            r.top += 32;
-        }
-        text(name,r,selected ? green : ink,w.segment.Get());
+    swprintf(summary, ARRAYSIZE(summary), L"%ls  ·  %ls", Kind(w.kind),
+             w.link ? Link(w.link) : L10n(L"自动识别", L"Automatic"));
+    const wchar_t *titles[] = {
+        pick ? L10n(L"设备类型", L"Device type") : summary,
+        L10n(L"记录状态变化", L"Record changes"),
+        L10n(L"诊断报告", L"Diagnostic report")
     };
-    const wchar_t *main = L10n(L"开始诊断",L"Start diagnostics");
+    line(Rail, w.cy_cur[0], Rail, w.cy_cur[2], edge, 2.f);
+    if (w.rail_cur > w.cy_cur[0] + 0.5f) {
+        line(Rail, w.cy_cur[0], Rail, w.rail_cur, accent, 2.f);
+    }
+    for (int i = 0; i < 3; ++i) {
+        float y = w.cy_cur[i];
+        bool active = i == current;
+        bool failed_node = w.step == Failed && i == 2;
+        if (active) {
+            box(MakeRect(Rail - 14, y - 14, Rail + 14, y + 14),
+                failed_node ? MakeColor(1, 0.6f, 0.1f, 0.16f) : MakeColor(0.15f, 0.72f, 0.34f, 0.16f), 14.f);
+        }
+        auto badge = MakeRect(Rail - 10, y - 10, Rail + 10, y + 10);
+        box(badge, failed_node ? warn : i <= current ? accent : edge, 10.f);
+        if (failed_node) {
+            text(L"!", badge, white, w.center.Get());
+        } else if (i < current || w.step == Complete) {
+            check_progress(Rail, y, 1.f, white, (w.step == Complete && i == 2) ? w.check_t : 1.f);
+        } else {
+            text(i == 0 ? L"1" : i == 1 ? L"2" : L"3", badge, active ? white : sub, w.center.Get());
+        }
+        float end = i == 0 ? (pick ? 154.f : 186.f) : 378.f;
+        text(titles[i], MakeRect(Left, y - 13, end, y + 13), i > current ? sub : ink, w.label.Get());
+    }
+
+    float stage_e = EaseOutCubic(w.stage_t);
+    float stage_y = (1.f - stage_e) * 10.f * w.stage_dir;
+
+    auto choice = [&](int id, const wchar_t *name, int kind = -1) {
+        float se = EaseOutCubic(w.sel_t[id]);
+        float he = EaseOutCubic(w.hover_t[id]);
+        float pe = EaseOutCubic(w.press_t[id]);
+        auto r = inset_rect(w.rect[id], pe * 1.1f);
+        r.top += stage_y;
+        r.bottom += stage_y;
+        float radius = kind < 0 ? 15.f : 10.f;
+        auto fill = MixColor(MixColor(surface, surface_hov, he), tint, se);
+        auto brd = MixColor(MixColor(edge, edge_soft, he), accent, se);
+        box(r, WithAlpha(fill, stage_e), radius);
+        box(r, WithAlpha(brd, stage_e), radius, true, LerpF(1.f, 1.4f, se));
+        focus_ring(id, radius);
+        if (kind >= 0) {
+            auto gc = MixColor(MixColor(glyph_idle, green, he * 0.5f), green, se);
+            b->SetColor(WithAlpha(gc, stage_e));
+            DrawDeviceGlyph(w.factory.Get(), rt, b, kinds[kind], (r.left + r.right) * 0.5f, r.top + 21.f, 13.f);
+            r.top += 32.f;
+        }
+        auto tc = MixColor(MixColor(ink, green, he * 0.45f), green, se);
+        text(name, r, WithAlpha(tc, stage_e), w.segment.Get());
+    };
+
+    bool busy = IsBusy();
+    const wchar_t *main = L10n(L"开始诊断", L"Start diagnostics");
     const wchar_t *other = nullptr;
+
     if (pick) {
         if (*j->req.model_hint || *j->req.brand_hint) {
-            swprintf(summary,ARRAYSIZE(summary),L"%ls %ls",j->req.brand_hint,j->req.model_hint);
-            text(summary,MakeRect(150,51,Right,79),sub,w.trailing.Get());
+            swprintf(summary, ARRAYSIZE(summary), L"%ls %ls", j->req.brand_hint, j->req.model_hint);
+            text(summary, MakeRect(156, w.cy_cur[0] - 13, Right, w.cy_cur[0] + 13), sub, w.trailing.Get());
         }
-        for (int i=0; i<8; ++i) choice(FirstKind+i,Kind(i),w.kind==i,i);
-        text(L10n(L"连接方式",L"Connection"),MakeRect(48,224,300,250),ink,w.label.Get());
+        for (int i = 0; i < 8; ++i) choice(FirstKind + i, Kind(i), i);
+        text(L10n(L"连接方式", L"Connection"),
+             MakeRect(Left, 232 + stage_y, 260, 254 + stage_y), WithAlpha(ink, stage_e), w.label.Get());
         if (w.fixed_link) {
-            box(MakeRect(48,257,142,287),tint,15);
-            text(Link(w.link),MakeRect(48,257,142,287),green,w.segment.Get());
-            text(L10n(L"已沿用上一步的选择",L"From the previous step"),MakeRect(153,257,392,287),sub,w.small.Get());
-        } else for (int i=0; i<5; ++i) choice(FirstLink+i,Link(i),w.link==i);
-        text(L10n(L"请先连好设备，再按提示操作。",L"Connect the device and follow the prompts."),
-             MakeRect(48,332,392,356),sub,w.small.Get());
+            auto pill = MakeRect(Left, 260 + stage_y, Left + 88, 290 + stage_y);
+            box(pill, WithAlpha(tint, stage_e), 15.f);
+            box(pill, WithAlpha(accent, stage_e), 15.f, true, 1.3f);
+            text(Link(w.link), pill, WithAlpha(green, stage_e), w.segment.Get());
+        } else {
+            for (int i = 0; i < 5; ++i) choice(FirstLink + i, Link(i));
+        }
     } else {
         bool matching = w.step == Match;
-        float y = matching ? 88.f : done ? 180.f : 135.f;
-        float bottom = matching ? 285.f : done ? 383.f : 343.f;
-        auto panel = MakeRect(Left,y,Right,bottom);
-        box(panel,surface,12);
-        box(panel,edge,12,true);
-        bool showReading = w.rect[Reference].right != 0;
+        float cardLeft = w.card_l, cardTop = w.card_t, cardBottom = w.card_b;
+        float cardMid = (cardLeft + Right) * 0.5f;
+        auto panel = MakeRect(cardLeft, cardTop, Right, cardBottom);
+        box(panel, surface, 12.f);
+        box(panel, edge, 12.f, true);
+
+        bool showReading = ShowReading();
         bool good = w.step == Complete && !Read(j->limited);
-        const wchar_t *heading = nullptr, *hint = nullptr, *note = nullptr;
-        wchar_t detail[160];
-        other = L10n(L"跳过",L"Skip");
+        const wchar_t *heading = nullptr, *sub1 = nullptr, *sub2 = nullptr;
+        wchar_t detail[160] = {};
+
         switch (w.step) {
         case Match:
-            heading = w.pending ? L10n(L"正在识别设备",L"Finding your device") :
-                j->selected == -2 ? L10n(L"还没找到设备",L"Device not found") :
-                                    L10n(L"需要确认是哪一台",L"Identify your device");
-            hint = w.pending ? L10n(L"请保持连接。",L"Keep the device connected.") :
-                w.link == OCTANS_CONN_BLUETOOTH ? L10n(L"断开这台设备的蓝牙，稍等片刻再连接。",L"Disconnect Bluetooth briefly, then reconnect.") :
-                w.link == OCTANS_CONN_WIRED ? L10n(L"拔下这台设备的连接线，稍等片刻再插回。",L"Unplug its cable briefly, then reconnect.") :
-                L10n(L"请只断开这台设备，等两秒再连接。",L"Disconnect only this device for two seconds.");
-            if (!w.pending) {
-                if (w.link == OCTANS_CONN_DONGLE_24G || w.link == OCTANS_CONN_NEARLINK)
-                    hint = L10n(L"拔下电脑上的无线 USB 插头，等两秒再插回。",L"Unplug the USB adapter for two seconds, then reconnect.");
-                swprintf(detail,ARRAYSIZE(detail),L10n(L"%d 秒后重试，仍未找到将自动全面诊断。",L"Retry in %d s, then full scan if still unmatched."),w.remaining);
-                note = detail;
+            if (busy) {
+                heading = L10n(L"正在识别设备", L"Finding device");
+            } else if (w.removed) {
+                heading = (w.link == OCTANS_CONN_DONGLE_24G || w.link == OCTANS_CONN_NEARLINK)
+                    ? L10n(L"请插回无线接收器", L"Plug the receiver back in")
+                    : w.link == OCTANS_CONN_WIRED
+                        ? L10n(L"请插回连接线", L"Plug the cable back in")
+                        : w.link == OCTANS_CONN_BLUETOOTH
+                            ? L10n(L"请重新连接蓝牙", L"Reconnect Bluetooth")
+                            : L10n(L"请重新连接设备", L"Reconnect the device");
+                sub1 = (w.link == OCTANS_CONN_BLUETOOTH || !w.link)
+                    ? L10n(L"重连后自动继续", L"Continues automatically once reconnected")
+                    : L10n(L"插回后自动继续", L"Continues automatically once replugged");
+            } else {
+                heading = (w.link == OCTANS_CONN_DONGLE_24G || w.link == OCTANS_CONN_NEARLINK)
+                    ? L10n(L"拔下无线接收器，再插回", L"Unplug receiver, then replug")
+                    : w.link == OCTANS_CONN_WIRED
+                        ? L10n(L"拔下连接线，再插回", L"Unplug cable, then replug")
+                        : w.link == OCTANS_CONN_BLUETOOTH
+                            ? L10n(L"断开蓝牙，再重新连接", L"Disconnect, then reconnect")
+                            : L10n(L"断开设备，再重新连接", L"Disconnect, then reconnect");
+                sub1 = (w.link == OCTANS_CONN_BLUETOOTH || !w.link)
+                    ? L10n(L"重连后自动继续", L"Continues automatically once reconnected")
+                    : L10n(L"插回后自动继续", L"Continues automatically once replugged");
             }
-            main = L10n(L"全面诊断",L"Full scan");
-            other = L10n(L"返回",L"Back");
+            if (!busy && w.retry_at) {
+                swprintf(detail, ARRAYSIZE(detail), L10n(L"%d 秒后重试，未识别将自动全面诊断",
+                    L"Retry in %d s, then full scan if unmatched"), w.retry_seconds);
+                sub2 = detail;
+            }
+            main = L10n(L"全面诊断", L"Full scan");
+            if (w.matched_once) other = L10n(L"返回", L"Back");
             break;
         case Normal:
-            heading = w.pending == CAP_BEGIN ? L10n(L"正在记录当前状态",L"Recording current state") :
-                                               L10n(L"已记录当前状态",L"Initial state recorded");
-            hint = Wired() ? L10n(L"接下来按提示开关设备、插拔连接线。",L"Next, we’ll check power and connection changes.") :
-                             L10n(L"接下来按提示开关设备、插拔充电线。",L"Next, we’ll check power and charging changes.");
-            main = L10n(L"继续诊断",L"Continue");
-            other = L10n(L"快速结束",L"Finish now");
-            if (j->broad) {
-                heading = w.pending==CAP_BEGIN ? L10n(L"正在全面诊断",L"Running full scan") :
-                                                L10n(L"已记录系统可见的设备信息",L"Device inventory recorded");
-                hint = L10n(L"暂时分不清是哪台设备，可继续记录变化。",L"Device not isolated. Continue to compare changes.");
+            if (w.pending == CAP_BEGIN) {
+                heading = j->broad ? L10n(L"正在全面诊断", L"Running full scan")
+                                   : L10n(L"正在记录当前状态", L"Recording current state");
+            } else {
+                heading = L10n(L"已记录当前状态", L"Initial state recorded");
+                sub1 = L10n(L"点击「下一步」继续", L"Click “Next” to continue");
             }
+            main = L10n(L"下一步", L"Next");
             break;
         case Off:
-            heading = L10n(L"关闭设备电源",L"Turn off your device");
-            main = L10n(L"已关闭",L"Turned off");
-            hint = L10n(L"关掉设备上的电源开关，再点击「已关闭」。",L"Switch off the device, then click “Turned off”.");
-            note = L10n(L"没有电源开关时，点击「跳过」。",L"If there’s no power switch, click “Skip”.");
+            heading = busy ? L10n(L"正在记录…", L"Recording…") : L10n(L"关闭设备电源", L"Turn off the device");
+            if (!busy) sub1 = L10n(L"完成后点击「已关闭」", L"Click “Turned off” when done");
+            main = L10n(L"已关闭", L"Turned off");
+            other = L10n(L"跳过", L"Skip");
             break;
         case On:
-            heading = L10n(L"重新打开设备",L"Turn it back on");
-            hint = L10n(L"等设备恢复连接后，点击「已重新连接」。",L"Once connected, click “Reconnected”.");
-            main = L10n(L"已重新连接",L"Reconnected");
+            heading = busy ? L10n(L"正在记录…", L"Recording…") : L10n(L"重新打开并连接设备", L"Turn on and reconnect");
+            if (!busy) sub1 = L10n(L"完成后点击「已连接」", L"Click “Reconnected” when done");
+            main = L10n(L"已连接", L"Reconnected");
+            other = L10n(L"跳过", L"Skip");
             break;
         case Plug:
-            heading = Wired() ? L10n(L"重新插入连接线",L"Reconnect the cable") : L10n(L"插入充电线",L"Connect the charging cable");
-            hint = Wired() ? L10n(L"等设备恢复连接后，点击「已插入」。",L"Once reconnected, click “Connected”.") :
-                L10n(L"将设备接到电脑，开始充电后点击「已插入」。",L"Once charging starts, click “Connected”.");
-            if (!Wired()) note = L10n(L"设备不支持充电时，点击「跳过」。",L"If the device can’t charge, click “Skip”.");
-            main = L10n(L"已插入",L"Connected");
+            heading = busy ? L10n(L"正在记录…", L"Recording…")
+                : !w.link ? L10n(L"插上或拔下连接线", L"Plug or unplug the cable")
+                : Wired() ? L10n(L"插回连接线", L"Plug the cable back in")
+                          : L10n(L"插入充电线", L"Plug in charging cable");
+            main = !w.link ? L10n(L"已切换", L"Changed") : L10n(L"已插入", L"Plugged in");
+            if (!busy) sub1 = !w.link ? L10n(L"完成后点击「已切换」", L"Click “Changed” when done")
+                                      : L10n(L"完成后点击「已插入」", L"Click “Plugged in” when done");
+            other = L10n(L"跳过", L"Skip");
             break;
         case Unplug:
-            heading = Wired() ? L10n(L"拔下连接线",L"Unplug the cable") : L10n(L"拔掉充电线",L"Unplug the charging cable");
-            hint = Wired() ? L10n(L"拔下连接线后，点击「已拔掉」。",L"Unplug the cable, then click “Unplugged”.") :
-                L10n(L"等设备恢复无线连接后，点击「已拔掉」。",L"Once wireless is back, click “Unplugged”.");
-            main = L10n(L"已拔掉",L"Unplugged");
+            heading = busy ? L10n(L"正在记录…", L"Recording…")
+                : !w.link ? L10n(L"恢复原来的连接", L"Restore the connection")
+                : Wired() ? L10n(L"拔下连接线", L"Unplug the cable")
+                          : L10n(L"拔掉充电线", L"Unplug charging cable");
+            main = !w.link ? L10n(L"已恢复", L"Restored") : L10n(L"已拔掉", L"Unplugged");
+            if (!busy) sub1 = !w.link ? L10n(L"完成后点击「已恢复」", L"Click “Restored” when done")
+                                      : L10n(L"完成后点击「已拔掉」", L"Click “Unplugged” when done");
+            other = L10n(L"跳过", L"Skip");
             break;
         case Extend:
-            heading = L10n(L"可以生成报告了",L"Ready to finish");
-            hint = L10n(L"需要观察更久，可以保持窗口打开。",L"Leave this window open to keep recording.");
-            main = L10n(L"生成诊断报告",L"Create report");
-            other = nullptr;
+            heading = w.pending == CAP_FINISH ? L10n(L"正在生成报告", L"Creating report")
+                                              : L10n(L"可以生成报告了", L"Ready to create report");
+            if (w.pending != CAP_FINISH) sub1 = L10n(L"点击「生成诊断报告」完成", L"Click “Create report” to finish");
+            main = L10n(L"生成诊断报告", L"Create report");
             break;
         case Complete:
-            heading = good ? L10n(L"诊断报告已生成",L"Report ready") : L10n(L"记录已提前停止",L"Recording stopped early");
-            if (good && j->broad) heading = L10n(L"全面诊断报告已生成",L"Full scan report ready");
-            swprintf(detail,ARRAYSIZE(detail),L10n(L"记录时长 %d:%02d    ·    文件大小 %.1f KB",L"Duration %d:%02d    ·    %.1f KB"),
-                     w.seconds/60,w.seconds%60,j->length/1024.);
-            hint = detail;
-            note = *w.message ? w.message : !good ? L10n(L"报告仅包含停止前记录的内容。",L"The report contains a partial recording.") :
-                j->broad ? L10n(L"报告可能包含其他外设的信息，分享前请核对。",L"May include other peripherals. Review before sharing.") :
-                w.handler ? L10n(L"确认后将带回本次诊断内容。",L"Use this report to continue.") :
-                            L10n(L"可以复制报告，也可以保存为文本文件。",L"Copy the report or save it as a text file.");
-            main = w.handler ? L10n(L"使用这份报告",L"Use report") : L10n(L"复制完整报告",L"Copy full report");
-            other = L10n(L"存到桌面",L"Save to desktop");
+            heading = !good ? L10n(L"诊断报告已生成（部分）", L"Partial report ready")
+                : j->broad ? L10n(L"全面诊断报告已生成", L"Full scan report ready")
+                           : L10n(L"诊断报告已生成", L"Report ready");
+            swprintf(detail, ARRAYSIZE(detail),
+                     L10n(L"时长 %d:%02d  ·  %.1f KB", L"%d:%02d  ·  %.1f KB"),
+                     w.seconds / 60, w.seconds % 60, j->length / 1024.0);
+            sub1 = detail;
+            if (*w.message) sub2 = w.message;
+            else if (j->broad) sub2 = L10n(L"可能包含其他外设信息，分享前请核对", L"Check for other devices before sharing");
+            main = w.handler ? L10n(L"使用这份报告", L"Use report") : L10n(L"复制完整报告", L"Copy report");
+            other = L10n(L"存到桌面", L"Save to desktop");
             break;
         default:
-            heading = L10n(L"未能完成诊断",L"Couldn’t finish");
-            hint = L10n(L"请检查设备连接，稍后重新诊断。",L"Check the connection and try again.");
-            main = L10n(L"关闭",L"Close");
-            other = nullptr;
+            heading = L10n(L"诊断失败", L"Diagnostics failed");
+            sub1 = L10n(L"请检查连接后重试", L"Check connection and try again");
+            main = L10n(L"关闭", L"Close");
+            break;
         }
-        if (w.step>=Off && w.step<=Unplug) {
-            bool unknownLink = !w.link && (w.step==Plug || w.step==Unplug);
-            if (unknownLink) {
-                heading = w.step==Plug ? L10n(L"改变连接状态",L"Change the connection") :
-                                         L10n(L"恢复原来的连接",L"Restore the connection");
-                hint = w.step==Plug ? L10n(L"接上或拔下连接线，然后点击「已切换」。",L"Plug or unplug the cable and click “Changed”.") :
-                                      L10n(L"将连接线恢复原状，然后点击「已恢复」。",L"Restore the cable and click “Restored”.");
-                main = w.step==Plug ? L10n(L"已切换",L"Changed") : L10n(L"已恢复",L"Restored");
-                note = L10n(L"没有连接线时，点击「跳过」。",L"If you have no cable, click “Skip”.");
-            }
-            if (w.pending) {
-                hint = L10n(L"正在记录，请稍候。",L"Recording, please wait.");
-                note = nullptr;
-            } else if (kinds[w.kind]==OCTANS_DEV_MOUSE && (w.step==Off || (w.step==Unplug && Wired()) || unknownLink)) {
-                const bool enter = w.focus==None || w.focus==Primary;
-                swprintf(detail,ARRAYSIZE(detail),enter ?
-                    L10n(L"点击「%ls」或按回车键，任选一种即可。",L"Click “%ls” or press Enter.") :
-                    L10n(L"点击「%ls」即可继续。",L"Click “%ls” to continue."),main);
-                if (unknownLink) hint = w.step==Plug ? L10n(L"接上或拔下鼠标连接线。",L"Plug or unplug the mouse cable.") :
-                                                       L10n(L"将鼠标连接线恢复原状。",L"Restore the mouse cable.");
-                else hint = w.step==Off ? L10n(L"关掉鼠标电源，其他连接保持不变。",L"Turn off the mouse. Leave cables in place.") :
-                                          L10n(L"拔下鼠标连接线，先不要插回。",L"Unplug your mouse and leave it unplugged.");
-                note = detail;
-            }
-        }
+
+        // Vertically centered card body with smooth stage transition
+        float bodyBottom = showReading ? 272.f : cardBottom;
         float radius = showReading ? 23.f : 30.f;
-        float titleOffset = showReading ? 44.f : 53.f;
-        float lastLine = titleOffset+(note ? 51.f : 24.f);
-        float bodyBottom = showReading ? 264.f : bottom;
-        float mid = Mid, center = (y+bodyBottom+radius-lastLine-6.f)*.5f;
-        auto icon = done && !good ? HexColor(0xf29927) : green;
-        box(MakeRect(mid-radius,center-radius,mid+radius,center+radius),
-            done && !good ? MakeColor(1,.6f,.1f,.12f) : tint,radius);
-        b->SetColor(icon);
-        if (good) check(mid,center,2.5f,icon);
-        else if (done) {
-            line(mid,center-10,mid,center+2,icon,3);
-            line(mid,center+9,mid,center+9.2f,icon,3);
+        float gap = showReading ? 12.f : 16.f;
+        float subGap = showReading ? 24.f : 28.f;
+        float blockH = radius * 2.f + gap + 26.f + (sub1 ? subGap : 0.f) + (sub2 ? 22.f : 0.f);
+        float blockTop = cardTop + (bodyBottom - cardTop - blockH) * 0.5f + stage_y;
+        float iconY = blockTop + radius;
+        float headTop = blockTop + radius * 2.f + gap;
+        float iconScale = LerpF(0.86f, 1.f, stage_e);
+
+        auto iconColor = done && !good ? warn : green;
+        float rScaled = radius * iconScale;
+        box(MakeRect(cardMid - rScaled, iconY - rScaled, cardMid + rScaled, iconY + rScaled),
+            WithAlpha(done && !good ? MakeColor(1, 0.6f, 0.1f, 0.13f) : tint, stage_e), rScaled);
+        if (busy) draw_spinner(cardMid, iconY, rScaled + 4.f, accent);
+        b->SetColor(WithAlpha(iconColor, stage_e));
+        if (good) {
+            check_progress(cardMid, iconY, 2.5f * iconScale, WithAlpha(iconColor, stage_e), w.check_t);
+        } else if (done) {
+            line(cardMid, iconY - 10, cardMid, iconY + 2, WithAlpha(iconColor, stage_e), 3.f);
+            line(cardMid, iconY + 9, cardMid, iconY + 9.2f, WithAlpha(iconColor, stage_e), 3.f);
         } else {
-            DrawDeviceGlyph(w.factory.Get(),rt,b,kinds[w.kind],mid,center,showReading ? 15 : 20);
-            if (w.step >= Off && w.step <= Unplug) {
-                float x = mid+22, cy2 = center+20;
-                box(MakeRect(x-12,cy2-12,x+12,cy2+12),surface,12);
-                box(MakeRect(x-10,cy2-10,x+10,cy2+10),w.step==Off || w.step==Unplug ? sub : accent,10);
-                b->SetColor(white);
-                if (w.step == Plug) DrawLightningBolt(w.factory.Get(),rt,b,x,cy2,6);
-                else if (w.step == On) check(x,cy2,1,white);
-                else line(x-4,cy2,x+4,cy2,white,1.8f);
+            DrawDeviceGlyph(w.factory.Get(), rt, b, kinds[w.kind], cardMid, iconY,
+                            (showReading ? 15.f : 20.f) * iconScale);
+            if (!busy && w.step >= Off && w.step <= Unplug) {
+                float bx = cardMid + 22.f * iconScale, by = iconY + 20.f * iconScale;
+                box(MakeRect(bx - 12, by - 12, bx + 12, by + 12), WithAlpha(surface, stage_e), 12.f);
+                box(MakeRect(bx - 10, by - 10, bx + 10, by + 10),
+                    WithAlpha((w.step == Off || w.step == Unplug) ? badge_muted : accent, stage_e), 10.f);
+                b->SetColor(WithAlpha(white, stage_e));
+                if (w.step == Plug) DrawLightningBolt(w.factory.Get(), rt, b, bx, by, 6.f);
+                else if (w.step == On) check_progress(bx, by, 1.f, WithAlpha(white, stage_e), 1.f);
+                else line(bx - 4, by, bx + 4, by, WithAlpha(white, stage_e), 1.8f);
             }
         }
-        float titleY = center+titleOffset;
-        auto row = [&](float cy) { return MakeRect(Left+6,cy-12,Right-6,cy+12); };
-        text(heading,row(titleY),ink,w.heading.Get());
-        text(hint,row(titleY+24),sub,w.center.Get());
-        if (note) text(note,row(titleY+51),*w.message ? green : sub,w.segment.Get());
+
+        text(heading, MakeRect(cardLeft + 12, headTop, Right - 12, headTop + 26.f),
+             WithAlpha(ink, stage_e), w.heading.Get());
+        if (sub1) {
+            float subTop = headTop + (showReading ? 30.f : 34.f);
+            text(sub1, MakeRect(cardLeft + 12, subTop, Right - 12, subTop + 20.f),
+                 WithAlpha(sub, stage_e), w.center.Get());
+        }
+        if (sub2) {
+            bool notice = matching || !*w.message;
+            float ma = notice ? stage_e : EaseOutCubic(w.mark_t) * stage_e;
+            text(sub2, MakeRect(cardLeft + 12, headTop + 56.f, Right - 12, headTop + 76.f),
+                 WithAlpha(notice ? sub : green, ma), w.segment.Get());
+        }
+
         if (showReading) {
-            bool bad = w.editing && _wtoi(w.digits)>100;
+            bool bad = w.editing && _wtoi(w.digits) > 100;
             auto error = HexColor(dark ? 0xff8580 : 0xc3362b);
             auto field = w.rect[Reference];
             auto button = w.rect[Record];
-            line(Left+17,264,Right-17,264,edge,1);
-            text(L10n(L"官方驱动显示的电量",L"Battery in the official app"),MakeRect(65,278,227,302),ink,w.label.Get());
-            const wchar_t *help = L10n(L"选填，用来和 Octans 对比",L"Optional, for comparison");
-            if (bad) help = L10n(L"请输入 0 到 100 的整数",L"Enter 0 to 100");
-            else if (w.marked) {
-                swprintf(detail,ARRAYSIZE(detail),L10n(L"已记录 %d%%，可再次填写",L"Saved %d%%. Add another."),j->reference);
-                help = detail;
+            float ee = EaseOutCubic(w.edit_t);
+            float re = EaseOutCubic(w.record_t);
+            float me = EaseOutCubic(w.mark_t);
+            float fh = EaseOutCubic(w.hover_t[Reference]);
+            float rh = EaseOutCubic(w.hover_t[Record]);
+            float rp = EaseOutCubic(w.press_t[Record]);
+
+            line(Left + 16, 272.f, Right - 16, 272.f, WithAlpha(edge, stage_e), 1.f);
+            if (bad || w.marked) {
+                text(L10n(L"官方驱动电量", L"Official battery"),
+                     MakeRect(Left + 16, 280, 214, 302), WithAlpha(ink, stage_e), w.label.Get());
+                if (bad) {
+                    text(L10n(L"请输入 0–100", L"Enter 0–100"),
+                         MakeRect(Left + 16, 302, 214, 324), WithAlpha(error, me * stage_e), w.small.Get());
+                } else {
+                    swprintf(detail, ARRAYSIZE(detail), L10n(L"已记录 %d%%", L"Saved %d%%"), j->reference);
+                    text(detail, MakeRect(Left + 16, 302, 214, 324),
+                         WithAlpha(green, me * stage_e), w.small.Get());
+                }
+            } else {
+                text(L10n(L"官方驱动电量", L"Official battery"),
+                     MakeRect(Left + 16, 287, 214, 319), WithAlpha(ink, stage_e), w.label.Get());
             }
-            text(help,MakeRect(65,302,227,326),bad ? error : w.marked ? green : sub,w.small.Get());
-            box(field,w.editing ? surface : bg,8);
-            box(field,bad ? error : w.editing ? accent : edge,8,true);
-            if (!w.pending && !w.editing) hover(Reference,8);
+
+            auto fbg = MixColor(MixColor(bg, surface_hov, fh), surface, ee);
+            auto fbrd = bad ? error : MixColor(MixColor(edge, edge_soft, fh), accent, ee);
+            box(field, WithAlpha(fbg, stage_e), 8.f);
+            box(field, WithAlpha(fbrd, stage_e), 8.f, true, LerpF(1.f, 1.4f, ee));
+            focus_ring(Reference, 8.f);
+
+            auto numRect = MakeRect(field.left + 4.f, field.top, field.right - 22.f, field.bottom);
             if (w.editing) {
-                text(w.digits,MakeRect(235,287,279,319),ink,w.action.Get());
-                float caret = 258.f+4.f*float(wcslen(w.digits));
-                line(caret,296,caret,310,bad ? error : green,1);
-            } else text(w.pending ? L10n(L"稍候",L"Wait") : L10n(L"填写",L"Enter"),MakeRect(235,287,279,319),sub,w.segment.Get());
-            text(L"%",MakeRect(276,287,300,319),sub,w.center.Get());
-            box(button,CanRecord() ? tint : bg,8);
-            if (CanRecord()) hover(Record,8);
-            text(L10n(L"记录",L"Record"),button,CanRecord() ? green : sub,w.segment.Get());
+                float tw = 0.f;
+                text(w.digits, numRect, WithAlpha(ink, stage_e), w.action.Get(), &tw);
+                float caret = (numRect.left + numRect.right + tw) * 0.5f + 2.f;
+                if (caret > numRect.right - 2.f) caret = numRect.right - 2.f;
+                line(caret, field.top + 9.f, caret, field.bottom - 9.f, bad ? error : green, 1.2f);
+            } else {
+                text(L10n(L"选填", L"Optional"), numRect, WithAlpha(sub, stage_e), w.segment.Get());
+            }
+            text(L"%", MakeRect(field.right - 22.f, field.top, field.right - 4.f, field.bottom),
+                 WithAlpha(sub, stage_e), w.center.Get());
+
+            auto rbtn = inset_rect(button, rp * 0.9f);
+            auto rbg = MixColor(bg, MixColor(tint, primary_bg, rh * 0.16f + rp * 0.12f), re);
+            auto rtx = MixColor(sub, green, re);
+            box(rbtn, WithAlpha(rbg, stage_e), 8.f);
+            if (re > 0.05f) box(rbtn, WithAlpha(accent, re * 0.45f * stage_e), 8.f, true);
+            text(L10n(L"记录", L"Record"), rbtn, WithAlpha(rtx, stage_e), w.segment.Get());
         }
+
         if (!matching && !done) {
-            swprintf(detail,ARRAYSIZE(detail),L10n(L"记录中  %02d:%02d",L"Recording  %02d:%02d"),w.seconds/60,w.seconds%60);
-            text(detail,MakeRect(246,cy[1]-14,Right,cy[1]+14),green,w.trailing.Get());
-            if (*w.target) text(w.target,MakeRect(185,cy[0]-14,Right,cy[0]+14),sub,w.trailing.Get());
+            swprintf(detail, ARRAYSIZE(detail), L10n(L"记录中  %02d:%02d", L"Recording  %02d:%02d"),
+                     w.seconds / 60, w.seconds % 60);
+            text(detail, MakeRect(246, w.cy_cur[1] - 13, Right, w.cy_cur[1] + 13), green, w.trailing.Get());
+            if (*w.target) text(w.target, MakeRect(188, w.cy_cur[0] - 13, Right, w.cy_cur[0] + 13), sub, w.trailing.Get());
         }
     }
-    if (w.pending) main = w.pending == CAP_FINISH ? L10n(L"正在生成报告…",L"Creating report…") :
-        w.pending == CAP_LIST ? L10n(L"正在识别…",L"Searching…") : L10n(L"正在记录…",L"Recording…");
-    if (other) {
-        box(w.rect[Secondary],surface,10);
-        box(w.rect[Secondary],edge,10,true);
-        if (!w.pending) hover(Secondary,10);
-        text(other,w.rect[Secondary],w.pending ? sub : ink,w.center.Get());
+
+    if (busy) {
+        main = w.pending == CAP_FINISH ? L10n(L"正在生成报告…", L"Creating report…")
+             : w.pending == CAP_LIST   ? L10n(L"正在识别…", L"Searching…")
+                                       : L10n(L"正在记录…", L"Recording…");
     }
-    if (w.rect[Retry].right) {
-        box(w.rect[Retry],surface,10);
-        box(w.rect[Retry],edge,10,true);
-        hover(Retry,10);
-        text(L10n(L"重新识别",L"Try again"),w.rect[Retry],ink,w.center.Get());
+    if (other && w.rect[Secondary].right) {
+        float sh = EaseOutCubic(w.hover_t[Secondary]);
+        float sp = EaseOutCubic(w.press_t[Secondary]);
+        auto sr = inset_rect(w.rect[Secondary], sp * 1.1f);
+        auto sbg = MixColor(surface, tint, sh * 0.7f + sp * 0.3f);
+        auto sbrd = MixColor(edge_soft, accent, sh * 0.65f + sp * 0.35f);
+        box(sr, sbg, 10.f);
+        box(sr, sbrd, 10.f, true);
+        if (!busy) focus_ring(Secondary, 10.f);
+        text(other, sr, busy ? sub : green, w.center.Get());
     }
-    box(w.rect[Primary],w.pending ? edge : strong,10);
-    if (!w.pending) hover(Primary,10);
-    text(main,w.rect[Primary],w.pending ? sub : inverse,w.action.Get());
-    if (rt->EndDraw()==D2DERR_RECREATE_TARGET) { w.rt.Reset(); Repaint(); }
+    {
+        float ph = EaseOutCubic(w.hover_t[Primary]);
+        float pp = EaseOutCubic(w.press_t[Primary]);
+        auto pr = inset_rect(w.rect[Primary], busy ? 0.f : pp * 1.1f);
+        auto pbg = busy ? primary_dis
+                        : MixColor(MixColor(primary_bg, primary_hov, ph), primary_prs, pp);
+        box(pr, pbg, 10.f);
+        if (!busy) focus_ring(Primary, 10.f);
+
+        bool enter_ready = !busy && (w.focus == None || w.focus == Primary);
+        float cap_a = enter_ready ? (1.f - EaseOutCubic(w.edit_t)) : 0.f;
+        if (cap_a > 0.02f) {
+            ComPtr<IDWriteTextLayout> mlay;
+            float lw = 0.f;
+            if (SUCCEEDED(w.write->CreateTextLayout(main, UINT32(wcslen(main)), w.action.Get(),
+                    pr.right - pr.left, pr.bottom - pr.top, mlay.Put()))) {
+                DWRITE_TEXT_METRICS tm{};
+                if (SUCCEEDED(mlay->GetMetrics(&tm))) lw = tm.width;
+            }
+            const float capW = 50.f, capH = 20.f, gap = 8.f;
+            float extra = (gap + capW) * cap_a;
+            float gx = (pr.left + pr.right - (lw + extra)) * 0.5f;
+            text(main, MakeRect(gx - 2.f, pr.top, gx + lw + 2.f, pr.bottom), white, w.action.Get());
+
+            float capL = gx + lw + gap;
+            float capT = (pr.top + pr.bottom - capH) * 0.5f - 0.5f;
+            auto capBase = MakeRect(capL, capT + 1.8f, capL + capW, capT + capH + 1.8f);
+            auto capTop  = MakeRect(capL, capT, capL + capW, capT + capH);
+            box(capBase, MakeColor(0.f, 0.22f, 0.08f, 0.32f * cap_a), 5.f);
+            box(capTop, MakeColor(1.f, 1.f, 1.f, 0.20f * cap_a), 5.f);
+            box(capTop, MakeColor(1.f, 1.f, 1.f, 0.55f * cap_a), 5.f, true, 1.f);
+            auto kc = MakeColor(1.f, 1.f, 1.f, 0.95f * cap_a);
+            text(L"Enter", MakeRect(capL + 4.f, capT, capL + 35.f, capT + capH), kc, w.keycap.Get());
+            float cx = capL + 41.f, cy = capT + capH * 0.5f;
+            line(cx + 3.2f, cy - 2.8f, cx + 3.2f, cy + 1.3f, kc, 1.25f);
+            line(cx + 3.2f, cy + 1.3f, cx - 3.2f, cy + 1.3f, kc, 1.25f);
+            line(cx - 3.2f, cy + 1.3f, cx - 1.0f, cy - 0.9f, kc, 1.25f);
+            line(cx - 3.2f, cy + 1.3f, cx - 1.0f, cy + 3.5f, kc, 1.25f);
+        } else {
+            text(main, pr, busy ? primary_dt : white, w.action.Get());
+        }
+    }
+
+    if (rt->EndDraw() == D2DERR_RECREATE_TARGET) { w.rt.Reset(); Repaint(); }
 }
 
 void Views() {
@@ -454,46 +818,59 @@ void Views() {
     memcpy(j->views, state.devices, state.device_count * sizeof(*state.devices));
     ReleaseSRWLockExclusive(&j->view_lock);
 }
-void Request(int cmd, bool skip=false) {
+
+void Request(int cmd, bool skip = false) {
     auto j = w.job;
     w.pending = cmd;
     j->skipped = skip;
     Views();
     InterlockedExchange(&j->command, cmd);
     SetEvent(j->wake);
-    Layout();
+    if (!SilentHotplug()) {
+        if (cmd != CAP_MARK) BeginStage(1.f);
+        Layout();
+    }
 }
+
 void Save() {
     // The shell save dialog keeps Explorer extensions resident in the tray process.
-    wchar_t desktop[MAX_PATH], path[MAX_PATH+64];
-    wcscpy_s(w.message,L10n(L"桌面保存失败，请复制报告。",L"Couldn’t save. Copy the report instead."));
-    if (FAILED(SHGetFolderPathW(nullptr,CSIDL_DESKTOPDIRECTORY,nullptr,SHGFP_TYPE_CURRENT,desktop))) return;
+    wchar_t desktop[MAX_PATH], path[MAX_PATH + 64];
+    wcscpy_s(w.message, L10n(L"桌面保存失败，请复制报告", L"Couldn’t save. Copy instead."));
+    w.mark_t = 0.f;
+    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, SHGFP_TYPE_CURRENT, desktop))) {
+        KickAnim();
+        return;
+    }
     SYSTEMTIME t;
     GetLocalTime(&t);
-    swprintf(path,ARRAYSIZE(path),L"%ls\\Octans-Diagnostics-%04u%02u%02u-%02u%02u%02u-%03u.txt",
-             desktop,t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond,t.wMilliseconds);
+    swprintf(path, ARRAYSIZE(path), L"%ls\\Octans-Diagnostics-%04u%02u%02u-%02u%02u%02u-%03u.txt",
+             desktop, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
     HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return;
+    if (file == INVALID_HANDLE_VALUE) { KickAnim(); return; }
     DWORD n = 0;
-    bool ok = WriteFile(file,w.job->report,DWORD(w.job->length),&n,nullptr) && n == w.job->length;
+    bool ok = WriteFile(file, w.job->report, DWORD(w.job->length), &n, nullptr) && n == w.job->length;
     CloseHandle(file);
-    if (ok) wcscpy_s(w.message,L10n(L"已将诊断报告保存到桌面。",L"Saved to your desktop."));
+    if (ok) wcscpy_s(w.message, L10n(L"已保存到桌面", L"Saved to desktop"));
     else DeleteFileW(path);
+    KickAnim();
 }
 
 void StartCapture(int mode) {
     auto j = w.job;
-    KillTimer(w.hwnd,2);
-    w.deadline = 0;
+    w.retry_at = 0;
+    KillTimer(w.hwnd, TimerHotplug);
     w.rescan = false;
+    w.removed = false;
+    w.matched_once = false;
     j->broad = mode;
-    if (mode) wcscpy_s(w.target,L10n(L"全面诊断",L"Full scan"));
-    else {
+    if (mode) {
+        wcscpy_s(w.target, L10n(L"全面诊断", L"Full scan"));
+    } else {
         const auto &target = j->choices[j->selected];
-        wcscpy_s(w.target,target.name);
+        wcscpy_s(w.target, target.name);
         if (!w.link) {
-            for (int i=1; i<=OCTANS_CONN_NEARLINK; ++i)
-                if (target.conns == (1u<<i)) w.link = i;
+            for (int i = 1; i <= OCTANS_CONN_NEARLINK; ++i)
+                if (target.conns == (1u << i)) w.link = i;
             j->req.conn_hint = uint8_t(w.link);
         }
     }
@@ -502,7 +879,7 @@ void StartCapture(int mode) {
     Request(CAP_BEGIN);
 }
 
-void Identify(int fallback, bool eventOnly=false) {
+void Identify(int fallback, bool eventOnly = false) {
     w.fallback = fallback;
     w.job->event_only = eventOnly;
     w.rescan = false;
@@ -513,27 +890,29 @@ void Tick() {
     auto j = w.job;
     Views();
     LONG64 io = InterlockedCompareExchange64(&j->io_start, 0, 0);
-    if (io && GetTickCount64() >= ULONGLONG(io)+5000) CancelSynchronousIo(j->thread);
-    int seconds = j->started ? int((GetTickCount64()-j->started)/1000) : 0;
+    if (io && GetTickCount64() >= ULONGLONG(io) + 5000) CancelSynchronousIo(j->thread);
+    int seconds = j->started ? int((GetTickCount64() - j->started) / 1000) : 0;
     if (seconds != w.seconds) { w.seconds = seconds; Repaint(); }
     if (WaitForSingleObject(j->thread, 0) == WAIT_OBJECT_0) {
         w.editing = false;
         w.step = j->length ? Complete : Failed;
         w.pending = 0;
-        KillTimer(w.hwnd,1);
-        KillTimer(w.hwnd,2);
+        KillTimer(w.hwnd, TimerPoll);
+        KillTimer(w.hwnd, TimerHotplug);
+        BeginStage(1.f);
         Layout();
         return;
     }
-    if (!w.pending && w.step==Match && w.deadline) {
+    if (!w.pending && w.step == Match && w.retry_at) {
         auto now = GetTickCount64();
-        if (now>=w.deadline) { Identify(DIAG_BROAD_TIMER); return; }
-        int left = int((w.deadline-now+999)/1000);
-        if (w.remaining!=left) { w.remaining = left; Repaint(); }
+        if (now >= w.retry_at) { Identify(DIAG_BROAD_TIMER); return; }
+        int left = int((w.retry_at - now + 999) / 1000);
+        if (w.retry_seconds != left) { w.retry_seconds = left; Repaint(); }
     }
     if (!w.pending || Read(j->command)) return;
     int cmd = w.pending;
     if (cmd == CAP_BEGIN && seconds < 4) return;
+    bool was_silent = SilentHotplug();
     w.pending = 0;
     if (cmd == CAP_LIST) {
         if (j->selected >= 0 && j->selected < j->count) {
@@ -542,19 +921,41 @@ void Tick() {
         }
         if (w.fallback) { StartCapture(w.fallback); return; }
         if (j->arrived) { StartCapture(DIAG_BROAD_RECONNECT); return; }
-        if (!w.deadline) {
-            w.remaining = 12;
-            w.deadline = GetTickCount64()+1000*w.remaining;
+        bool changed = false;
+        if (j->removed && !w.removed) { w.removed = true; changed = true; }
+        // Hotplug notifications can be missing, duplicated or unrelated. Keep one deadline.
+        if (!w.matched_once) {
+            w.matched_once = true;
+            w.retry_seconds = 12;
+            w.retry_at = GetTickCount64() + w.retry_seconds * 1000;
+            if (w.rescan) Layout();
+        } else if (GetTickCount64() >= w.retry_at) {
+            Identify(DIAG_BROAD_TIMER);
+            return;
         }
-        // Removal and arrival are separate notifications. Neither extends the retry deadline.
-        if (GetTickCount64()>=w.deadline) { Identify(DIAG_BROAD_TIMER); return; }
-        if (w.rescan) { Identify(0,true); return; }
-    } else if (cmd == CAP_MARK) w.marked = true;
-    else if (cmd == CAP_OFF && !j->skipped) w.step = On;
-    else if (cmd == CAP_OFF || cmd == CAP_ON) w.step = Wired() ? Unplug : Plug;
-    else if (cmd == CAP_CABLE || cmd == CAP_UNPLUG) {
+        if (w.rescan) { Identify(0, true); return; }
+        if (was_silent) {
+            if (changed) BeginStage(1.f);
+            return;
+        }
+        BeginStage(1.f);
+    } else if (cmd == CAP_MARK) {
+        w.marked = true;
+        w.mark_t = 0.f;
+        KickAnim();
+        return;
+    } else if (cmd == CAP_BEGIN) {
+        BeginStage(1.f);
+    } else if (cmd == CAP_OFF && !j->skipped) {
+        w.step = On;
+        BeginStage(1.f);
+    } else if (cmd == CAP_OFF || cmd == CAP_ON) {
+        w.step = Wired() ? Unplug : Plug;
+        BeginStage(1.f);
+    } else if (cmd == CAP_CABLE || cmd == CAP_UNPLUG) {
         if (j->skipped || (cmd == CAP_CABLE) == Wired()) w.step = Extend;
         else w.step = Wired() ? Plug : Unplug;
+        BeginStage(1.f);
     }
     Layout();
 }
@@ -566,7 +967,7 @@ void Action(int id) {
     if (id == Reference) {
         w.editing = true;
         w.focus = Reference;
-        Repaint();
+        KickAnim();
         return;
     }
     if (id == Record) {
@@ -578,53 +979,68 @@ void Action(int id) {
     }
     CancelReading();
     bool skip = id == Secondary;
-    if (w.step == Pick && id < FirstLink) w.kind = id-FirstKind;
-    else if (w.step == Pick && id < Reference) w.link = id-FirstLink;
-    else if (w.step == Match && skip) {
-        KillTimer(w.hwnd,2);
+    if (w.step == Pick && id < FirstLink) {
+        w.kind = id - FirstKind;
+        KickAnim();
+    } else if (w.step == Pick && id < Reference) {
+        w.link = id - FirstLink;
+        KickAnim();
+    } else if (w.step == Match && skip) {
+        KillTimer(w.hwnd, TimerHotplug);
         w.step = Pick;
-        w.deadline = 0;
+        w.retry_at = 0;
         w.rescan = false;
+        w.removed = false;
+        w.matched_once = false;
+        BeginStage(-1.f);
         Layout();
-    } else if (w.step == Match && id==Retry) Identify(DIAG_BROAD_RETRY);
-    else if (w.step == Match) StartCapture(DIAG_BROAD_MANUAL);
-    else if (w.step == Pick) {
+    } else if (w.step == Match) {
+        StartCapture(DIAG_BROAD_MANUAL);
+    } else if (w.step == Pick) {
         j->selected = -3;
+        j->removed = 0;
         j->category = kinds[w.kind];
         j->req.conn_hint = uint8_t(w.link);
+        w.removed = false;
+        w.matched_once = false;
         w.step = Match;
         Identify(0);
-    } else if (w.step == Normal && !skip) {
+    } else if (w.step == Normal) {
         w.step = Off;
         w.marked = false;
+        BeginStage(1.f);
         Layout();
-    } else if (w.step == Normal || w.step == Extend) Request(CAP_FINISH);
-    else if (w.step < Extend) Request(w.step-Off+CAP_OFF,skip);
-    else if (w.step == Complete && skip) Save();
-    else if (w.step == Complete && !w.handler) {
-        bool copied = FeedbackCopyUtf8(w.hwnd,j->report);
-        wcscpy_s(w.message,copied ? L10n(L"完整报告已复制。",L"Full report copied.") :
-                                   L10n(L"剪贴板正忙，请重试。",L"Clipboard busy. Try again."));
+    } else if (w.step == Extend) {
+        Request(CAP_FINISH);
+    } else if (w.step < Extend) {
+        Request(w.step - Off + CAP_OFF, skip);
+    } else if (w.step == Complete && skip) {
+        Save();
+    } else if (w.step == Complete && !w.handler) {
+        bool copied = FeedbackCopyUtf8(w.hwnd, j->report);
+        wcscpy_s(w.message, copied ? L10n(L"完整报告已复制", L"Full report copied")
+                                   : L10n(L"剪贴板正忙，请重试", L"Clipboard busy. Try again."));
+        w.mark_t = 0.f;
+        KickAnim();
     } else {
         w.result = w.step == Complete ? 0 : -1;
         DestroyWindow(w.hwnd);
         return;
     }
-    if (w.hwnd) Repaint();
 }
 
 int HitTest(LPARAM lp) {
-    float x = GET_X_LPARAM(lp)*96.f/w.dpi, y = GET_Y_LPARAM(lp)*96.f/w.dpi;
-    for (int id=Close; id>0; --id) {
-        if (id==Record && !CanRecord()) continue;
+    float x = GET_X_LPARAM(lp) * 96.f / w.dpi, y = GET_Y_LPARAM(lp) * 96.f / w.dpi;
+    for (int id = Close; id > 0; --id) {
+        if (id == Record && !CanRecord()) continue;
         auto r = w.rect[id];
-        if (x>=r.left && x<r.right && y>=r.top && y<r.bottom && (!w.pending || id==Close)) return id;
+        if (x >= r.left && x < r.right && y >= r.top && y < r.bottom && (!w.pending || id == Close)) return id;
     }
     return None;
 }
 
 void Key(WPARAM key) {
-    if (key==VK_ESCAPE) {
+    if (key == VK_ESCAPE) {
         if (w.editing) CancelReading();
         else Action(Close);
         return;
@@ -632,22 +1048,24 @@ void Key(WPARAM key) {
     if (w.pending) return;
     if (w.editing) {
         size_t n = wcslen(w.digits);
-        if (key==VK_RETURN) { Action(Record); return; }
-        if (key==VK_BACK && n) w.digits[n-1]=0;
-        if (key>=VK_NUMPAD0 && key<=VK_NUMPAD9) key += '0'-VK_NUMPAD0;
-        if (key>='0' && key<='9' && n<3) {
+        if (key == VK_RETURN) { Action(Record); return; }
+        if (key == VK_BACK && n) w.digits[n - 1] = 0;
+        if (key >= VK_NUMPAD0 && key <= VK_NUMPAD9) key += '0' - VK_NUMPAD0;
+        if (key >= '0' && key <= '9' && n < 3) {
             w.digits[n] = wchar_t(key);
-            w.digits[n+1] = 0;
+            w.digits[n + 1] = 0;
         }
-        if (key!=VK_TAB) { Repaint(); return; }
+        if (key != VK_TAB) { KickAnim(); return; }
         CancelReading();
         w.focus = Reference;
     }
-    if (key==VK_TAB || key==VK_RIGHT || key==VK_DOWN || key==VK_LEFT || key==VK_UP) {
-        int d = key==VK_LEFT || key==VK_UP || (key==VK_TAB && GetKeyState(VK_SHIFT)<0) ? -1 : 1;
-        do w.focus = (w.focus+d+End)%End; while (!w.rect[w.focus].right || w.focus==Record);
+    if (key == VK_TAB || key == VK_RIGHT || key == VK_DOWN || key == VK_LEFT || key == VK_UP) {
+        int d = key == VK_LEFT || key == VK_UP || (key == VK_TAB && GetKeyState(VK_SHIFT) < 0) ? -1 : 1;
+        do w.focus = (w.focus + d + End) % End; while (!w.rect[w.focus].right || w.focus == Record);
         Repaint();
-    } else if (key==VK_RETURN || key==VK_SPACE) Action(w.focus ? w.focus : Primary);
+    } else if (key == VK_RETURN || key == VK_SPACE) {
+        Action(w.focus ? w.focus : Primary);
+    }
 }
 
 LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -655,15 +1073,16 @@ LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CREATE:
         w.hwnd = hwnd;
         DisableWindowIme(hwnd);
+        SnapAnim();
         Layout();
-        if (!Resources() || !SetTimer(hwnd,1,200,nullptr)) return -1;
+        if (!Resources() || !SetTimer(hwnd, TimerPoll, 200, nullptr)) return -1;
         return 0;
     case WM_DPICHANGED: {
         auto r = reinterpret_cast<RECT *>(lp);
         w.dpi = HIWORD(wp);
         w.rt.Reset();
-        SetWindowPos(hwnd,nullptr,r->left,r->top,Px(Width),Px(Height),SWP_NOZORDER);
-        SetPopupCorners(hwnd,Px(Width),Px(Height),w.dpi,false);
+        SetWindowPos(hwnd, nullptr, r->left, r->top, Px(Width), Px(Height), SWP_NOZORDER);
+        SetPopupCorners(hwnd, Px(Width), Px(Height), w.dpi, false);
         Repaint();
         return 0;
     }
@@ -671,24 +1090,26 @@ LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PRINTCLIENT: Paint(reinterpret_cast<HDC>(wp)); return 0;
     case WM_PAINT: {
         PAINTSTRUCT ps;
-        Paint(BeginPaint(hwnd,&ps));
-        EndPaint(hwnd,&ps);
+        Paint(BeginPaint(hwnd, &ps));
+        EndPaint(hwnd, &ps);
         return 0;
     }
     case WM_MOUSEMOVE: {
         int id = HitTest(lp);
-        if (id!=w.hover) {
+        if (id != w.hover) {
             w.hover = id;
             TRACKMOUSEEVENT t{sizeof(t), TME_LEAVE, hwnd, 0};
             TrackMouseEvent(&t);
-            Repaint();
+            KickAnim();
         }
-        SetCursor(LoadCursorW(nullptr,id==Reference ? IDC_IBEAM : id ? IDC_HAND : IDC_ARROW));
+        SetCursor(LoadCursorW(nullptr, id == Reference ? IDC_IBEAM : id ? IDC_HAND : IDC_ARROW));
         return 0;
     }
-    case WM_MOUSELEAVE: w.hover = None; Repaint(); return 0;
+    case WM_MOUSELEAVE:
+        if (w.hover != None) { w.hover = None; KickAnim(); }
+        return 0;
     case WM_ACTIVATE:
-        if (LOWORD(wp)==WA_INACTIVE) CancelReading();
+        if (LOWORD(wp) == WA_INACTIVE) CancelReading();
         break;
     case WM_KILLFOCUS:
     case WM_CANCELMODE:
@@ -697,38 +1118,49 @@ LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONDOWN:
         w.focus = None;
         w.pressed = HitTest(lp);
-        if (w.pressed!=Reference && w.pressed!=Record) CancelReading();
-        if (w.pressed) { SetCapture(hwnd); Repaint(); }
-        else if (GET_Y_LPARAM(lp)<Px(45)) SendMessageW(hwnd,WM_NCLBUTTONDOWN,HTCAPTION,0);
+        if (w.pressed != Reference && w.pressed != Record) CancelReading();
+        if (w.pressed) { SetCapture(hwnd); KickAnim(); }
+        else if (GET_Y_LPARAM(lp) < Px(45)) SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
         return 0;
-    case WM_CAPTURECHANGED: w.pressed = None; Repaint(); return 0;
+    case WM_CAPTURECHANGED:
+        if (w.pressed != None) { w.pressed = None; KickAnim(); }
+        return 0;
     case WM_LBUTTONUP: {
         int id = w.pressed;
-        if (GetCapture()==hwnd) ReleaseCapture();
-        if (id && id==HitTest(lp)) Action(id);
+        w.pressed = None;
+        if (GetCapture() == hwnd) ReleaseCapture();
+        if (id) KickAnim();
+        if (id && id == HitTest(lp)) Action(id);
         return 0;
     }
     case WM_KEYDOWN:
-        if (!(lp & (1L<<30)) || wp==VK_BACK || wp==VK_TAB) Key(wp);
+        if (!(lp & (1L << 30)) || wp == VK_BACK || wp == VK_TAB) Key(wp);
         return 0;
     case WM_DEVICECHANGE:
-        if (wp==DBT_DEVNODES_CHANGED && w.step>Pick && w.step<Complete) SetTimer(hwnd,2,400,nullptr);
+        if (wp == DBT_DEVNODES_CHANGED && w.step > Pick && w.step < Complete)
+            SetTimer(hwnd, TimerHotplug, 400, nullptr);
         return TRUE;
     case WM_TIMER:
-        if (wp==2) {
-            KillTimer(hwnd,2);
-            if (w.step==Match) {
+        if (wp == TimerAnim) {
+            StepAnim();
+        } else if (wp == TimerHotplug) {
+            KillTimer(hwnd, TimerHotplug);
+            if (w.step == Match) {
                 if (w.pending) w.rescan = true;
-                else Identify(0,true);
-            } else if (w.step>Match && w.step<Complete) {
-                InterlockedExchange(&w.job->rescan,1);
+                else Identify(0, true);
+            } else if (w.step > Match && w.step < Complete) {
+                InterlockedExchange(&w.job->rescan, 1);
                 SetEvent(w.job->wake);
             }
-        } else if (w.step<Complete) Tick();
+        } else if (wp == TimerPoll && w.step > Pick && w.step < Complete) {
+            Tick();
+        }
         return 0;
     case WM_CLOSE: DestroyWindow(hwnd); return 0;
     case WM_DESTROY:
-        KillTimer(hwnd, 1);
+        StopAnim();
+        KillTimer(hwnd, TimerPoll);
+        KillTimer(hwnd, TimerHotplug);
         if (w.job && w.job->thread && WaitForSingleObject(w.job->thread, 0) != WAIT_OBJECT_0) {
             InterlockedExchange(&w.job->cancel, 1);
             SetEvent(w.job->wake);
@@ -737,6 +1169,7 @@ LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (w.parent && IsWindow(w.parent)) EnableWindow(w.parent, TRUE);
         return 0;
     case WM_NCDESTROY: {
+        StopAnim();
         Wizard old = static_cast<Wizard &&>(w);
         w = {};
         auto job = old.job;
@@ -783,7 +1216,7 @@ bool OpenDiagnostics(HWND parent, const octans_diag_request_t &req, DiagnosticHa
     GetMonitorInfoW(monitor, &mi);
     auto area = mi.rcWork;
     w.dpi = GetMonitorDpiSafe(monitor, parent);
-    while ((Px(Height) > area.bottom-area.top || Px(Width) > area.right-area.left) && w.dpi > 80) w.dpi -= 4;
+    while ((Px(Height) > area.bottom - area.top || Px(Width) > area.right - area.left) && w.dpi > 80) w.dpi -= 4;
     WNDCLASSW cls{};
     cls.hInstance = GetModuleHandleW(nullptr);
     cls.lpszClassName = L"OctansDiagnosticsWnd";
@@ -793,8 +1226,10 @@ bool OpenDiagnostics(HWND parent, const octans_diag_request_t &req, DiagnosticHa
     RegisterClassW(&cls);
     DWORD style = WS_POPUP;
     int width = Px(Width), height = Px(Height);
-    auto win = CreateWindowExW(parent ? 0 : WS_EX_APPWINDOW, cls.lpszClassName, L10n(L"Octans 设备诊断",L"Octans Diagnostics"), style,
-        (area.left+area.right-width)/2,(area.top+area.bottom-height)/2,width,height,parent,nullptr,cls.hInstance,nullptr);
+    auto win = CreateWindowExW(parent ? 0 : WS_EX_APPWINDOW, cls.lpszClassName,
+        L10n(L"Octans 设备诊断", L"Octans Diagnostics"), style,
+        (area.left + area.right - width) / 2, (area.top + area.bottom - height) / 2,
+        width, height, parent, nullptr, cls.hInstance, nullptr);
     if (!win) {
         if (w.job) {
             InterlockedExchange(&j->cancel, 1);
@@ -808,8 +1243,8 @@ bool OpenDiagnostics(HWND parent, const octans_diag_request_t &req, DiagnosticHa
     w.handler = ready;
     w.standalone = !st.host_hwnd;
     if (parent) EnableWindow(parent, FALSE);
-    SetPopupCorners(win,width,height,w.dpi,false);
-    FadePopup(win,true);
+    SetPopupCorners(win, width, height, w.dpi, false);
+    FadePopup(win, true);
     SetForegroundWindow(win);
     SetFocus(win);
     return true;
