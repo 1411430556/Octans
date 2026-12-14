@@ -89,6 +89,38 @@ static void test_capture_targets(void) {
     ASSERT_TRUE(octans_capture_match(&bt, 1, OCTANS_DEV_SPEAKER, OCTANS_CONN_BLUETOOTH, &old, 1, NULL) == 0);
 }
 
+static void test_reconnect(void) {
+    int mouse=OCTANS_DEV_MOUSE, removed=0, arrived=0;
+    unsigned char absent[4]={0};
+    octans_target_t base[]={
+        {.vid=1,.pid=1,.container=1,.live=1,.kinds=1u<<OCTANS_DEV_MOUSE},
+        {.vid=1,.pid=1,.container=2,.live=1,.kinds=1u<<OCTANS_DEV_OTHER},
+        {.vid=3,.pid=4,.container=3,.live=1,.kinds=1u<<OCTANS_DEV_KEYBOARD},
+        {.vid=4,.pid=5,.container=4,.live=1,.kinds=1u<<OCTANS_DEV_MOUSE}
+    };
+    // An initial guess, a new mouse or an unrelated keyboard cannot advance the wizard.
+    ASSERT_TRUE(octans_capture_reconnect(base,1,base,1,mouse,0,absent,&removed,&arrived)<0 && !arrived);
+    ASSERT_TRUE(octans_capture_reconnect(base,3,base,4,mouse,0,absent,&removed,&arrived)<0 && !arrived);
+    ASSERT_TRUE(octans_capture_reconnect(base,3,base,2,mouse,0,absent,&removed,&arrived)<0 && !removed);
+    ASSERT_TRUE(octans_capture_reconnect(base,3,base,3,mouse,0,absent,&removed,&arrived)<0 && !arrived);
+    ASSERT_TRUE(octans_capture_reconnect(base,3,base,1,mouse,0,absent,&removed,&arrived)<0 && removed);
+    ASSERT_TRUE(octans_capture_reconnect(base,3,base,3,mouse,0,absent,&removed,&arrived)==1 && arrived==1);
+    absent[0]=1;
+    ASSERT_TRUE(octans_capture_reconnect(base,3,base,3,mouse,0,absent,&removed,&arrived)==-1 && arrived==2);
+    memset(absent,0,sizeof(absent));
+    base[0].conns=1u<<OCTANS_CONN_WIRED;
+    ASSERT_TRUE(octans_capture_reconnect(base,1,NULL,0,mouse,OCTANS_CONN_DONGLE_24G,absent,&removed,&arrived)<0 && !removed);
+    octans_target_t bt={.type=TARGET_BT,.live=1,.kinds=1u<<OCTANS_DEV_MOUSE,.conns=1u<<OCTANS_CONN_BLUETOOTH};
+    octans_target_t offline=bt;
+    offline.live=0;
+    absent[0]=0;
+    ASSERT_TRUE(octans_capture_reconnect(&bt,1,&offline,1,mouse,0,absent,&removed,&arrived)<0 && removed);
+    ASSERT_TRUE(octans_capture_reconnect(&bt,1,&bt,1,mouse,0,absent,&removed,&arrived)==0 && arrived==1);
+    fb_diag_summary_t summary={0};
+    ASSERT_TRUE(!fb_parse_diag_summary("#OCTANS-DIAG v2 ifaces=7 marked=2 ms=10 trunc=0 broad=1 focused=1\\r\\n",&summary)
+                && summary.broad && summary.focused && summary.marked==2);
+}
+
 static void test_capture_replay(void) {
     ASSERT_TRUE(octans_capture_data_page(0xff01) && octans_capture_data_page(0x85));
     ASSERT_TRUE(!octans_capture_data_page(1) && !octans_capture_data_page(7));
@@ -12190,6 +12222,7 @@ int main(void) {
     test_power_pause_and_receiver_policy();
     test_vgn_v4();
     test_capture_targets();
+    test_reconnect();
     test_capture_replay();
     test_agent_prompt();
     test_feedback_diagnostics_primitives();

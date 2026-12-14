@@ -1470,7 +1470,7 @@ static void DrawForm(FeedbackState &s, ID2D1RenderTarget *rt, ID2D1SolidColorBru
             wchar_t meta[80];
             double kb = static_cast<double>(s.report_len) / 1024.0;
             if (s.summary.truncated) wcscpy_s(meta, Tr(STR_FB_DIAG_LIMIT));
-            else if (s.summary.broad) _snwprintf(meta, 79, Tr(STR_FB_BROAD_FMT), kb);
+            else if (s.summary.broad && !s.summary.focused) _snwprintf(meta, 79, Tr(STR_FB_BROAD_FMT), kb);
             else _snwprintf(meta, 79, Tr(STR_FB_DIAG_DONE_FMT), static_cast<int>(s.summary.ifaces), kb);
             meta[79] = L'\0';
             {

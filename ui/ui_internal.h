@@ -304,6 +304,7 @@ static inline void DisableWindowIme(HWND hwnd) {
 
 /* Coalesce UI teardown on the host window, including nested popups. */
 void ScheduleIdleCleanup(UINT delay_ms = 1200u);
+void ScheduleDiagnosticCleanup();
 
 /* Optional internal hook for standalone demo_main.cpp (never exposed in octans_ui_api.h). */
 struct DemoMenuHooks {

@@ -28,6 +28,7 @@ static constexpr UINT_PTR TIMER_AUTO_UPDATE_BOOT = 5;
 static constexpr UINT_PTR TIMER_AUTO_UPDATE_POLL  = 6;
 static constexpr UINT_PTR TIMER_SCAN_WATCHDOG     = 7;
 static constexpr UINT_PTR TIMER_TASKBAR_REFRESH   = 8;
+static constexpr UINT_PTR TIMER_DIAG_SETTLE       = 9;
 static constexpr uint64_t kAutoUpdateIntervalSec = 86400ULL;
 static octans_device_view_t g_deferred_devices[MAX_DEVICES] = {};
 static size_t g_deferred_count = 0;
@@ -842,6 +843,13 @@ static void FilterAndStoreDevices(const octans_device_view_t *devices, size_t co
     g_state.device_count = out_n;
 }
 
+void ScheduleDiagnosticCleanup() {
+    ScheduleIdleCleanup(400u);
+    // Reader teardown and deferred system work can fault pages back in after the first trim.
+    if (g_state.initialized && g_state.host_hwnd)
+        SetTimer(g_state.host_hwnd, TIMER_DIAG_SETTLE, 14000u, nullptr);
+}
+
 void ScheduleIdleCleanup(UINT delay_ms) {
     if (g_state.initialized && g_state.host_hwnd)
         SetTimer(g_state.host_hwnd, TIMER_IDLE_TRIM, delay_ms, nullptr);
@@ -853,14 +861,16 @@ static BOOL CALLBACK IsHiddenOrNonActivating(HWND window, LPARAM) {
     return !IsWindowVisible(window) || (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_NOACTIVATE);
 }
 
-static void ReleaseIdleResources() {
+static void ReleaseIdleResources(bool settled) {
     if (g_state.modal_open ||
         !EnumThreadWindows(g_state.ui_thread_id, IsHiddenOrNonActivating, 0)) return;
 
-    PanelReleaseIdleResources();
-    TrayReleaseRenderCache();
-    HEAP_OPTIMIZE_RESOURCES_INFORMATION info = {HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, 0};
-    HeapSetInformation(nullptr, HeapOptimizeResources, &info, sizeof(info));
+    if (!settled) {
+        PanelReleaseIdleResources();
+        TrayReleaseRenderCache();
+        HEAP_OPTIMIZE_RESOURCES_INFORMATION info = {HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, 0};
+        HeapSetInformation(nullptr, HeapOptimizeResources, &info, sizeof(info));
+    }
     SetProcessWorkingSetSizeEx(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
 }
 
@@ -1841,9 +1851,9 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 return 0;
             }
-            if (wp == TIMER_IDLE_TRIM) {
-                KillTimer(hwnd, TIMER_IDLE_TRIM);
-                ReleaseIdleResources();
+            if (wp == TIMER_IDLE_TRIM || wp == TIMER_DIAG_SETTLE) {
+                KillTimer(hwnd, wp);
+                ReleaseIdleResources(wp == TIMER_DIAG_SETTLE);
                 return 0;
             }
             if (wp == TIMER_AUTO_UPDATE_BOOT) {
@@ -2176,6 +2186,7 @@ extern "C" void octans_ui_shutdown(void) {
     InterlockedExchange(&g_bg_cancel, 1);
     if (st.host_hwnd) {
         KillTimer(st.host_hwnd, TIMER_IDLE_TRIM);
+        KillTimer(st.host_hwnd, TIMER_DIAG_SETTLE);
         KillTimer(st.host_hwnd, TIMER_AUTO_UPDATE_BOOT);
         KillTimer(st.host_hwnd, TIMER_AUTO_UPDATE_POLL);
         KillTimer(st.host_hwnd, TIMER_TASKBAR_REFRESH);

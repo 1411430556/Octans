@@ -22,7 +22,7 @@ typedef struct fb_diag_summary {
     size_t bytes;
     unsigned long long ms;
     int truncated;
-    int broad;
+    int broad, focused;
 } fb_diag_summary_t;
 
 static inline size_t fb_json_char_cost(unsigned char c) {
@@ -214,6 +214,7 @@ static inline int fb_parse_diag_summary(const char *report, fb_diag_summary_t *o
     if ((p = fb_find_token(report, " marked=", 8u)) != NULL) out->marked = (size_t)strtoull(p, NULL, 10);
     if ((p = fb_find_token(report, " ms=", 4u)) != NULL) out->ms = strtoull(p, NULL, 10);
     if ((p = fb_find_token(report, " trunc=", 7u)) != NULL) out->truncated = (*p == '1');
+    if ((p = fb_find_token(report, " focused=", 9u)) != NULL) out->focused = (*p == '1');
     if ((p = fb_find_token(report, " broad=", 7u)) != NULL) out->broad = (*p == '1');
     return 0;
 }

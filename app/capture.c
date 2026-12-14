@@ -19,10 +19,13 @@ typedef struct channel {
     octans_hid_info_t info;
     octans_hid_dev_t dev;
     HANDLE reader;
-    volatile LONG ended;
+    volatile LONG ended, closing;
     unsigned index, seen, open, input_count;
     unsigned char safe_input[256];
-    int stalled;
+    int stalled, candidate, detached;
+    unsigned container, excluded;
+    int described;
+    volatile LONG focused;
     octans_packet_t *packets;
 } channel_t;
 
@@ -35,9 +38,10 @@ struct capture {
     octans_target_t other[OCTANS_CHOICES];
     int linking;
     int ambiguous[2];
-    int targets_n, pads, pad_count, bt_count;
-    octans_textbuf_t attempts;
-    ULONGLONG first_scan;
+    int targets_n, pad_count, bt_count;
+    octans_target_t baseline[OCTANS_CHOICES];
+    unsigned char absent[OCTANS_CHOICES];
+    int baseline_n, recording;
     unsigned scans;
     unsigned channels_n, samples, polls, generation, next_control, next_peer;
     ULONGLONG controls_until;
@@ -79,28 +83,28 @@ static void write_line(capture_t *c, const char *fmt, ...) {
 static void observe(void *ctx, const char *group, const char *line) {
     capture_t *c = ctx;
     AcquireSRWLockExclusive(&c->lock);
-    if (c->job->broad) {
-        /* Raw input is collected through the descriptor-checked channels below. */
-        if (strncmp(line,"HID-READ ",9) || !strstr(line," data=")) {
-            int id = -1;
-            for (int i=0; i<c->job->count; ++i) {
-                const octans_target_t *t = c->job->choices+i;
-                if (strcmp(group,t->group) && (!*t->bt_group || strcmp(group,t->bt_group))) continue;
-                if (id>=0) { id=-2; break; }
-                id=i;
-            }
-            write_line(c,"[monitor] match_candidate=%d %s",id,line);
-            ++c->polls;
-        }
-    }
+    int matched = 0;
     for (int i = 0; i < c->targets_n; ++i) {
         if ((!c->ambiguous[i] && !strcmp(group, c->targets[i].group)) ||
-            (c->targets[i].bt_group[0] && !strcmp(group, c->targets[i].bt_group)) ||
-            (c->pads && !strcmp(group, "xinput"))) {
+            (c->targets[i].bt_group[0] && !strcmp(group, c->targets[i].bt_group))) {
             write_line(c, "[monitor] target=%d %s", i, line);
             ++c->polls;
+            matched = 1;
             break;
         }
+    }
+    // Unconfirmed input streams must pass the descriptor filter in listen_proc.
+    if (!matched && (strncmp(line,"HID-READ ",9) || !strstr(line," data=") ||
+                     strstr(line,"method=GetFeature "))) {
+        int id = -1;
+        for (unsigned i = 0; i < c->channels_n; ++i) {
+            channel_t *ch = c->channels + i;
+            if (strcmp(group, ch->info.group_key)) continue;
+            if (id >= 0 && id != ch->candidate) { id = -2; break; }
+            id = ch->candidate;
+        }
+        write_line(c,"[monitor] candidate=%d %s",id,line);
+        ++c->polls;
     }
     ReleaseSRWLockExclusive(&c->lock);
 }
@@ -169,8 +173,11 @@ static void record(channel_t *ch, int src, const unsigned char *data, size_t n) 
     if (rc < 0) {
         InterlockedIncrement(&c->job->errors);
         write_line(c, "hid=%u packet_history_failed", ch->index);
+        InterlockedExchange(&c->job->limited,1);
+        SetEvent(c->job->wake);
     }
-    if (rc || src) write_line(c, "hid=%u %s %s", ch->index, sources[src], rc ? c->hex : "same");
+    if (rc>0) write_line(c, "hid=%u %s %s", ch->index, sources[src], c->hex);
+    else if (!rc && src) write_line(c,"hid=%u %s rid=%02X same",ch->index,sources[src],data[0]);
     ReleaseSRWLockExclusive(&c->lock);
 }
 
@@ -183,7 +190,7 @@ static DWORD WINAPI listen_proc(void *arg) {
     BYTE *buf = HeapAlloc(GetProcessHeap(), 0, d->input_len);
     DWORD error = buf ? 0 : ERROR_OUTOFMEMORY;
     HANDLE waits[] = {c->stop, d->h_event};
-    while (buf && !stopping(c) && WaitForSingleObject(c->stop, 0) != WAIT_OBJECT_0) {
+    while (buf && !read_flag(&ch->closing) && !stopping(c) && WaitForSingleObject(c->stop, 0) != WAIT_OBJECT_0) {
         OVERLAPPED io = {0};
         io.hEvent = d->h_event;
         ResetEvent(io.hEvent);
@@ -192,7 +199,7 @@ static DWORD WINAPI listen_proc(void *arg) {
             error = GetLastError();
             if (error != ERROR_IO_PENDING) break;
             error = 0;
-            DWORD wr = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+            DWORD wr = read_flag(&ch->closing) ? WAIT_OBJECT_0 : WaitForMultipleObjects(2, waits, FALSE, INFINITE);
             if (wr != WAIT_OBJECT_0 + 1) CancelIoEx(d->h_read, &io);
             if (!GetOverlappedResult(d->h_read, &io, &n, TRUE)) {
                 if (wr != WAIT_OBJECT_0) error = GetLastError();
@@ -200,10 +207,11 @@ static DWORD WINAPI listen_proc(void *arg) {
             }
         }
         if (!n) { error = ERROR_NO_DATA; break; }
-        if (!c->job->broad || ch->safe_input[buf[0]]) record(ch, 0, buf, n);
+        if (ch->safe_input[buf[0]] || read_flag(&ch->focused)) record(ch, 0, buf, n);
+        else ++ch->excluded;
     }
     if (buf) HeapFree(GetProcessHeap(), 0, buf);
-    if (error) {
+    if (error && !read_flag(&ch->closing)) {
         AcquireSRWLockExclusive(&c->lock);
         write_line(c, "hid=%u stream_stopped win32=%lu", ch->index, error);
         InterlockedIncrement(&c->job->errors);
@@ -255,6 +263,13 @@ static int input_filter(channel_t *ch) {
     int ok = (!nv || (vc && HidP_GetValueCaps(HidP_Input,vc,&nv,pp)==HIDP_STATUS_SUCCESS)) &&
              (!nb || (bc && HidP_GetButtonCaps(HidP_Input,bc,&nb,pp)==HIDP_STATUS_SUCCESS));
     int watch = ok && allowed_ids(ch->safe_input,vc,nv,bc,nb);
+    // Preserve unknown input IDs on exclusively vendor-data collections.
+    if (ok && octans_capture_data_page(ch->info.usage_page)) {
+        int data_only = 1;
+        for (unsigned i=0; i<nv; ++i) data_only &= octans_capture_data_page(vc[i].UsagePage);
+        for (unsigned i=0; i<nb; ++i) data_only &= octans_capture_data_page(bc[i].UsagePage);
+        if (data_only) { memset(ch->safe_input,1,sizeof(ch->safe_input)); watch=1; }
+    }
     if (vc) HeapFree(GetProcessHeap(),0,vc);
     if (bc) HeapFree(GetProcessHeap(),0,bc);
     return watch;
@@ -269,7 +284,7 @@ static void close_channel(channel_t *ch) {
     ch->open = 0;
 }
 
-static void attach(capture_t *c, const octans_hid_info_t *i, octans_hid_topology_t *topo, int candidate) {
+static void attach(capture_t *c, const octans_hid_info_t *i, octans_hid_topology_t *topo, int candidate, int focus) {
     unsigned j = 0;
     while (j < c->channels_n && _wcsicmp(i->path, c->channels[j].info.path)) ++j;
     if (j >= OCTANS_MAX_HID_IFACES) {
@@ -277,29 +292,40 @@ static void attach(capture_t *c, const octans_hid_info_t *i, octans_hid_topology
         return;
     }
     channel_t *ch = &c->channels[j];
-    if (candidate>=0) {
-        AcquireSRWLockExclusive(&c->lock);
-        write_line(c,"[group] generation=%u candidate=%d hid=%u",c->generation,candidate,j);
-        ReleaseSRWLockExclusive(&c->lock);
-    }
-    int returning = ch->seen && ch->seen+1!=c->generation;
+    AcquireSRWLockExclusive(&c->lock);
+    ch->candidate = candidate;
+    write_line(c,"[group] generation=%u candidate=%d hid=%u target=%d",c->generation,candidate,j,focus);
+    ReleaseSRWLockExclusive(&c->lock);
+    int promoted = InterlockedExchange(&ch->focused, focus >= 0) == 0 && focus >= 0;
+    int returning = ch->seen && (ch->detached == 2 || ch->seen+1!=c->generation);
+    if (returning) ch->detached = 0;
     ch->seen = c->generation;
     if (returning) {
-        ch->stalled = 0;
+        ch->stalled = ch->described = 0;
         AcquireSRWLockExclusive(&c->lock);
         write_line(c,"[arrival] hid=%u generation=%u",j,c->generation);
         ReleaseSRWLockExclusive(&c->lock);
     }
-    if (ch->open && ch->reader && !read_flag(&ch->ended)) return;
+    if (ch->open && !returning && (!promoted || !telemetry_input(i)) && !read_flag(&ch->ended)) return;
+    if (ch->reader && !read_flag(&ch->ended)) {
+        if (!returning) return;
+        // The previous handle may still have an outstanding read when the path returns.
+        InterlockedExchange(&ch->closing,1);
+        CancelIoEx(ch->dev.h_read,NULL);
+    }
     int reopen = ch->open && !ch->reader && !returning;
     close_channel(ch);
     ch->owner = c;
     ch->index = j;
+    AcquireSRWLockExclusive(&c->lock);
     ch->info = *i;
-    ch->ended = 0;
+    ch->container = topo->container_hash;
+    ReleaseSRWLockExclusive(&c->lock);
+    ch->ended = ch->closing = 0;
     int watch = telemetry_input(i) && i->input_len;
     ch->open = !octans_hid_open(i->path, 0, watch, &ch->dev);
-    if (watch && c->job->broad && !input_filter(ch)) watch = 0;
+    int filtered = watch && !input_filter(ch) && focus < 0;
+    if (filtered) watch = 0;
     if (reopen && ch->open && !watch) return;
     char product[256], manufacturer[256];
     octans_wide_to_utf8(i->product, product, sizeof(product));
@@ -319,7 +345,7 @@ static void attach(capture_t *c, const octans_hid_info_t *i, octans_hid_topology
         write_line(c, "candidate=%s family=%u variant=%u transport=%u", p->name, p->family, p->variant, p->conn);
     }
     write_line(c, "candidates=%u metadata_open=%u err=%d stream=%s", matches, ch->open, ch->dev.last_error,
-               watch ? (ch->dev.can_read ? "available" : "denied") : "not_telemetry");
+               watch ? (ch->dev.can_read ? "available" : "denied") : filtered ? "excluded_mixed_or_no_safe_id" : "not_telemetry");
     if (!ch->open || (watch && !ch->dev.can_read)) InterlockedIncrement(&c->job->errors);
     if (ch->open && !ch->dev.preparsed) {
         write_line(c, "hid=%u descriptor_unavailable", j);
@@ -474,47 +500,84 @@ int octans_capture_match(const octans_target_t *choices, int n, int category, in
     return uncertain ? -1 : -2;
 }
 
-static void trace_match(capture_t *c, int retry, int old_count, size_t hid, size_t bt) {
-    octans_capture_t *job = c->job;
-    /* The controller scratch buffer is unused until the recording begins. */
-    octans_textbuf_t *log = &c->attempts;
-    if (!retry) {
-        octans_tb_init(log,c->pad_text,sizeof(c->pad_text),NULL);
-        c->scans = 0;
+
+static int group_index(const octans_target_t *t, const octans_target_t *list, int n) {
+    for (int i=0; i<n; ++i) {
+        const octans_target_t *p=list+i;
+        if (t->type==p->type && t->container==p->container && t->vid==p->vid &&
+            t->pid==p->pid && !strcmp(t->group,p->group)) return i;
     }
-    if (log->truncated) return;
-    octans_tb_printf(log,"[match] scan=%u elapsed=%llums cause=%s HID=%zu BT=%zu result=%s\r\n",
-        ++c->scans,GetTickCount64()-c->first_scan,!retry ? "initial" : job->event_only ? "hotplug" : "retry",
-        hid,bt,job->selected>=0 ? "unique" : job->selected==-1 ? "ambiguous_or_unverified" : "no_compatible_device");
-    for (int pass=0; pass<=(retry ? 1 : 0); ++pass) {
-        for (int i=0; i<(pass ? old_count : job->count); ++i) {
-            const octans_target_t *t = pass ? c->other+i : job->choices+i;
-            if (retry && !appeared(t,pass ? job->choices : c->other,pass ? job->count : old_count)) continue;
-            if (log->cap-log->len<1024) { log->truncated=1; return; }
-            char name[512];
-            octans_wide_to_utf8(t->name,name,sizeof(name));
-            octans_tb_printf(log,"  %s[%d] %04X:%04X name=\"%s\" interfaces=%d kinds=%X alternate=%X "
-                "links=%X brand_hit=%d model_hit=%d live=%d\r\n",
-                !retry ? "initial" : pass ? "removed_or_offline" : "arrived_or_online",i,t->vid,t->pid,
-                name,t->count,t->kinds,t->alternate,t->conns,!!(t->hints&BRAND_HINT),!!(t->hints&MODEL_HINT),t->live);
-            if (pass || t->type!=TARGET_HID) continue;
-            for (size_t k=0; k<hid; ++k) {
-                const octans_hid_info_t *h=c->hid+k;
-                if (!same(t,h,c->topo[k].container_hash)) continue;
-                octans_tb_printf(log,"    MI=%d UP=%04X:%04X IN=%u OUT=%u FEAT=%u enum_err=%d\r\n",
-                    h->interface_num,h->usage_page,h->usage,h->input_len,h->output_len,h->feature_len,h->open_error);
-            }
+    return -1;
+}
+
+/* A unique initial guess or a newly plugged unrelated device is not proof.
+ * A verified return must belong to a group that was actually disconnected. */
+int octans_capture_reconnect(const octans_target_t *baseline, int n, const octans_target_t *now, int count,
+                             int category, int conn, unsigned char *absent, int *removed, int *arrived) {
+    *removed = *arrived = 0;
+    int result = -2;
+    for (int k=0; k<n; ++k) {
+        const octans_target_t *t=baseline+k;
+        if (t->live<=0 || (t->type==TARGET_HID && !t->vid && !t->pid)) continue;
+        int index=group_index(t,now,count);
+        if (index<0 || now[index].live<=0) absent[k]=1;
+        if (!absent[k]) continue;
+        const octans_target_t *candidate=index>=0 && now[index].live>0 ? now+index : t;
+        if (octans_capture_match(candidate,1,category,conn,baseline,0,NULL)<0) continue;
+        if (index<0 || now[index].live<=0) { *removed=1; continue; }
+        ++*arrived;
+        result = *arrived == 1 ? index : -1;
+    }
+    if (*removed && *arrived) return -1;
+    return result;
+}
+
+/* Path notifications preserve short disconnects even if enumeration sees no gap.
+ * Only channel indices, never the private Windows paths, go into the report. */
+static void events(capture_t *c) {
+    octans_capture_t *job=c->job;
+    for (;;) {
+        AcquireSRWLockExclusive(&job->event_lock);
+        unsigned lost=job->event_lost;
+        job->event_lost=0;
+        int have=job->event_count>0;
+        octans_interface_event_t ev;
+        if (have) {
+            ev=job->events[job->event_head];
+            job->event_head=(job->event_head+1)%ARRAYSIZE(job->events);
+            --job->event_count;
         }
+        ReleaseSRWLockExclusive(&job->event_lock);
+        AcquireSRWLockExclusive(&c->lock);
+        if (lost) write_line(c,"[hotplug] notifications_lost=%u",lost);
+        if (!have) { ReleaseSRWLockExclusive(&c->lock); break; }
+        int id=-1;
+        for (unsigned k=0; k<c->channels_n; ++k) {
+            channel_t *ch=c->channels+k;
+            if (_wcsicmp(ch->info.path,ev.path)) continue;
+            id=(int)k;
+            if (!ev.arrival) ch->detached=1;
+            else if (ch->detached) {
+                ch->detached = 2;
+                for (int i=0; i<c->baseline_n; ++i)
+                    if (same(c->baseline+i,&ch->info,ch->container)) c->absent[i]=1;
+            }
+            break;
+        }
+        write_line(c,"[hotplug] at=%llums %s hid=%d",ev.tick-job->started,ev.arrival?"arrival":"removal",id);
+        ReleaseSRWLockExclusive(&c->lock);
     }
 }
 
+static void scan(capture_t *c, size_t n);
 static void list(capture_t *c) {
     octans_capture_t *job = c->job;
-    int retry = job->selected == -1 || job->selected == -2;
-    int old_count = job->count;
-    if (retry) memcpy(c->other, job->choices, old_count * sizeof(*c->other));
-    else c->first_scan=GetTickCount64();
+    int retry = c->scans != 0;
+    events(c);
     size_t n = inventory(c);
+    scan(c,n);
+    int old_count=job->count;
+    if (retry) memcpy(c->other, job->choices, old_count * sizeof(*c->other));
     job->count = octans_capture_groups(job->choices, c->hid, c->topo, n, &job->req);
     size_t m = octans_bt_diagnose(c->bt, OCTANS_MAX_BT_DEVICES, c->evidence, NULL);
     for (size_t j = 0; j < m; ++j) {
@@ -549,57 +612,55 @@ static void list(capture_t *c) {
         if (*b->name) wcscpy(t->name, b->name);
         hints(t, &job->req, L"", b->name);
     }
-    job->selected = octans_capture_match(job->choices, job->count, job->category, job->req.conn_hint,
-                                         retry ? c->other : NULL, old_count, NULL);
-    job->arrived=0;
-    job->removed=0;
-    if (retry && job->event_only && job->selected<0) {
-        for (int i=0; i<job->count; ++i) {
-            const octans_target_t *t=job->choices+i;
-            if (t->live<=0 || (t->type==TARGET_HID && !t->vid && !t->pid)) continue;
-            if (job->req.conn_hint && (job->req.conn_hint==OCTANS_CONN_BLUETOOTH) !=
-                    !!(t->conns & BIT(OCTANS_CONN_BLUETOOTH))) continue;
-            if (appeared(t,c->other,old_count)) { job->arrived=1; break; }
-        }
-        if (!job->arrived) {
-            for (int i=0; i<old_count; ++i) {
-                const octans_target_t *t=c->other+i;
-                if (t->live<=0 || (t->type==TARGET_HID && !t->vid && !t->pid)) continue;
-                if (job->req.conn_hint && (job->req.conn_hint==OCTANS_CONN_BLUETOOTH) !=
-                        !!(t->conns & BIT(OCTANS_CONN_BLUETOOTH))) continue;
-                if (appeared(t,job->choices,job->count)) { job->removed=1; break; }
-            }
+    int guess = octans_capture_match(job->choices,job->count,job->category,job->req.conn_hint,NULL,0,NULL);
+    if (!retry) {
+        c->baseline_n=job->count;
+        memcpy(c->baseline,job->choices,job->count*sizeof(*c->baseline));
+    }
+    job->selected=octans_capture_reconnect(c->baseline,c->baseline_n,job->choices,job->count,job->category,
+                                           job->req.conn_hint,c->absent,&job->removed,&job->arrived);
+    AcquireSRWLockExclusive(&c->lock);
+    write_line(c,"[match] scan=%u cause=%s HID=%zu BT=%zu guess=%d confirmed=%d removed=%d returned=%d",
+               ++c->scans,!retry?"initial":"hotplug",n,m,guess,job->selected,job->removed,job->arrived);
+    if (job->arrived) write_line(c,"[stage] reconnected verified=%d",job->selected>=0);
+    else if (job->removed) write_line(c,"[stage] disconnected");
+    for (int pass=0; pass<=(retry?1:0); ++pass) {
+        for (int i=0; i<(pass?old_count:job->count); ++i) {
+            const octans_target_t *t=pass?c->other+i:job->choices+i;
+            if (retry && !appeared(t,pass?job->choices:c->other,pass?job->count:old_count)) continue;
+            char name[512];
+            octans_wide_to_utf8(t->name,name,sizeof(name));
+            write_line(c,"  %s[%d] %04X:%04X name=\"%s\" interfaces=%d kinds=%X alternate=%X "
+                       "links=%X brand_hit=%d model_hit=%d live=%d",
+                       !retry?"initial":pass?"removed_or_offline":"arrived_or_online",i,t->vid,t->pid,name,
+                       t->count,t->kinds,t->alternate,t->conns,!!(t->hints&BRAND_HINT),!!(t->hints&MODEL_HINT),t->live);
         }
     }
-    trace_match(c,retry,old_count,n,m);
+    ReleaseSRWLockExclusive(&c->lock);
 }
 
 static void select_target(capture_t *c, const octans_target_t *t);
 
-static void scan(capture_t *c) {
+static void scan(capture_t *c, size_t n) {
     octans_capture_t *job = c->job;
-    if (c->targets_n == 1 && c->targets->type != TARGET_HID && !c->linking) return;
-    size_t n = inventory(c);
-    int count = 0;
-    if (job->broad) {
-        count = octans_capture_groups(c->other,c->hid,c->topo,n,&job->req);
+    int count = octans_capture_groups(c->other,c->hid,c->topo,n,&job->req);
+    {
         AcquireSRWLockExclusive(&c->lock);
         write_line(c,"[inventory] generation=%u interfaces=%zu groups=%d",c->generation+1,n,count);
         for (int i=0; i<count; ++i) {
             const octans_target_t *t = c->other+i;
             write_line(c,"[candidate %d] id=%04X:%04X interfaces=%d kinds=%X alternate=%X links=%X hints=%X "
                        "new_since_match=%d",i,t->vid,t->pid,t->count,t->kinds,t->alternate,t->conns,t->hints,
-                       appeared(t,job->choices,job->count));
+                       c->scans && appeared(t,c->baseline,c->baseline_n));
         }
         ReleaseSRWLockExclusive(&c->lock);
-    } else if (c->linking && c->targets_n == 1) {
-        count = octans_capture_groups(c->other, c->hid, c->topo, n, &job->req);
+    }
+    if (c->linking && c->targets_n == 1) {
         int index = octans_capture_match(c->other, count, job->category, OCTANS_CONN_WIRED,
                                          job->choices, job->count, c->targets);
         if (index >= 0) select_target(c, c->other+index);
         else if (index == -1) c->linking = 0;
     }
-    if (c->targets_n == 1 && c->targets->type != TARGET_HID) return;
     unsigned found = 0;
     ++c->generation;
     AcquireSRWLockExclusive(&c->lock);
@@ -616,31 +677,28 @@ static void scan(capture_t *c) {
         }
     }
     ReleaseSRWLockExclusive(&c->lock);
-    for (size_t j = 0; j < n && !stopping(c); ++j) {
-        if (job->broad) {
-            int k=0;
+    // Attach telemetry interfaces before the remaining metadata.
+    for (int pass=0; pass<2; ++pass) {
+        for (size_t j=0; j<n && !stopping(c); ++j) {
+            if (telemetry_input(c->hid+j) != !pass) continue;
+            int k=0, focus=-1;
             while (k<count && !same(c->other+k,c->hid+j,c->topo[j].container_hash)) ++k;
-            attach(c,c->hid+j,c->topo+j,k);
-            ++found;
-            continue;
-        }
-        for (int k = 0; k < c->targets_n; ++k) {
-            if (!same(c->targets+k, c->hid+j, c->topo[j].container_hash)) continue;
-            attach(c, c->hid+j, c->topo+j,-1);
-            ++found;
-            break;
+            for (int a=0; a<c->targets_n; ++a) {
+                if (same(c->targets+a,c->hid+j,c->topo[j].container_hash)) { focus=a; ++found; break; }
+            }
+            attach(c,c->hid+j,c->topo+j,k,focus);
         }
     }
     AcquireSRWLockExclusive(&c->lock);
     for (unsigned j=0; j<c->channels_n; ++j)
         if (c->channels[j].seen+1==c->generation) write_line(c,"[removal] hid=%u generation=%u",j,c->generation);
-    write_line(c, "[presence] %s=%u inventory_at_limit=%d",job->broad ? "system_interfaces" : "target_interfaces",
-               found, n == OCTANS_MAX_HID_IFACES);
+    write_line(c, "[presence] system_interfaces=%zu target_interfaces=%u inventory_at_limit=%d",
+               n, found, n == OCTANS_MAX_HID_IFACES);
     ReleaseSRWLockExclusive(&c->lock);
 }
 
 static void bluetooth(capture_t *c) {
-    const char *key = c->job->broad ? NULL : c->targets->bt_group + 3;
+    const char *key = c->targets_n && c->targets->bt_group[0] ? c->targets->bt_group + 3 : NULL;
     size_t n = octans_bt_diagnose(c->bt, OCTANS_MAX_BT_DEVICES, c->evidence, key);
     AcquireSRWLockExclusive(&c->lock);
     if (!key) write_line(c,"[bt inventory] devices=%zu at_limit=%d",n,n==OCTANS_MAX_BT_DEVICES);
@@ -710,10 +768,11 @@ static void read_reports(channel_t *ch, HIDP_REPORT_TYPE type, unsigned length) 
         fail = 1;
         nb = 0;
     }
-    int broad = c->job->broad;
+    int broad = !read_flag(&ch->focused);
     if (broad) {
         if (!fail) allowed_ids(ids,vc,nv,bc,nb);
-        if (c->samples==1 || ch->seen==1) {
+        if (!nv && !nb && !fail && octans_capture_data_page(ch->info.usage_page)) ids[0]=1;
+        if (!ch->described) {
             AcquireSRWLockExclusive(&c->lock);
             BYTE seen[256] = {0};
             for (unsigned k=0; k<nv+nb; ++k) {
@@ -737,17 +796,18 @@ static void read_reports(channel_t *ch, HIDP_REPORT_TYPE type, unsigned length) 
     for (unsigned id = 0; buf && id < 256 && !stopping(c); ++id) {
         if (!ids[id]) continue;
         ULONGLONG start = GetTickCount64();
-        if (broad && start>=c->controls_until) break;
-        InterlockedExchange64(&c->job->io_start, (LONG64)(broad ? c->controls_until-5000 : start));
+        if (start>=c->controls_until) break;
+        InterlockedExchange64(&c->job->io_start, (LONG64)(c->controls_until-5000));
         int rc = feature ? octans_hid_get_feature(d, (BYTE)id, buf, length)
                          : octans_hid_get_input_report(d, (BYTE)id, buf, length);
         InterlockedExchange64(&c->job->io_start, 0);
-        if (rc > 0 && (!broad || ids[buf[0]])) record(ch, feature ? 1 : 2, buf, (size_t)rc);
+        int accepted = rc > 0 && (!broad || ids[buf[0]] || (!feature && ch->safe_input[buf[0]]));
+        if (accepted) record(ch, feature ? 1 : 2, buf, (size_t)rc);
         AcquireSRWLockExclusive(&c->lock);
         if (rc <= 0) {
             write_line(c, "hid=%u %s rid=%02X len=%u win32=%d", ch->index, name, id, length, d->last_error);
             InterlockedIncrement(&c->job->errors);
-        } else if (broad && !ids[buf[0]]) {
+        } else if (!accepted) {
             write_line(c,"hid=%u %s unexpected_id=%02X excluded=1",ch->index,name,buf[0]);
         } else {
             write_line(c, "hid=%u %s requested=%02X returned=%02X buffer=%u", ch->index, name, id, buf[0], length);
@@ -780,8 +840,11 @@ static void read_reports(channel_t *ch, HIDP_REPORT_TYPE type, unsigned length) 
 
 static void snapshot(capture_t *c) {
     ++c->samples;
-    if (c->job->broad || c->targets->bt_group[0]) bluetooth(c);
-    if (c->pads && !stopping(c)) {
+    AcquireSRWLockExclusive(&c->lock);
+    write_line(c,"[snapshot] index=%u generation=%u",c->samples,c->generation);
+    ReleaseSRWLockExclusive(&c->lock);
+    bluetooth(c);
+    if (!stopping(c)) {
         size_t len = octans_pad_diagnose(c->targets->vid, c->targets->pid, c->pad_text, sizeof(c->pad_text));
         int n = 0;
         const char *s = strstr(c->pad_text, "xinput present=");
@@ -794,31 +857,34 @@ static void snapshot(capture_t *c) {
     /* One shared control deadline, not a five-second wait for every interface. */
     c->controls_until = GetTickCount64()+5000;
     unsigned first = c->next_control;
-    for (unsigned pos=0; pos<c->channels_n && !stopping(c); ++pos) {
-        unsigned k=(first+pos)%c->channels_n;
-        channel_t *ch = c->channels+k;
-        if (!ch->open || ch->stalled || ch->seen != c->generation ||
-            (!ch->dev.feature_len && !(telemetry_input(&ch->info) && ch->dev.input_len))) continue;
-        ULONGLONG now = GetTickCount64();
-        DWORD budget = !c->job->broad ? 5000 : now<c->controls_until ? (DWORD)(c->controls_until-now) : 0;
-        DWORD wr = !budget ? WAIT_TIMEOUT : c->mutex ? octans_hid_wait(c->mutex, budget) : WAIT_FAILED;
-        if (wr == WAIT_OBJECT_0 || wr == WAIT_ABANDONED) {
-            read_reports(ch, HidP_Feature, ch->dev.feature_len);
-            if (!ch->stalled) read_reports(ch, HidP_Input, ch->dev.input_len);
-            ReleaseMutex(c->mutex);
-            if (c->job->broad && GetTickCount64()>=c->controls_until) {
-                c->next_control=k+1;
+    for (int pass = c->targets_n ? 1 : 0; pass >= 0; --pass) {
+        for (unsigned pos=0; pos<c->channels_n && !stopping(c); ++pos) {
+            unsigned k=(first+pos)%c->channels_n;
+            channel_t *ch = c->channels+k;
+            if (read_flag(&ch->focused) != pass || !ch->open || ch->stalled || ch->seen != c->generation ||
+                (!ch->dev.feature_len && !(telemetry_input(&ch->info) && ch->dev.input_len))) continue;
+            ULONGLONG now = GetTickCount64();
+            DWORD budget = now<c->controls_until ? (DWORD)(c->controls_until-now) : 0;
+            DWORD wr = !budget ? WAIT_TIMEOUT : c->mutex ? octans_hid_wait(c->mutex, budget) : WAIT_FAILED;
+            if (wr == WAIT_OBJECT_0 || wr == WAIT_ABANDONED) {
+                read_reports(ch, HidP_Feature, ch->dev.feature_len);
+                if (!ch->stalled) read_reports(ch, HidP_Input, ch->dev.input_len);
+                ch->described=1;
+                ReleaseMutex(c->mutex);
+                if (GetTickCount64()>=c->controls_until) {
+                    c->next_control=k+1;
+                    AcquireSRWLockExclusive(&c->lock);
+                    write_line(c,"hid=%u control_deadline=1 deferred=1",k);
+                    ReleaseSRWLockExclusive(&c->lock);
+                    return;
+                }
+            } else {
                 AcquireSRWLockExclusive(&c->lock);
-                write_line(c,"hid=%u control_deadline=1 deferred=1",k);
+                write_line(c, "hid=%u mutex_unavailable=%lu deferred=%d", k, wr,1);
+                InterlockedIncrement(&c->job->errors);
                 ReleaseSRWLockExclusive(&c->lock);
-                break;
+                c->next_control=k; return;
             }
-        } else {
-            AcquireSRWLockExclusive(&c->lock);
-            write_line(c, "hid=%u mutex_unavailable=%lu deferred=%d", k, wr,!!c->job->broad);
-            InterlockedIncrement(&c->job->errors);
-            ReleaseSRWLockExclusive(&c->lock);
-            if (c->job->broad) { c->next_control=k; break; }
         }
     }
 }
@@ -831,14 +897,14 @@ static void display(capture_t *c, int force) {
     AcquireSRWLockShared(&job->view_lock);
     for (size_t i = 0; i < job->view_count; ++i) {
         const octans_device_view_t *v = &job->views[i];
-        int match = job->broad || (c->pads && v->kind == OCTANS_DEV_GAMEPAD);
+        int match = 0;
         for (int j = 0; j < c->targets_n; ++j) {
             octans_target_t *t = c->targets+j;
             if (t->type == TARGET_HID && v->vid == t->vid && v->pid == t->pid) match = 1;
             if (t->bt_group[0] && !strcmp(t->bt_group, v->id)) match = 1;
         }
-        if (match) octans_tb_printf(&tb, " [%04X:%04X conn=%d pct=%d %s mv=%u estimate=%u updated=%llu]",
-              v->vid, v->pid, v->conn, v->battery_percent, octans_diag_power_name(v->power_state),
+        octans_tb_printf(&tb, " [target_hint=%d %04X:%04X conn=%d pct=%d %s mv=%u estimate=%u updated=%llu]",
+              match, v->vid, v->pid, v->conn, v->battery_percent, octans_diag_power_name(v->power_state),
               v->voltage_mv, v->is_estimated, (unsigned long long)v->updated_ms);
     }
     ReleaseSRWLockShared(&job->view_lock);
@@ -854,9 +920,12 @@ static void finish(capture_t *c) {
     octans_observe(NULL, NULL);
     SetEvent(c->stop);
     for (unsigned i = 0; i < c->channels_n; ++i) close_channel(c->channels+i);
+    unsigned marked = 0;
     for (unsigned i = 0; i < c->channels_n; ++i) {
         channel_t *ch = c->channels+i;
-        write_line(c, "hid=%u stream_frames=%u", i, ch->input_count);
+        if (read_flag(&ch->focused)) ++marked;
+        write_line(c, "hid=%u stream_frames=%u excluded_frames=%u target=%ld", i, ch->input_count,
+                   ch->excluded,read_flag(&ch->focused));
         for (octans_packet_t *p = ch->packets; p; p = p->next) {
             if (p->count) write_line(c, "hid=%u %s rid=%02X repeat=%u first=%llums last=%llums",
                                      i, sources[p->source], p->rid, p->count, p->first, p->last);
@@ -870,8 +939,8 @@ static void finish(capture_t *c) {
     char header[HEAD_ROOM];
     int n = snprintf(header, sizeof(header),
         "#OCTANS-DIAG v2 ifaces=%u marked=%u ms=%llu trunc=%d%s\r\nHID=%u BT=%d XInput=%d\r\n",
-        c->channels_n, job->broad ? 0u : c->channels_n, elapsed(c), !!(job->limited || c->text.truncated),
-        job->broad ? " broad=1" : "",
+        c->channels_n, marked, elapsed(c), !!(job->limited || c->text.truncated),
+        c->targets_n ? " broad=1 focused=1" : " broad=1 focused=0",
         c->channels_n, c->bt_count, c->pad_count);
     memcpy(job->report, header, n);
     memmove(job->report+n, c->text.buf, c->text.len+1);
@@ -879,13 +948,11 @@ static void finish(capture_t *c) {
 }
 
 static void select_target(capture_t *c, const octans_target_t *t) {
-    octans_capture_t *job = c->job;
     char label[768];
     octans_wide_to_utf8(t->name, label, sizeof(label));
     AcquireSRWLockExclusive(&c->lock);
     c->ambiguous[c->targets_n] = 1;
     c->targets[c->targets_n++] = *t;
-    c->pads |= job->category == OCTANS_DEV_GAMEPAD || (t->kinds & BIT(OCTANS_DEV_GAMEPAD));
     write_line(c, "[target %d] %s %04X:%04X interfaces=%d kinds=%u conns=%u hints=%u",
                c->targets_n - 1, label, t->vid, t->pid, t->count, t->kinds, t->conns, t->hints);
     ReleaseSRWLockExclusive(&c->lock);
@@ -911,15 +978,7 @@ static int begin(capture_t *c) {
     write_line(c, "read_only=1 stream=ReadFile control=HidD_descriptor_buffer_lengths "
                "delta=hex_offsets monitor=%s UI=visible_model_candidates",
                job->monitor ? "normal_polls_only" : "not_running");
-    if (job->broad) {
-        c->pads=1;
-        write_line(c,"[scope] broad=1 target=unresolved trigger=%s attempts_truncated=%d "
-                     "kinds_and_links=bitmasks controls=descriptor_only ordinary_input=excluded",
-                     job->broad==DIAG_BROAD_RECONNECT ? "reconnect" : job->broad==DIAG_BROAD_TIMER ? "timer" :
-                     job->broad==DIAG_BROAD_RETRY ? "retry" : "manual",
-                     c->attempts.truncated);
-        if (c->attempts.len) write_line(c,"%s",c->attempts.buf);
-    } else select_target(c, job->choices + job->selected);
+    write_line(c,"[stage] before_disconnect all_candidates=1 ordinary_input=excluded");
     octans_observe(observe, c);
     return 1;
 }
@@ -937,17 +996,49 @@ DWORD WINAPI octans_capture_run(void *arg) {
                                          "plugged", "unplugged", "finish", "link"};
     while (!stopping(c)) {
         LONG cmd = read_flag(&job->command);
-        if (cmd == CAP_LIST && !c->text.buf) {
+        if (cmd == CAP_RESET) {
+            if (c->text.buf) finish(c);
+            if (job->report) HeapFree(GetProcessHeap(),0,job->report);
+            if (c->hex) HeapFree(GetProcessHeap(),0,c->hex);
+            HANDLE stop=c->stop, mutex=c->mutex;
+            ResetEvent(stop);
+            memset(c,0,sizeof(*c));
+            c->job=job;
+            c->stop=stop;
+            c->mutex=mutex;
+            job->report=NULL;
+            job->length=0;
+            job->count=0;
+            job->frames=job->errors=job->changes=job->limited=0;
+            InterlockedExchange(&job->rescan,0);
+        } else if (cmd == CAP_LIST && !c->recording) {
+            int initial=!c->text.buf;
+            if (initial && !begin(c)) break;
             list(c);
+            display(c,1);
+            if (initial) {
+                snapshot(c);
+                due = GetTickCount64() + 15000;
+            }
         } else if (cmd == CAP_MARK && c->text.buf) {
             AcquireSRWLockExclusive(&c->lock);
             write_line(c, "[reference] user_reported_pct=%d", job->reference);
             ReleaseSRWLockExclusive(&c->lock);
             display(c, 1);
         } else if (cmd >= CAP_BEGIN && cmd <= CAP_FINISH) {
-            if (cmd == CAP_BEGIN && (c->text.buf || (!job->broad && (job->selected < 0 || job->selected >= job->count)) ||
-                                     !begin(c))) break;
             if (!c->text.buf) break;
+            events(c);
+            if (cmd == CAP_BEGIN) {
+                c->recording=1;
+                if (!job->broad && job->selected >= 0 && job->selected < job->count)
+                    select_target(c, job->choices + job->selected);
+                AcquireSRWLockExclusive(&c->lock);
+                write_line(c,"[scope] broad=1 target=%s trigger=%s candidate=%d scans=%u",
+                           c->targets_n ? "focused" : "unresolved",
+                           job->broad==DIAG_BROAD_MANUAL ? "manual" : "reconnect",
+                           c->targets_n ? job->selected : -1,c->scans);
+                ReleaseSRWLockExclusive(&c->lock);
+            }
             if (cmd == CAP_CABLE && !job->broad && !job->skipped && job->req.conn_hint != OCTANS_CONN_WIRED &&
                 c->targets->conns != BIT(OCTANS_CONN_WIRED))
                 c->linking = 1;
@@ -960,24 +1051,30 @@ DWORD WINAPI octans_capture_run(void *arg) {
             ReleaseSRWLockExclusive(&c->lock);
             display(c, 1);
             if (!job->skipped) {
-                scan(c);
+                scan(c,inventory(c));
                 snapshot(c);
                 due = GetTickCount64() + 15000;
             }
             if (cmd == CAP_FINISH) break;
         } else if (c->text.buf) {
             display(c, 0);
-            if (InterlockedExchange(&job->rescan, 0)) scan(c);
+            if (c->recording && InterlockedExchange(&job->rescan, 0)) {
+                events(c);
+                scan(c,inventory(c));
+            }
             if (GetTickCount64() >= due) {
-                scan(c);
+                if (c->recording) scan(c,inventory(c));
                 snapshot(c);
                 due = GetTickCount64() + 15000;
             }
         }
-        if (cmd) InterlockedExchange(&job->command, 0);
+        if (cmd) {
+            InterlockedExchange(&job->command, 0);
+            if (job->notify) PostMessageW(job->notify, WM_OCTANS_CAPTURE_READY, 0, 0);
+        }
         WaitForSingleObject(job->wake, c->text.buf ? 300 : INFINITE);
     }
-    if (c->text.buf) finish(c);
+    if (c->text.buf) { events(c); finish(c); }
 cleanup:
     if (c->hex) HeapFree(GetProcessHeap(), 0, c->hex);
     if (c->stop) CloseHandle(c->stop);

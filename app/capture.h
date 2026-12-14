@@ -10,6 +10,9 @@ int octans_capture_groups(octans_target_t *out, const octans_hid_info_t *hid,
 int octans_capture_match(const octans_target_t *choices, int n, int category, int conn,
                          const octans_target_t *previous, int previous_n, const octans_target_t *wireless);
 
+int octans_capture_reconnect(const octans_target_t *baseline, int n, const octans_target_t *now, int count,
+                             int category, int conn, unsigned char *absent, int *removed, int *arrived);
+
 /* Packet history and replay use the same lossless formatter. */
 typedef struct octans_packet {
     struct octans_packet *next;

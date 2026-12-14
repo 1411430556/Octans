@@ -4,6 +4,8 @@
 #include "octans_capture.h"
 #include <shlobj.h>
 #include <dbt.h>
+#include <hidsdi.h>
+#include <mmsystem.h>
 #include <math.h>
 #include <stdio.h>
 
@@ -34,7 +36,10 @@ struct Wizard {
     UINT dpi;
     int step, pending, result, kind, link, hover, pressed, focus, seconds;
     bool standalone, rescan, editing, marked, fixed_link, removed, matched_once;
-    int fallback;
+    HDEVNOTIFY notify;
+    int queued;
+    bool timer_period;
+    RECT spinner;
     wchar_t target[128], message[128], digits[4];
     D2D1_RECT_F rect[End];
 
@@ -73,7 +78,7 @@ D2D1_COLOR_F WithAlpha(D2D1_COLOR_F c, float a) {
 }
 
 bool SilentHotplug() {
-    return w.step == Match && w.pending == CAP_LIST && w.matched_once && w.job && w.job->event_only;
+    return w.step == Match && w.pending == CAP_LIST && w.matched_once && !w.queued;
 }
 bool IsBusy() {
     return w.pending != 0 && w.pending != CAP_MARK && !SilentHotplug();
@@ -99,6 +104,8 @@ void TargetMetrics(float cy[3], float &rail, float &card_l, float &card_t, float
 void StopAnim() {
     if (w.frame_ms && w.hwnd) KillTimer(w.hwnd, TimerAnim);
     w.frame_ms = 0;
+    if (w.timer_period) timeEndPeriod(1);
+    w.timer_period = false;
 }
 
 void SnapAnim() {
@@ -129,12 +136,14 @@ void KickAnim() {
         Repaint();
         return;
     }
-    // The recording spinner uses software rendering and repaints the whole window.
-    UINT interval = IsBusy() ? 33 : 16;
+    // Match the settings dialog's demand-driven cadence (Win32 minimum).
+    constexpr UINT interval = USER_TIMER_MINIMUM;
     if (w.frame_ms != interval) {
         QueryPerformanceFrequency(&w.qpc_freq);
         QueryPerformanceCounter(&w.qpc_last);
+        w.timer_period = timeBeginPeriod(1) == TIMERR_NOERROR;
         if (SetTimer(w.hwnd, TimerAnim, interval, nullptr)) w.frame_ms = interval;
+        else { StopAnim(); SnapAnim(); }
     }
     Repaint();
 }
@@ -211,13 +220,15 @@ void StepAnim() {
     bool has_mark = w.marked || *w.message || (w.editing && _wtoi(w.digits) > 100);
     active |= StepLinear(w.mark_t, has_mark ? 1.f : 0.f, 0.18f, dt);
 
+    bool spin_only = !active && IsBusy() && !IsRectEmpty(&w.spinner);
     if (IsBusy()) {
         w.spin_phase += dt * 4.6f;
         if (w.spin_phase > 6.2831853f) w.spin_phase -= 6.2831853f;
         active = true;
     }
 
-    Repaint();
+    if (spin_only) InvalidateRect(w.hwnd, &w.spinner, FALSE);
+    else Repaint();
     if (!active) StopAnim();
 }
 
@@ -319,9 +330,11 @@ void CancelReading() {
     KickAnim();
 }
 
-void Paint(HDC dc) {
+void Paint(HDC dc, const RECT *dirty = nullptr) {
     RECT rc;
     GetClientRect(w.hwnd, &rc);
+    bool spinner = dirty && IsBusy() && EqualRect(dirty,&w.spinner);
+    if (spinner) rc = *dirty;
     if (!Resources() || FAILED(w.rt->BindDC(dc, &rc))) return;
     if (!w.anim_init) SnapAnim();
 
@@ -360,6 +373,7 @@ void Paint(HDC dc) {
     };
     auto text = [&](const wchar_t *str, D2D1_RECT_F r, D2D1_COLOR_F c, IDWriteTextFormat *font,
                     float *out_width = nullptr) {
+        if (spinner) return;
         b->SetColor(c);
         ComPtr<IDWriteTextLayout> layout;
         if (FAILED(w.write->CreateTextLayout(str, UINT32(wcslen(str)), font,
@@ -410,7 +424,9 @@ void Paint(HDC dc) {
     };
 
     rt->BeginDraw();
-    rt->Clear(bg);
+    rt->SetTransform(D2D1::Matrix3x2F::Translation(-rc.left*96.f/w.dpi, -rc.top*96.f/w.dpi));
+    rt->Clear(spinner ? surface : bg);
+    if (!spinner) SetRectEmpty(&w.spinner);
     box(MakeRect(0.5f, 0.5f, Width - 0.5f, Height - 0.5f), edge, 8.f, true);
 
     // Header
@@ -531,7 +547,9 @@ void Paint(HDC dc) {
         switch (w.step) {
         case Match:
             if (busy) {
-                heading = L10n(L"正在识别设备", L"Finding device");
+                heading = w.pending == CAP_RESET ? L10n(L"正在停止记录", L"Stopping recording")
+                                                  : L10n(L"正在记录连接状态", L"Recording connections");
+                sub1 = L10n(L"请先保持连接", L"Keep the device connected");
             } else if (w.removed) {
                 heading = (w.link == OCTANS_CONN_DONGLE_24G || w.link == OCTANS_CONN_NEARLINK)
                     ? L10n(L"请插回无线接收器", L"Plug the receiver back in")
@@ -540,9 +558,7 @@ void Paint(HDC dc) {
                         : w.link == OCTANS_CONN_BLUETOOTH
                             ? L10n(L"请重新连接蓝牙", L"Reconnect Bluetooth")
                             : L10n(L"请重新连接设备", L"Reconnect the device");
-                sub1 = (w.link == OCTANS_CONN_BLUETOOTH || !w.link)
-                    ? L10n(L"重连后自动继续", L"Continues automatically once reconnected")
-                    : L10n(L"插回后自动继续", L"Continues automatically once replugged");
+                sub1 = L10n(L"检测到重新连接后自动继续", L"Continues when reconnection is detected");
             } else {
                 heading = (w.link == OCTANS_CONN_DONGLE_24G || w.link == OCTANS_CONN_NEARLINK)
                     ? L10n(L"拔下无线接收器，再插回", L"Unplug receiver, then replug")
@@ -551,11 +567,14 @@ void Paint(HDC dc) {
                         : w.link == OCTANS_CONN_BLUETOOTH
                             ? L10n(L"断开蓝牙，再重新连接", L"Disconnect, then reconnect")
                             : L10n(L"断开设备，再重新连接", L"Disconnect, then reconnect");
-                sub1 = (w.link == OCTANS_CONN_BLUETOOTH || !w.link)
-                    ? L10n(L"重连后自动继续", L"Continues automatically once reconnected")
-                    : L10n(L"插回后自动继续", L"Continues automatically once replugged");
+                sub1 = L10n(L"检测到重新连接后自动继续", L"Continues when reconnection is detected");
             }
-            main = L10n(L"全面诊断", L"Full scan");
+            if (!busy) {
+                if (!w.link && !w.removed)
+                    sub1 = L10n(L"仅拔插目标设备的接收器、连接线或重连蓝牙", L"Replug its receiver or cable, or reconnect Bluetooth");
+                sub2 = L10n(L"正在记录。若未自动继续，可跳过此步", L"If it doesn’t continue, skip to a full scan");
+            }
+            main = L10n(L"跳过并全面诊断", L"Skip to full scan");
             if (w.matched_once) other = L10n(L"返回", L"Back");
             break;
         case Normal:
@@ -564,7 +583,8 @@ void Paint(HDC dc) {
                                    : L10n(L"正在记录当前状态", L"Recording current state");
             } else {
                 heading = L10n(L"已记录当前状态", L"Initial state recorded");
-                sub1 = L10n(L"点击「下一步」继续", L"Click “Next” to continue");
+                sub1 = w.marked ? L10n(L"电量已保存，点击「下一步」继续", L"Reading saved. Click Next to continue")
+                                : L10n(L"可对照官方驱动填写电量，点「记录」保存", L"Optional: enter the vendor app reading and save");
             }
             main = L10n(L"下一步", L"Next");
             break;
@@ -615,7 +635,7 @@ void Paint(HDC dc) {
                      w.seconds / 60, w.seconds % 60, j->length / 1024.0);
             sub1 = detail;
             if (*w.message) sub2 = w.message;
-            else if (j->broad) sub2 = L10n(L"可能包含其他外设信息，分享前请核对", L"Check for other devices before sharing");
+            else sub2 = L10n(L"可能包含其他外设信息，分享前请核对", L"Check for other devices before sharing");
             main = w.handler ? L10n(L"使用这份报告", L"Use report") : L10n(L"复制完整报告", L"Copy report");
             other = L10n(L"存到桌面", L"Save to desktop");
             break;
@@ -641,7 +661,10 @@ void Paint(HDC dc) {
         float rScaled = radius * iconScale;
         box(MakeRect(cardMid - rScaled, iconY - rScaled, cardMid + rScaled, iconY + rScaled),
             WithAlpha(done && !good ? MakeColor(1, 0.6f, 0.1f, 0.13f) : tint, stage_e), rScaled);
-        if (busy) draw_spinner(cardMid, iconY, rScaled + 4.f, accent);
+        if (busy) {
+            w.spinner = {Px(int(cardMid)-39), Px(int(iconY)-39), Px(int(cardMid)+40), Px(int(iconY)+40)};
+            draw_spinner(cardMid, iconY, rScaled + 4.f, accent);
+        }
         b->SetColor(WithAlpha(iconColor, stage_e));
         if (good) {
             check_progress(cardMid, iconY, 2.5f * iconScale, WithAlpha(iconColor, stage_e), w.check_t);
@@ -743,7 +766,7 @@ void Paint(HDC dc) {
 
     if (busy) {
         main = w.pending == CAP_FINISH ? L10n(L"正在生成报告…", L"Creating report…")
-             : w.pending == CAP_LIST   ? L10n(L"正在识别…", L"Searching…")
+             : w.pending == CAP_RESET  ? L10n(L"正在返回…", L"Going back…")
                                        : L10n(L"正在记录…", L"Recording…");
     }
     if (other && w.rect[Secondary].right) {
@@ -766,7 +789,7 @@ void Paint(HDC dc) {
         box(pr, pbg, 10.f);
         if (!busy) focus_ring(Primary, 10.f);
 
-        bool enter_ready = !busy && (w.focus == None || w.focus == Primary);
+        bool enter_ready = !busy && w.step != Match && (w.focus == None || w.focus == Primary);
         float cap_a = enter_ready ? (1.f - EaseOutCubic(w.edit_t)) : 0.f;
         if (cap_a > 0.02f) {
             ComPtr<IDWriteTextLayout> mlay;
@@ -807,8 +830,8 @@ void Views() {
     auto &state = GetState();
     auto j = w.job;
     AcquireSRWLockExclusive(&j->view_lock);
-    j->view_count = state.device_count;
-    memcpy(j->views, state.devices, state.device_count * sizeof(*state.devices));
+    j->view_count = state.device_count < ARRAYSIZE(j->views) ? state.device_count : ARRAYSIZE(j->views);
+    memcpy(j->views, state.devices, j->view_count * sizeof(*state.devices));
     ReleaseSRWLockExclusive(&j->view_lock);
 }
 
@@ -867,15 +890,15 @@ void StartCapture(int mode) {
         }
     }
     w.step = Normal;
-    j->started = GetTickCount64();
     Request(CAP_BEGIN);
 }
 
-void Identify(int fallback, bool eventOnly = false) {
-    w.fallback = fallback;
-    w.job->event_only = eventOnly;
+void BackToPick() {
+    KillTimer(w.hwnd, TimerHotplug);
     w.rescan = false;
-    Request(CAP_LIST);
+    w.matched_once = false;
+    w.removed = false;
+    Request(CAP_RESET);
 }
 
 void Tick() {
@@ -884,7 +907,7 @@ void Tick() {
     LONG64 io = InterlockedCompareExchange64(&j->io_start, 0, 0);
     if (io && GetTickCount64() >= ULONGLONG(io) + 5000) CancelSynchronousIo(j->thread);
     int seconds = j->started ? int((GetTickCount64() - j->started) / 1000) : 0;
-    if (seconds != w.seconds) { w.seconds = seconds; Repaint(); }
+    if (seconds != w.seconds) { w.seconds = seconds; if (w.step != Match) Repaint(); }
     if (WaitForSingleObject(j->thread, 0) == WAIT_OBJECT_0) {
         w.editing = false;
         w.step = j->length ? Complete : Failed;
@@ -897,23 +920,34 @@ void Tick() {
     }
     if (!w.pending || Read(j->command)) return;
     int cmd = w.pending;
-    if (cmd == CAP_BEGIN && seconds < 4) return;
     bool was_silent = SilentHotplug();
     w.pending = 0;
-    if (cmd == CAP_LIST) {
-        if (j->selected >= 0 && j->selected < j->count) {
-            StartCapture(DIAG_TARGETED);
+    if (cmd == CAP_RESET) {
+        w.rescan = false;
+        w.step = Pick;
+        w.seconds = 0;
+        j->started = 0;
+        w.target[0] = 0;
+        BeginStage(-1.f);
+    } else if (cmd == CAP_LIST) {
+        int queued = w.queued;
+        w.queued = 0;
+        if (queued == Secondary) { BackToPick(); return; }
+        if (queued == Primary) { StartCapture(DIAG_BROAD_MANUAL); return; }
+        bool changed = w.removed != !!j->removed;
+        w.removed = !!j->removed;
+        bool initial = !w.matched_once;
+        w.matched_once = true;
+        if (w.rescan) {
+            w.rescan = false;
+            if (initial) Layout();
+            Request(CAP_LIST);
             return;
         }
-        if (w.fallback) { StartCapture(w.fallback); return; }
-        if (j->arrived) { StartCapture(DIAG_BROAD_RECONNECT); return; }
-        bool changed = false;
-        if (j->removed && !w.removed) { w.removed = true; changed = true; }
-        if (!w.matched_once) {
-            w.matched_once = true;
-            if (w.rescan) Layout();
+        if (!initial && j->arrived) {
+            StartCapture(j->selected >= 0 && j->selected < j->count ? DIAG_TARGETED : DIAG_BROAD_RECONNECT);
+            return;
         }
-        if (w.rescan) { Identify(0, true); return; }
         if (was_silent) {
             if (changed) BeginStage(1.f);
             return;
@@ -942,7 +976,13 @@ void Tick() {
 
 void Action(int id) {
     if (id == Close) { DestroyWindow(w.hwnd); return; }
-    if (w.pending || !id || !w.rect[id].right) return;
+    if (!id || !w.rect[id].right) return;
+    if (SilentHotplug() && (id == Primary || id == Secondary)) {
+        w.queued = id;
+        KickAnim();
+        return;
+    }
+    if (w.pending) return;
     auto j = w.job;
     if (id == Reference) {
         w.editing = true;
@@ -966,24 +1006,21 @@ void Action(int id) {
         w.link = id - FirstLink;
         KickAnim();
     } else if (w.step == Match && skip) {
-        KillTimer(w.hwnd, TimerHotplug);
-        w.step = Pick;
-        w.rescan = false;
-        w.removed = false;
-        w.matched_once = false;
-        BeginStage(-1.f);
-        Layout();
+        BackToPick();
     } else if (w.step == Match) {
-        Identify(DIAG_BROAD_MANUAL);
+        StartCapture(DIAG_BROAD_MANUAL);
     } else if (w.step == Pick) {
-        j->selected = -3;
-        j->removed = 0;
+        j->selected = -2;
+        j->removed = j->arrived = 0;
+        j->event_head = j->event_count = j->event_lost = 0;
+        j->started = GetTickCount64();
+        j->broad = DIAG_BROAD_MANUAL;
         j->category = kinds[w.kind];
         j->req.conn_hint = uint8_t(w.link);
         w.removed = false;
         w.matched_once = false;
         w.step = Match;
-        Identify(0);
+        Request(CAP_LIST);
     } else if (w.step == Normal) {
         w.step = Off;
         w.marked = false;
@@ -1013,7 +1050,8 @@ int HitTest(LPARAM lp) {
     for (int id = Close; id > 0; --id) {
         if (id == Record && !CanRecord()) continue;
         auto r = w.rect[id];
-        if (x >= r.left && x < r.right && y >= r.top && y < r.bottom && (!w.pending || id == Close)) return id;
+        if (x >= r.left && x < r.right && y >= r.top && y < r.bottom &&
+            (!w.pending || SilentHotplug() || id == Close)) return id;
     }
     return None;
 }
@@ -1024,7 +1062,7 @@ void Key(WPARAM key) {
         else Action(Close);
         return;
     }
-    if (w.pending) return;
+    if (w.pending && !SilentHotplug()) return;
     if (w.editing) {
         size_t n = wcslen(w.digits);
         if (key == VK_RETURN) { Action(Record); return; }
@@ -1049,13 +1087,20 @@ void Key(WPARAM key) {
 
 LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
-    case WM_CREATE:
+    case WM_CREATE: {
         w.hwnd = hwnd;
+        w.job->notify = hwnd;
+        DEV_BROADCAST_DEVICEINTERFACE_W filter{};
+        filter.dbcc_size = sizeof(filter);
+        filter.dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
+        HidD_GetHidGuid(&filter.dbcc_classguid);
+        w.notify = RegisterDeviceNotificationW(hwnd, &filter, DEVICE_NOTIFY_WINDOW_HANDLE);
         DisableWindowIme(hwnd);
         SnapAnim();
         Layout();
         if (!Resources() || !SetTimer(hwnd, TimerPoll, 200, nullptr)) return -1;
         return 0;
+    }
     case WM_DPICHANGED: {
         auto r = reinterpret_cast<RECT *>(lp);
         w.dpi = HIWORD(wp);
@@ -1069,7 +1114,8 @@ LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PRINTCLIENT: Paint(reinterpret_cast<HDC>(wp)); return 0;
     case WM_PAINT: {
         PAINTSTRUCT ps;
-        Paint(BeginPaint(hwnd, &ps));
+        HDC dc = BeginPaint(hwnd, &ps);
+        Paint(dc, &ps.rcPaint);
         EndPaint(hwnd, &ps);
         return 0;
     }
@@ -1115,18 +1161,47 @@ LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_KEYDOWN:
         if (!(lp & (1L << 30)) || wp == VK_BACK || wp == VK_TAB) Key(wp);
         return 0;
-    case WM_DEVICECHANGE:
-        if (wp == DBT_DEVNODES_CHANGED && w.step > Pick && w.step < Complete)
+    case WM_OCTANS_CAPTURE_READY:
+        if (w.pending && w.step > Pick && w.step < Complete) Tick();
+        return 0;
+    case WM_DEVICECHANGE: {
+        if (w.step <= Pick || w.step >= Complete || w.pending == CAP_RESET) return TRUE;
+        auto j = w.job;
+        if ((wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE) && lp) {
+            auto dev = reinterpret_cast<const DEV_BROADCAST_DEVICEINTERFACE_W *>(lp);
+            if (dev->dbcc_devicetype != DBT_DEVTYP_DEVICEINTERFACE || dev->dbcc_size < sizeof(*dev))
+                return TRUE;
+            size_t cap = (dev->dbcc_size - offsetof(DEV_BROADCAST_DEVICEINTERFACE_W, dbcc_name)) / sizeof(wchar_t);
+            size_t len = wcsnlen(dev->dbcc_name, cap);
+            AcquireSRWLockExclusive(&j->event_lock);
+            if (j->event_count < ARRAYSIZE(j->events) && len < cap && len < ARRAYSIZE(j->events[0].path)) {
+                auto &ev = j->events[(j->event_head + j->event_count++) % ARRAYSIZE(j->events)];
+                ev.tick = GetTickCount64();
+                ev.arrival = wp == DBT_DEVICEARRIVAL;
+                memcpy(ev.path, dev->dbcc_name, (len+1)*sizeof(wchar_t));
+            } else ++j->event_lost;
+            ReleaseSRWLockExclusive(&j->event_lock);
+            if (w.step == Match) {
+                if (w.pending) w.rescan = true;
+                else Request(CAP_LIST);
+            } else {
+                InterlockedExchange(&j->rescan, 1);
+                SetEvent(j->wake);
+            }
+        } else if (wp == DBT_DEVNODES_CHANGED) {
             SetTimer(hwnd, TimerHotplug, w.step == Match ? 250 : 400, nullptr);
+        }
         return TRUE;
+    }
     case WM_TIMER:
         if (wp == TimerAnim) {
             StepAnim();
         } else if (wp == TimerHotplug) {
             KillTimer(hwnd, TimerHotplug);
             if (w.step == Match) {
+                if (w.pending == CAP_RESET) return 0;
                 if (w.pending) w.rescan = true;
-                else Identify(0, true);
+                else Request(CAP_LIST);
             } else if (w.step > Match && w.step < Complete) {
                 InterlockedExchange(&w.job->rescan, 1);
                 SetEvent(w.job->wake);
@@ -1137,6 +1212,7 @@ LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_CLOSE: DestroyWindow(hwnd); return 0;
     case WM_DESTROY:
+        if (w.notify) UnregisterDeviceNotification(w.notify);
         StopAnim();
         KillTimer(hwnd, TimerPoll);
         KillTimer(hwnd, TimerHotplug);
@@ -1157,7 +1233,10 @@ LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             old.handler(old.result, old.result ? nullptr : job->report, old.result ? 0 : job->length);
         octans_capture_release(job);
         if (old.standalone) GetState().ops.request_quit(GetState().backend_ctx);
-        else if (GetState().initialized) ScheduleIdleCleanup(400);
+        else if (GetState().initialized) {
+            if (old.step == Pick) ScheduleIdleCleanup(400);
+            else ScheduleDiagnosticCleanup();
+        }
         break;
     }
     }
