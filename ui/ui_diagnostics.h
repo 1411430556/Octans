@@ -11,6 +11,7 @@ inline bool ShowDiagnosticText(HWND edit, const wchar_t *text, int length) {
     return SetWindowTextW(edit, text) && GetWindowTextLengthW(edit) == length;
 }
 
-bool OpenDiagnostics(HWND parent, const octans_diag_request_t &req, DiagnosticHandler ready);
+bool OpenDiagnostics(HWND parent, const octans_diag_request_t &req, DiagnosticHandler ready,
+                     HMONITOR monitor = nullptr);
 void CancelDiagnostics(DiagnosticHandler ready);
 }

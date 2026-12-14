@@ -1186,7 +1186,7 @@ LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 }
 
-bool OpenDiagnostics(HWND parent, const octans_diag_request_t &req, DiagnosticHandler ready) {
+bool OpenDiagnostics(HWND parent, const octans_diag_request_t &req, DiagnosticHandler ready, HMONITOR monitor) {
     if (w.hwnd) { ShowWindow(w.hwnd, SW_RESTORE); SetForegroundWindow(w.hwnd); return !ready; }
     auto &st = GetState();
     if (!st.ops.request_diagnostics) return false;
@@ -1210,10 +1210,12 @@ bool OpenDiagnostics(HWND parent, const octans_diag_request_t &req, DiagnosticHa
     w.fixed_link = parent && w.link;
     POINT pt{};
     GetCursorPos(&pt);
-    HMONITOR monitor = parent ? MonitorFromWindow(parent, MONITOR_DEFAULTTONEAREST) : MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
-    GetMonitorInfoW(monitor, &mi);
+    if (!monitor || !GetMonitorInfoW(monitor, &mi)) {
+        monitor = parent ? MonitorFromWindow(parent, MONITOR_DEFAULTTONEAREST) : MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(monitor, &mi);
+    }
     auto area = mi.rcWork;
     w.dpi = GetMonitorDpiSafe(monitor, parent);
     while ((Px(Height) > area.bottom - area.top || Px(Width) > area.right - area.left) && w.dpi > 80) w.dpi -= 4;

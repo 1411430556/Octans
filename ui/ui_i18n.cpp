@@ -482,6 +482,7 @@ static const wchar_t * const kStrings[STR_COUNT][UI_LANG_COUNT] = {
     { L"全面诊断可能包含其他设备，请核对后复制。", L"全面診斷可能包含其他裝置，請核對後複製。", L"Full scan may include other devices. Review first.", L"他の機器も含む場合があります。要確認。", L"다른 기기 정보가 포함될 수 있습니다. 확인하세요.", L"Проверьте данные других устройств." },
     { L"重测失败，已保留上次报告", L"重測失敗，已保留上次報告", L"Retry failed. Prior report kept.", L"再診断に失敗。前回の記録を保持", L"재검사 실패. 이전 기록 유지", L"Ошибка. Прошлый отчёт сохранён." },
     { L"已保留之前的报告，请继续诊断当前设备。", L"已保留先前的報告，請繼續診斷目前裝置。", L"Reports kept. Retry the current device.", L"前の結果を保持しました。診断を再開できます。", L"이전 결과가 저장됐습니다. 현재 기기를 다시 검사하세요.", L"Отчёты сохранены. Повторите проверку." },
+    { L"设备诊断", L"裝置診斷", L"Device diagnostics", L"機器診断", L"기기 진단", L"Диагностика устройств" },
 };
 
 const wchar_t *Tr(StrId id) {

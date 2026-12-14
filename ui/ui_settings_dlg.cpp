@@ -1,6 +1,7 @@
 #include "ui_settings_dlg.h"
 #include "ui_taskbar.h"
 #include "ui_agent_dlg.h"
+#include "ui_diagnostics.h"
 #include "ui_feedback_dlg.h"
 #include "ui_panel.h"
 #include "ui_i18n.h"
@@ -42,18 +43,27 @@ enum SettingsHit : int {
     SET_HIT_TRANSPARENCY,
     SET_HIT_LANGUAGE,
     SET_HIT_AGENT,
+    SET_HIT_DIAGNOSTICS,
     SET_HIT_FEEDBACK
 };
 
+static constexpr StrId SettingsRows[] = {
+    STR_SETTINGS_LANGUAGE, STR_AGENT_TITLE, STR_SETTINGS_DIAGNOSTICS, STR_SETTINGS_FEEDBACK
+};
+static constexpr int RowCount = SET_HIT_FEEDBACK - SET_HIT_LANGUAGE + 1;
+static_assert(ARRAYSIZE(SettingsRows) == RowCount);
 static HMONITOR g_page_monitor;
-static bool g_agent_page;
+static int g_page_hit;
 
 void ShowPendingSettingsPage() {
     HMONITOR m = g_page_monitor;
     g_page_monitor = nullptr;
     if (!m) return;
-    if (g_agent_page) ShowAgentWindow(m);
-    else ShowFeedbackWindow(m);
+    if (g_page_hit == SET_HIT_AGENT) ShowAgentWindow(m);
+    else if (g_page_hit == SET_HIT_DIAGNOSTICS) {
+        if (!OpenDiagnostics(nullptr, {}, nullptr, m))
+            MessageBoxW(nullptr, Tr(STR_AGENT_FAIL), Tr(STR_SETTINGS_DIAGNOSTICS), MB_OK | MB_ICONWARNING);
+    } else if (g_page_hit == SET_HIT_FEEDBACK) ShowFeedbackWindow(m);
 }
 
 static constexpr float GlobalSettingsWidth = 252.f;
@@ -89,7 +99,7 @@ struct SettingsState {
     bool mouse_tracked = false;
     int focused_hit = SET_HIT_NONE;
     int hover_zone = SET_HIT_NONE;
-    float row_hover[3] = {};
+    float row_hover[RowCount] = {};
 
     bool anim_active = false;
     bool anim_period_active = false;
@@ -129,10 +139,8 @@ struct SettingsState {
     D2D1_RECT_F rc_display_mode = {};
     D2D1_RECT_F rc_taskbar_monitor = {};
     D2D1_RECT_F rc_poll_interval = {};
-    D2D1_RECT_F rc_lang_card = {};
+    D2D1_RECT_F rows[RowCount] = {};
     D2D1_RECT_F rc_details = {}, rc_mode_track = {}, rc_numbers = {}, rc_bold = {}, rc_gap = {};
-    D2D1_RECT_F rc_agent_row = {};
-    D2D1_RECT_F rc_feedback_row = {};
 
     ComPtr<ID2D1Factory> d2d_factory;
     ComPtr<ID2D1DCRenderTarget> rt;
@@ -240,15 +248,13 @@ static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
         s.logical_h = s.rc_display_card.bottom + (compact ? 10 : 16);
         return;
     }
-    y = s.rc_display_card.bottom + (compact ? 8 : 12);
-    s.rc_lang_card = MakeRect(card_l, y, card_r, y + small + 4);
-    float fb_y = s.rc_lang_card.bottom + (compact ? 8 : 12);
-    float fb_h = small + 4;
-    s.rc_agent_row = MakeRect(card_l, fb_y, card_r, fb_y + fb_h);
-    fb_y += fb_h + (compact ? 8 : 12);
-    s.rc_feedback_row = MakeRect(card_l, fb_y, card_r, fb_y + fb_h);
-
-    s.logical_h = s.rc_feedback_row.bottom + (compact ? 10.0f : 16.0f);
+    y = s.rc_display_card.bottom;
+    for (auto &row : s.rows) {
+        y += compact ? 8 : 12;
+        row = MakeRect(card_l, y, card_r, y + small + 4);
+        y = row.bottom;
+    }
+    s.logical_h = y + (compact ? 10.0f : 16.0f);
 }
 
 static bool EnsureSettingsResources(SettingsState &s) {
@@ -860,7 +866,7 @@ static void ShowLanguageDropdown(SettingsState &s) {
     }
     s.open_dropdown_hit = SET_HIT_LANGUAGE;
     bool outside = false;
-    int choice = ShowSettingsDropdown(s, s.rc_lang_card, items, UI_LANG_COUNT, &outside);
+    int choice = ShowSettingsDropdown(s, s.rows[0], items, UI_LANG_COUNT, &outside);
     if (choice >= 0) ActionSetLanguage(static_cast<UiLanguage>(choice));
     if (outside) DismissSettings(s);
     else RepaintSettings(s);
@@ -1478,10 +1484,8 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
             draw_dropdown_row(s.rc_poll_interval, SET_HIT_POLL_INTERVAL, Tr(STR_POLL_INTERVAL),
                               !s.id[0] && HasCustomField(DISP_POLL) ? Tr(STR_PER_DEVICE) : poll_interval);
             if (!s.id[0]) {
-                const D2D1_RECT_F rows[] = {s.rc_lang_card, s.rc_agent_row, s.rc_feedback_row};
-                const StrId labels[] = {STR_SETTINGS_LANGUAGE, STR_AGENT_TITLE, STR_SETTINGS_FEEDBACK};
-                for (int i = 0; i < 3; ++i) {
-                    const auto &row = rows[i];
+                for (int i = 0; i < RowCount; ++i) {
+                    const auto &row = s.rows[i];
                     const int entry = SET_HIT_LANGUAGE + i;
                     const float hot = s.open_dropdown_hit == entry ? 1.f : s.row_hover[i];
                     draw_card(row);
@@ -1504,9 +1508,15 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                         line(cx-6, cy, cx+6, cy);
                     } else if (entry == SET_HIT_AGENT) {
                         DrawAgentGlyph(rt, b.Get(), s.round_stroke.Get(), cx, cy);
+                    } else if (entry == SET_HIT_DIAGNOSTICS) {
+                        line(cx-7, cy, cx-4, cy);
+                        line(cx-4, cy, cx-1.5f, cy-5);
+                        line(cx-1.5f, cy-5, cx+1.5f, cy+5);
+                        line(cx+1.5f, cy+5, cx+4, cy);
+                        line(cx+4, cy, cx+7, cy);
                     } else DrawFeedbackGlyph(rt, b.Get(), s.round_stroke.Get(), cx, cy, 6.6f);
                     b->SetColor(pal.text_primary);
-                    const auto *label_text = Tr(labels[i]);
+                    const auto *label_text = Tr(SettingsRows[i]);
                     rt->DrawText(label_text, static_cast<UINT32>(wcslen(label_text)), s.fmt_item.Get(),
                                  MakeRect(cx+15, row.top, row.right-28, row.bottom), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
                     float ax = row.right - 17;
@@ -1601,7 +1611,7 @@ static void StepSettingsAnim(SettingsState &s) {
     resize(s.position, s.fixed_pos, s.prefs.capsule_anchor == ANCHOR_CUSTOM);
     resize(s.nebula, s.nebula_pos, UsesNebula(s.id));
     step_val(s.bold_pos, s.prefs.capsule_bold ? 1.f : 0.f, k_fast, 0.004f);
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < RowCount; ++i)
         step_val(s.row_hover[i], s.hover_zone == SET_HIT_LANGUAGE+i ? 1.f : 0.f, k_fast, .004f);
     step_val(s.close_ht, (s.hover_zone == SET_HIT_CLOSE) ? 1.0f : 0.0f, k_fast, 0.004f);
     step_val(s.theme.pos, s.theme.target, k_seg, 0.002f);
@@ -1674,9 +1684,10 @@ static int HitTestSettings(const SettingsState &s, float dx, float dy) {
             if (on_track && PtInS(s.rc_gap, dx, dy)) return SET_HIT_GAP;
         }
     }
-    if (!s.id[0] && PtInS(s.rc_lang_card, dx, dy)) return SET_HIT_LANGUAGE;
-    if (!s.id[0] && PtInS(s.rc_agent_row, dx, dy)) return SET_HIT_AGENT;
-    if (!s.id[0] && PtInS(s.rc_feedback_row, dx, dy)) return SET_HIT_FEEDBACK;
+    if (!s.id[0]) {
+        for (int i = 0; i < RowCount; ++i)
+            if (PtInS(s.rows[i], dx, dy)) return SET_HIT_LANGUAGE + i;
+    }
     return SET_HIT_NONE;
 }
 
@@ -1832,7 +1843,7 @@ static void DismissSettings(SettingsState &s) {
 }
 
 static void OpenSettingsPage(SettingsState &s, int hit) {
-    g_agent_page = hit == SET_HIT_AGENT;
+    g_page_hit = hit;
     g_page_monitor = MonitorFromWindow(s.hwnd, MONITOR_DEFAULTTONEAREST);
     s.open_page = true;
     s.close_parent_chain = true;
@@ -2060,7 +2071,7 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     ToggleCapsuleOption(*s, hz);
                 } else if (hz == SET_HIT_LANGUAGE) {
                     ShowLanguageDropdown(*s);
-                } else if (hz == SET_HIT_AGENT || hz == SET_HIT_FEEDBACK) {
+                } else if (hz >= SET_HIT_AGENT && hz <= SET_HIT_FEEDBACK) {
                     OpenSettingsPage(*s, hz);
                 }
             }
@@ -2110,10 +2121,8 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     s->focused_hit = SET_HIT_TRANSPARENCY;
                 } else if (s->focused_hit == SET_HIT_POLL_INTERVAL) {
                     s->focused_hit = s->id[0] ? SET_HIT_NONE : SET_HIT_LANGUAGE;
-                } else if (s->focused_hit == SET_HIT_LANGUAGE) {
-                    s->focused_hit = SET_HIT_AGENT;
-                } else if (s->focused_hit == SET_HIT_AGENT) {
-                    s->focused_hit = SET_HIT_FEEDBACK;
+                } else if (s->focused_hit >= SET_HIT_LANGUAGE && s->focused_hit < SET_HIT_FEEDBACK) {
+                    ++s->focused_hit;
                 } else {
                     s->focused_hit = SET_HIT_NONE;
                 }
@@ -2185,7 +2194,7 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     ShowPollIntervalDropdown(*s);
                     return 0;
                 }
-                if (s->focused_hit == SET_HIT_AGENT || s->focused_hit == SET_HIT_FEEDBACK) {
+                if (s->focused_hit >= SET_HIT_AGENT && s->focused_hit <= SET_HIT_FEEDBACK) {
                     OpenSettingsPage(*s, s->focused_hit);
                     return 0;
                 }
