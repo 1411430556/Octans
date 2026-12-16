@@ -4957,11 +4957,12 @@ int octans_proto_parse_lbm1pro(const uint8_t *buf, size_t len, octans_proto_read
     return 1;
 }
 
-/* A sleeping receiver replays the entire packet, including the live toggle.
- * Hash the existing physical group key. No path copies or extra polls. */
+/* #187 receivers alternate byte 21 even at a steady level. On #196 the
+ * entire reply can stay constant while moving. Learn the alternating
+ * pattern per receiver before interpreting a frozen reply as sleep. */
 void octans_lbm1pro_track(uint32_t id, const uint8_t frame[33], uint64_t now,
                           octans_proto_reading_t *out) {
-    typedef struct { uint64_t since, seen; uint32_t id; uint8_t last[33]; } sample_t;
+    typedef struct { uint64_t since, seen; uint32_t id; uint8_t last[33], flips; } sample_t;
     static sample_t samples[4];
     if (!id || !frame || !out) return;
     sample_t *slot = samples;
@@ -4973,11 +4974,21 @@ void octans_lbm1pro_track(uint32_t id, const uint8_t frame[33], uint64_t now,
         if (slot->id == id) slot->id = 0;
         return;
     }
-    if (slot->id != id || now - slot->seen > 310000u || memcmp(slot->last, frame, 33u)) {
+    int fresh = slot->id != id || now - slot->seen > 310000u;
+    if (fresh || memcmp(slot->last, frame, 33u)) {
+        if (fresh) slot->flips = 0;
+        else if (slot->flips < 2) {
+            /* Do not train on DPI, charge, or battery changes. */
+            if (frame[21] <= 1 && (slot->last[21] ^ frame[21]) == 1 &&
+                !memcmp(slot->last, frame, 21) && !memcmp(slot->last + 22, frame + 22, 11))
+                ++slot->flips;
+            else
+                slot->flips = 0;
+        }
         slot->id = id;
         slot->since = now;
         memcpy(slot->last, frame, 33u);
-    } else if (now - slot->since >= 90000u) {
+    } else if (slot->flips == 2 && now - slot->since >= 90000u) {
         out->asleep = 1;
         out->cached_reading = 1;
         out->power_state = OCTANS_PWR_SLEEPING;

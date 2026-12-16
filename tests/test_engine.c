@@ -4820,25 +4820,41 @@ static void test_leobog_lbm1pro(void) {
     ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
     octans_reading_init(&r);
     ASSERT_TRUE(octans_proto_parse_lbm1pro(lb, 33, &r));
+    /* #196: an event-only receiver can keep replying unchanged for 5 min. */
+    for (uint64_t t = 1000; t <= 301000; t += 15000) {
+        octans_lbm1pro_track(2, lb, t, &r);
+        ASSERT_TRUE(!r.asleep && !r.cached_reading && r.power_state == OCTANS_PWR_DISCHARGING);
+    }
+    /* #187: a confirmed live toggle stops when this receiver sleeps. */
+    memcpy(m, lb, sizeof(m));
+    m[21] ^= 1;
     octans_lbm1pro_track(1, lb, 1000, &r);
-    octans_lbm1pro_track(1, lb, 90999, &r);
+    octans_lbm1pro_track(1, m, 16000, &r);
+    octans_lbm1pro_track(1, lb, 31000, &r);
+    octans_lbm1pro_track(1, lb, 120999, &r);
     ASSERT_TRUE(!r.asleep);
-    octans_lbm1pro_track(1, lb, 91000, &r);
+    octans_lbm1pro_track(1, lb, 121000, &r);
     ASSERT_TRUE(r.asleep && r.cached_reading && !r.offline);
     ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, r.power_state);
     ASSERT_EQ_INT(87, r.battery_percent);
     octans_reading_init(&r);
     ASSERT_TRUE(octans_proto_parse_lbm1pro(lb, 33, &r));
-    octans_lbm1pro_track(2, lb, 92000, &r);
+    octans_lbm1pro_track(2, lb, 316000, &r);
     ASSERT_TRUE(!r.asleep);
-    memcpy(m, lb, sizeof(m));
-    m[21] ^= 1;
-    octans_lbm1pro_track(1, m, 93000, &r);
+    octans_lbm1pro_track(1, m, 136000, &r);
     ASSERT_TRUE(!r.asleep);
     r.offline = 1;
-    octans_lbm1pro_track(1, m, 94000, &r);
+    octans_lbm1pro_track(1, m, 137000, &r);
     r.offline = 0;
-    octans_lbm1pro_track(1, m, 195000, &r);
+    octans_lbm1pro_track(1, m, 150000, &r);
+    octans_lbm1pro_track(1, m, 245000, &r);
+    ASSERT_TRUE(!r.asleep);
+    m[18]--;
+    m[21] ^= 1;
+    octans_lbm1pro_track(1, m, 260000, &r);
+    m[21] ^= 1;
+    octans_lbm1pro_track(1, m, 275000, &r);
+    octans_lbm1pro_track(1, m, 365000, &r);
     ASSERT_TRUE(!r.asleep);
     for (unsigned i = 3; i < 12; ++i) octans_lbm1pro_track(i, m, 200000+i, &r);
     octans_lbm1pro_track(1, m, 300000, &r);
