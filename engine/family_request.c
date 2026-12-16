@@ -2808,6 +2808,23 @@ int octans_proto_parse_wob_zen65(const uint8_t *buf, size_t len, octans_proto_re
 
 int octans_proto_parse_rongyuan_f7(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
     if (!buf || !out || len < 7u) return 0;
+    /* #199: ilovbee Hub isReceiverStatus plus the power-off capture.
+     * The receiver keeps its previous percentage when the keyboard is off. */
+    if (out->vid == 0x3151u && out->pid == 0x504Eu) {
+        if (len != 65u || buf[0] || buf[1] > 1u || buf[2] > 100u || buf[3] ||
+            buf[4] > 1u || buf[5] != 1u || buf[6] > 1u || buf[7] != 1u ||
+            buf[8] || buf[9] || buf[10] != 1u) return 0;
+        if (buf[4]) {
+            out->asleep = 1;
+            out->power_state = OCTANS_PWR_SLEEPING;
+            return 1;
+        }
+        if (!buf[2]) return 0;
+        out->battery_percent = (int8_t)buf[2];
+        out->power_state = OCTANS_PWR_DISCHARGING;
+        out->valid = 1;
+        return 1;
+    }
     const uint8_t *d = NULL;
     size_t n = 0;
     if (len >= 8u && (buf[0] == 0x00u || buf[0] == 0x03u) &&
@@ -3019,6 +3036,34 @@ int octans_proto_parse_incott_push(const uint8_t *buf, size_t len, octans_proto_
      * percentage. 01 24 means 1% with a DPI/rate byte, not charging at 36%. */
     if (!buf || !out || len != 33u || !(buf[1] & 0x7Fu)) return 0;
     return octans_proto_parse_aula_sc900(buf, len, out);
+}
+
+/* #163: 1.4.0.4 BLE image 338, 0xc412. ADC 527 loses 28 counts, 528
+ * loses only 10. Undo the two offsets before estimating cell charge.
+ * Table from the 590-count reference curve (incott-driver-desktop 2.0.3),
+ * bridging transient 46..56 reports monotonically. Keep live low readings
+ * above zero. This is a display estimate, not a measured cell capacity. */
+void octans_incott_g24_estimate(const octans_hid_info_t *info, octans_proto_reading_t *out) {
+    static const uint8_t level[101] = {
+         0, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+         2, 2, 2, 2, 3, 3, 3, 4, 4, 4,
+         5, 5, 5, 6, 6, 7, 7, 8, 9,10,
+        10,11,12,13,14,16,18,19,22,25,
+        26,29,33,34,37,40,40,41,41,41,
+        41,42,42,42,42,43,43,43,46,47,
+        50,52,54,56,58,59,62,65,66,68,
+        70,71,72,74,75,77,78,80,81,82,
+        84,85,86,88,88,90,91,92,94,95,
+        96,97,99,99,100,100,100,100,100,100,100
+    };
+    if (!info || !out || !out->valid || out->battery_percent <= 0 || out->battery_percent > 100 ||
+        info->vid != 0x093Au || (info->pid != 0x522Cu && info->pid != 0x622Cu) ||
+        info->is_bluetooth || _wcsicmp(info->product, L"INCOTT G24") != 0 ||
+        (out->power_state != OCTANS_PWR_DISCHARGING && out->power_state != OCTANS_PWR_CHARGING)) return;
+    int pct = level[(unsigned)out->battery_percent];
+    if (out->power_state == OCTANS_PWR_CHARGING && pct == 100) pct = 99;
+    out->battery_percent = (int8_t)pct;
+    out->is_estimated = 1;
 }
 
 int octans_proto_parse_incott(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
@@ -3909,6 +3954,60 @@ static uint8_t hecate_select_device_rid(const octans_hid_info_t *info,
 
 /* ---- Tier-1 Verified Independent Protocols: Beitong / Finalmouse / Jabra / Skullcandy / Turtle Beach / Poly / SHIELD ---- */
 
+/* #120: RoseLink 3.8.7 RsCommonV2Sender.transform. Limit the FA read list
+ * to the 0C battery item. FF66 carries FF downlink and DD uplink. */
+void octans_proto_build_rose_angel(uint8_t seq, uint8_t out64[64]) {
+    memset(out64, 0, 64);
+    out64[0] = 0xFF;
+    out64[1] = seq;
+    out64[2] = 2;
+    out64[3] = 0xFA;
+    out64[4] = 0x0C;
+    out64[5] = octans_crc_sum_range(out64, 0, 4);
+    out64[6] = 0xAA;
+}
+
+int octans_proto_parse_rose_angel(const uint8_t *buf, size_t len, uint8_t seq, octans_proto_reading_t *out) {
+    if (!buf || !out || len != 64u || buf[0] != 0xDDu || buf[1] != seq ||
+        buf[2] != 4u || buf[3] != 0x0Cu || buf[8] != 0xAAu ||
+        buf[7] != octans_crc_sum_range(buf, 0, 6)) return 0;
+    /* RoseLink 0x113219c decodes left, right and case, in that order.
+     * Bit 7 means in-case. It cannot establish that current is flowing. */
+    int8_t parts[3];
+    for (int i = 0; i < 3; ++i) {
+        uint8_t pct = buf[4 + i] & 0x7Fu;
+        parts[i] = pct && pct <= 100u ? (int8_t)pct : -1;
+    }
+    if (parts[0] < 0 && parts[1] < 0) return 0;
+    int ear = parts[0] < 0 || (parts[1] >= 0 && parts[1] < parts[0]);
+    out->battery_left = parts[0];
+    out->battery_right = parts[1];
+    out->battery_case = parts[2];
+    out->battery_parts = 1;
+    out->battery_percent = parts[ear];
+    out->power_state = (buf[4 + ear] & 0x80u) ? OCTANS_PWR_UNKNOWN : OCTANS_PWR_DISCHARGING;
+    out->valid = 1;
+    return 1;
+}
+
+static int parse_rose_angel_ctx(const uint8_t *b, size_t n, void *ctx, octans_proto_reading_t *out) {
+    return octans_proto_parse_rose_angel(b, n, *(const uint8_t *)ctx, out);
+}
+
+/* #195: iControl kp40.js getBaseInfo sets SetHidWriteEnc(1), unlike kp40d.js.
+ * 00000000.node maps bytes 1..63 including padding, leaving Report ID 2 intact. */
+void octans_proto_build_beitong_kp40a(uint8_t out64[64]) {
+    out64[0] = 0x02u;
+    out64[1] = 0xADu; /* encoded status query 0x15 */
+    memset(out64 + 2, 0x08, 62);
+}
+
+static uint8_t kp40a_decode(uint8_t byte) {
+    /* Inverse high nibble of the native HID table. Low nibble toggles bit 3. */
+    static const uint8_t hi[16] = {0,4,6,9,12,14,2,10,15,7,1,13,5,11,8,3};
+    return (uint8_t)((hi[byte >> 4] << 4) | ((byte ^ 8u) & 15u));
+}
+
 int octans_proto_parse_beitong_kp40(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
     if (!buf || !out || len < 5u || buf[0] != 0x02u || buf[1] != 0x15u) return 0;
     if (buf[2] > 100u || (buf[4] != 0x50u && buf[4] != 0x51u)) return 0;
@@ -4768,22 +4867,28 @@ int octans_proto_parse_eweadn_freq(const uint8_t *buf, size_t len, octans_proto_
 int octans_proto_parse_eweadn_x23se(const uint8_t *buf, size_t len, int scheme_c, octans_proto_reading_t *out) {
     if (!buf || !out) return 0;
     if (scheme_c == 2) {
-        /* #147 official DeviceDriver.exe: reply starts AA 30, charging at [8], level at [9];
-         * a leading 0x00 report-id byte shifts everything by one. */
+        /* #147: DeviceDriver 0x4295c9 passes level then charge to SetBatteryInfo.
+         * YJXUI.dll DrawControl compares the first argument to 75/50/25. */
         const uint8_t *p = buf;
         size_t n = len;
         if (n == 65u && buf[0] == 0x00u && buf[1] == 0xAAu) { p = buf + 1; n = 64u; }
         if (n < 11u || p[0] != 0xAAu || p[1] != 0x30u) return 0;
-        if (p[9] > 100u || p[8] > 2u) return 0;
-        out->battery_percent = (int8_t)p[9];
-        out->power_state = p[8] ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
+        if (p[8] > 100u || p[9] > 2u) return 0;
+        out->battery_percent = (int8_t)p[8];
+        out->power_state = p[9] ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
         out->valid = 1;
         return 1;
     }
     if (len != 64u || buf[0] != 0xF0u) return 0;
-    /* Both revisions use report ID F0. The older revision also has an inner AA/F0 header. */
-    size_t cmd = scheme_c ? 1u : 2u;
-    if (buf[cmd] != 0x30u || (!scheme_c && buf[1] != 0xAAu && buf[1] != 0xF0u)) return 0;
+    /* E HUB freq scheme A accepts the inner AA/F0 header at payload offset 0
+     * or 1. Win32 includes the F0 report ID before that payload. */
+    size_t cmd = 1u;
+    if (!scheme_c) {
+        size_t header = (buf[1] == 0xAAu || buf[1] == 0xF0u) && buf[2] == 0x30u ? 1u : 2u;
+        if (buf[header] != 0xAAu && buf[header] != 0xF0u) return 0;
+        cmd = header + 1u;
+    }
+    if (buf[cmd] != 0x30u) return 0;
     uint8_t level = buf[cmd + 7u];
     uint8_t charging = buf[cmd + 8u];
     if (level > 100u || charging == 0xFFu) return 0;
@@ -5936,6 +6041,17 @@ int octans_proto_parse_indep(const uint8_t *buf,
     case VAR_INDEP_BEITONG_KP40:
         return octans_proto_parse_beitong_kp40(buf, len, out);
 
+    case VAR_INDEP_BEITONG_KP40A: {
+        if (len != 64u || buf[0] != 0x02u || buf[1] != 0xADu) return 0;
+        uint8_t pct = kp40a_decode(buf[2]), charging = kp40a_decode(buf[4]);
+        if (!pct || pct > 100u || charging > 1u) return 0;
+        out->battery_percent = (int8_t)pct;
+        out->power_state = charging ? (pct == 100u ? OCTANS_PWR_FULL : OCTANS_PWR_CHARGING)
+                                    : OCTANS_PWR_DISCHARGING;
+        out->valid = 1;
+        return 1;
+    }
+
     case VAR_INDEP_XIAOMI_M002:
         return octans_proto_parse_xiaomi(buf, len, out);
 
@@ -6352,7 +6468,20 @@ int octans_proto_query_rainy75(const octans_hid_info_t *info, octans_proto_readi
     return ok;
 }
 
+static int is_aurora80_receiver(const octans_hid_info_t *info) {
+    return info->vid == 0x36B0u && info->pid == 0x3002u && !info->is_bluetooth &&
+           info->interface_num == 1 && info->usage_page == 0xFF60u && info->usage == 0x0061u &&
+           info->input_len == 33u && info->output_len == 33u &&
+           _wcsicmp(info->product, L"Aurora80 RGB") == 0;
+}
+
 int octans_proto_skip_generic_iface(const octans_hid_info_t *info) {
+    if (info->vid == 0x38FFu && info->pid == 1u &&
+        _wcsicmp(info->product, L"ROSE FIRST ANGEL") == 0) return 1;
+    if (is_aurora80_receiver(info) || (info->vid == 0x3151u && info->pid == 0x504Eu)) return 1;
+    /* KP30 shares the PID. Do not retry a KP40A timeout with a plain query. */
+    if (info->vid == 0x20BCu && info->pid == 0x5127u &&
+        wstr_contains_ascii_nocase(info->product, "KP40A")) return 1;
     /* V HUB KC2 has no Feature reports. Leave other collections alone. */
     if (info->vid == 0x391Du && (info->pid == 0x1A23u || info->pid == 0x1A36u) &&
         info->usage_page == 0xFFC1u && info->usage == 1u && !info->feature_len &&
@@ -6611,6 +6740,14 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
      * that answers 0x0E queries. Never probe the keyboard/mouse siblings or the R20
      * receiver's identity-only collection (4131:8008). */
     if (e->variant == VAR_INDEP_LBM1PRO && (info->is_bluetooth || info->feature_len != 33u)) return 0;
+    if (e->variant == VAR_INDEP_ROSE_FIRST_ANGEL &&
+        (info->is_bluetooth || info->is_system_exclusive || info->feature_len ||
+         info->input_len != 64u || info->output_len != 64u ||
+         _wcsicmp(info->product, L"ROSE FIRST ANGEL") != 0)) return 0;
+    if (e->variant == VAR_INDEP_BEITONG_KP40A &&
+        (info->is_bluetooth || info->is_system_exclusive || info->feature_len ||
+         info->input_len != 64u || info->output_len != 64u ||
+         _wcsicmp(info->product, L"BTP-KP40A XINPUT") != 0)) return 0;
     if (e->variant == VAR_INDEP_LEADJOY_XENO &&
         (info->is_bluetooth || info->is_system_exclusive || info->interface_num != 3 ||
          info->usage_page != 0xFF80u || info->usage != 0x0001u ||
@@ -6724,6 +6861,9 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
         (info->is_bluetooth || info->is_system_exclusive || info->feature_len != 520u ||
          !((info->usage_page == 0xFF00u && info->usage == 0x0001u) ||
            (info->usage_page == 0xFF02u && (info->usage == 0x0001u || info->usage == 0x0002u))))) return 0;
+    if (e->variant == VAR_KB_RONGYUAN_F7 && info->vid == 0x3151u && info->pid == 0x504Eu &&
+        (pid == 0xFFFFu || info->is_bluetooth || info->is_system_exclusive ||
+         info->feature_len != 65u || info->input_len || info->output_len)) return 0;
     /* 05AC:024F is shared with standard boot keyboards. Require the driver's exact Feature size. */
     if (e->variant == VAR_KB_RONGYUAN_FB && (info->is_bluetooth || info->feature_len != 65u)) {
         return 0;
@@ -7254,7 +7394,8 @@ int octans_proto_poll_aula_sc900(const proto_entry_t *e, const octans_hid_info_t
                 return 0;
             }
             if (!n) break;
-            octans_proto_parse_incott_push(buf, (size_t)n, latest);
+            if (octans_proto_parse_incott_push(buf, (size_t)n, latest))
+                octans_incott_g24_estimate(info, latest);
         }
         if (!latest->valid) return 0;
         latest->drop_when_missing = 1;
@@ -7345,8 +7486,10 @@ static int run_razer90_live(int variant, int wired, const octans_hid_info_t *inf
     uint8_t used_tx = tx_list[0];
 
     static const DWORD wait_ms[4] = {30u, 60u, 120u, 200u};
+    const int basilisk35 = dual && info->pid == 0x00D7u;
     for (int ti = 0; ti < tx_cnt && !ok; ++ti) {
         uint8_t tx_id = tx_list[ti];
+        int first_timeout = 0;
         for (int round = 0; round < 2 && !ok; ++round) {
             int got_no_resp = 0;
             int not_supported = 0;
@@ -7384,13 +7527,18 @@ static int run_razer90_live(int variant, int wired, const octans_hid_info_t *inf
             }
             /* #107: a late success supersedes an earlier timeout in this round. */
             if (ok || not_supported) break;
-            if (!got_no_resp) break;
-            if (round == 1) {
-                out->asleep = 1;
-                out->power_state = OCTANS_PWR_SLEEPING;
-                used_tx = tx_id;
-                ok = 1;
+            /* Synapse 4 retries a stale transaction, busy or failed transfer
+             * with a new command. Reuse the second round on the 35K only.
+             * A mismatched reply followed by one timeout is not two timeouts. */
+            if (round == 0) {
+                first_timeout = got_no_resp;
+                if (got_no_resp || basilisk35) continue;
+                break;
             }
+            if (!first_timeout || !got_no_resp) break;
+            out->asleep = 1;
+            out->power_state = OCTANS_PWR_SLEEPING;
+            ok = 1;
         }
     }
 
@@ -7771,6 +7919,12 @@ static int parse_atk_holtek_ctx(const uint8_t *buf, size_t len, void *ctx, octan
     return octans_proto_parse_atk_holtek_ex(buf, len, ctx ? *(const int *)ctx : 0, out);
 }
 
+static int parse_incott_feature(const uint8_t *b, size_t l, void *ctx, octans_proto_reading_t *out) {
+    if (!octans_proto_parse_incott(b, l, out)) return 0;
+    if (b[1] == 0x89u) octans_incott_g24_estimate((const octans_hid_info_t *)ctx, out);
+    return 1;
+}
+
 static int wrap_plain_parse(const uint8_t *b, size_t l, void *c, octans_proto_reading_t *o) {
     int (*fn)(const uint8_t *, size_t, octans_proto_reading_t *) =
         (int (*)(const uint8_t *, size_t, octans_proto_reading_t *))c;
@@ -7961,13 +8115,12 @@ static int query_eweadn_x23se(octans_hid_dev_t *dev, octans_proto_reading_t *out
      * resent up to 3 times with a 1000 ms read window each. */
     int scheme_c = 2;
     octans_proto_build_eweadn_freq(scheme_c, req);
-    const uint8_t *payload = (dev->output_len >= 65u) ? req : req + 1;
-    size_t send_len = (dev->output_len >= 65u) ? 65u : 64u;
-    if (send_len <= dev->output_len) {
+    if (dev->output_len == 65u) {
         for (int attempt = 0; attempt < 3; ++attempt) {
-            if (hid_query_tx_ctx(dev, 2, payload, send_len, 1, 1000u, 11,
+            if (hid_query_tx_ctx(dev, 2, req, 65u, 1, 1000u, 11,
                                  parse_eweadn_x23se_reply, &scheme_c, out)) return 1;
         }
+        return 0;
     }
 
     uint8_t rids[8];
@@ -9755,7 +9908,11 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             size_t off = (olen == 33u || olen == 65u) ? 1u : 0u;
             memset(req, 0, olen);
             octans_dec_bytes(req + off, enc_z65, sizeof(enc_z65), 145u);
-            ok = hid_query_out_parse(&dev, req, olen, 4, 200u, 10, octans_proto_parse_wob_zen65, out);
+            /* #194: the cold receiver NAKs a bare 0x30. PMO HUB 2.0.9
+             * (0x45bc90) opens the session first and consumes the close ACK. */
+            int session_first = is_aurora80_receiver(info);
+            if (!session_first)
+                ok = hid_query_out_parse(&dev, req, olen, 4, 200u, 10, octans_proto_parse_wob_zen65, out);
             if (!ok) {
                 /* RDR session handshake (PMO-HUB): CMD_START_COMM(0x10) -> CMD_GET_BATTERY_STATUS(0x30) -> CMD_STOP_COMM(0x11) */
                 uint8_t comm[128];
@@ -9765,13 +9922,20 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                 comm[off + 4u] = 0x18u;
                 if (hid_write_intr_or_out(&dev, comm, olen) == 0) {
                     /* #146: a late Aurora80 reply can cross the session-open ACK. */
-                    int n = octans_hid_read_input(&dev, resp, sizeof(resp), 150u);
+                    int n = octans_hid_read_input(&dev, resp, sizeof(resp), session_first ? 200u : 150u);
                     if (info->vid == 0x36B0u && info->pid == 0x3002u && n >= 10)
                         ok = octans_proto_parse_wob_zen65(resp, (size_t)n, out);
                     if (!ok) ok = hid_query_out_parse(&dev, req, olen, 4, 220u, 10, octans_proto_parse_wob_zen65, out);
                     comm[off + 1u] = 0x11u;
-                    (void)hid_write_intr_or_out(&dev, comm, olen);
+                    if (hid_write_intr_or_out(&dev, comm, olen) == 0 && session_first)
+                        (void)octans_hid_read_input(&dev, resp, sizeof(resp), 200u);
                 }
+            }
+        } else if (e->variant == VAR_KB_RONGYUAN_F7 && info->vid == 0x3151u && info->pid == 0x504Eu) {
+            /* ilovbee Hub writeReceiverControl(247): report 0, zero-padded, no CRC. */
+            if (dev.feature_len == 65u) {
+                req[1] = 0xF7u;
+                ok = hid_query_feat_parse(&dev, req, 65u, 0, 3, 14u, 65, octans_proto_parse_rongyuan_f7, out);
             }
         } else if (e->variant == VAR_KB_RONGYUAN_F7 && dev.feature_len >= 64u) {
             static const uint8_t ry_rids[2] = { 0x00u, 0x03u };
@@ -10043,7 +10207,7 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             req[0] = 0x09u;
             req[1] = octans_dec8(OCTANS_ENC8(0x89u, 136), 136u);
             /* Send once. A busy receiver may need several reads of that same reply. */
-            ok = hid_query_feat_parse(&dev, req, flen, 0x09u, 4, 40u, 9, octans_proto_parse_incott, out);
+            ok = hid_query_feat_ctx(&dev, req, flen, 0x09u, 4, 40u, 9, parse_incott_feature, (void *)info, out);
         } else if (e->variant == VAR_INDEP_LENOVO_VOIP && dev.feature_len >= 61u && dev.can_read) {
             size_t flen = (dev.feature_len <= sizeof(req)) ? dev.feature_len : 61u;
             memset(req, 0, flen);
@@ -10327,6 +10491,13 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             octans_proto_build_leadjoy_xeno(req);
             ok = hid_query_tx_ctx(&dev, 3, req, 65u, 12, 35u, 27, wrap_plain_parse,
                                   (void *)octans_proto_parse_leadjoy_xeno, out);
+        } else if (e->variant == VAR_INDEP_ROSE_FIRST_ANGEL && dev.output_len == 64u && dev.can_read) {
+            static uint8_t rose_seq;
+            octans_proto_build_rose_angel(rose_seq++, req);
+            ok = hid_query_tx_ctx(&dev, 3, req, 64u, 6, 60u, 64, parse_rose_angel_ctx, req + 1, out);
+        } else if (e->variant == VAR_INDEP_BEITONG_KP40A && dev.output_len == 64u && dev.can_read) {
+            octans_proto_build_beitong_kp40a(req);
+            ok = hid_query_tx_ctx(&dev, 3, req, 64u, 16, 35u, 64, wrap_parse_family, (void *)e, out);
         } else if (e->variant == VAR_INDEP_BEITONG_KP40 && dev.output_len >= 64u && dev.can_read) {
             size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 64u;
             memset(req, 0, olen);
@@ -11286,6 +11457,9 @@ int octans_proto_query_iface_ex(const proto_entry_t *e,
          e->variant == VAR_INDEP_MCHOSE_BLK || e->variant == VAR_INDEP_AULA_A7PRO ||
          e->variant == VAR_INDEP_NICEBOY_MW400 || e->variant == VAR_INDEP_FANTECH_RAIGOR ||
          e->variant == VAR_INDEP_8BITDO_ULT2 || e->variant == VAR_INDEP_LEADJOY_XENO ||
+         e->variant == VAR_INDEP_BEITONG_KP40A || e->variant == VAR_INDEP_BEITONG_KP40 ||
+         e->variant == VAR_INDEP_ROSE_FIRST_ANGEL ||
+         (info->vid == 0x3151u && info->pid == 0x504Eu) ||
          e->variant == VAR_SINO_OYREIN_PONG_ZERO || e->variant == VAR_SCYROX_CARD ||
          e->variant == VAR_ATK_COMPX_8K || (e->variant == VAR_INDEP_VGN_LDMS && info->pid == 0x1A29u) ||
          e->variant == VAR_ATK_PHANTOM_8K || e->variant == VAR_INDEP_VGN_KC2 ||

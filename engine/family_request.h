@@ -266,6 +266,7 @@ void octans_proto_build_royalaxe_r87(uint8_t out65[65]);
 int octans_proto_parse_machenike_iton(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_incott(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_incott_push(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_incott_g24_estimate(const octans_hid_info_t *info, octans_proto_reading_t *out);
 int octans_proto_is_incott_mouse(const octans_hid_info_t *info);
 int octans_proto_incott_listen_only(const octans_hid_info_t *info);
 void octans_proto_build_aula_f87v2d_info(unsigned block, uint8_t out33[33]);
@@ -312,6 +313,9 @@ void octans_proto_build_edifier_kbm(uint8_t out64[64]);
 int octans_proto_parse_edifier_kbm(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 
 int octans_proto_parse_beitong_kp40(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_beitong_kp40a(uint8_t out64[64]);
+void octans_proto_build_rose_angel(uint8_t seq, uint8_t out64[64]);
+int octans_proto_parse_rose_angel(const uint8_t *buf, size_t len, uint8_t seq, octans_proto_reading_t *out);
 void octans_proto_build_xiaomi(uint8_t prefix, uint8_t out64[64]);
 int octans_proto_parse_xiaomi(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_finalmouse(uint8_t cmd, uint8_t *out_buf, size_t len);
