@@ -12498,10 +12498,11 @@ static void test_isolated_receivers(void) {
     info.usage_page = 0xFF00;
     info.input_len = 19;
     info.output_len = 0;
-    octans_proto_reading_t vt[3] = {0};
+    octans_proto_reading_t vt[7] = {0};
     uint8_t report[19] = {7, 0x20, 0, 0x40, 6, 0x40, 6, 1, 100, 0, 3, 0x84};
-    const uint16_t rapoo[] = {0x145B, 0x465B, 0x1B11};
-    for (int k = 0; k < 3; ++k) {
+    const uint16_t rapoo[] = {0x145B, 0x465B, 0x1B11, 0x1B0F, 0x4B0F, 0x1B13, 0x4B13};
+    for (int k = 0; k < 7; ++k) {
+        const int wired = k == 1 || k == 4 || k == 6;
         info.pid = rapoo[k];
         info.usage = 2;
         ASSERT_EQ_INT(VAR_RAPOO_MOUSE_R7, first_matching_variant_two_pass(&info));
@@ -12514,12 +12515,12 @@ static void test_isolated_receivers(void) {
             report[0] = 8;
             ASSERT_TRUE(!octans_parse_rapoo_v2_push(report, 19, &vt[k]));
             report[0] = 7;
-            report[7] = k == 1 ? 2 : 1;
+            report[7] = wired ? 2 : 1;
             ASSERT_TRUE(!octans_parse_rapoo_v2_push(report, 8, &vt[k]));
             ASSERT_TRUE(octans_parse_rapoo_v2_push(report, 19, &vt[k]));
             ASSERT_EQ_INT(100, vt[k].battery_percent);
-            ASSERT_EQ_INT(k == 1 ? OCTANS_CONN_WIRED : OCTANS_CONN_DONGLE_24G, vt[k].conn);
-            ASSERT_EQ_INT(k == 1, !!(e->flags & PROTO_F_WIRED));
+            ASSERT_EQ_INT(wired ? OCTANS_CONN_WIRED : OCTANS_CONN_DONGLE_24G, vt[k].conn);
+            ASSERT_EQ_INT(wired, !!(e->flags & PROTO_F_WIRED));
         }
         info.input_len = 8;
         ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&info));
@@ -12533,6 +12534,13 @@ static void test_isolated_receivers(void) {
     }
     octans_merge_state_t m = {0};
     octans_device_view_t views[3] = {0};
+    octans_merge_apply(&m, vt + 3, 4, 1000);
+    ASSERT_EQ_INT(2, octans_merge_export(&m, views, 3));
+    for (int i = 0; i < 2; ++i) {
+        ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, views[i].conn);
+        ASSERT_EQ_INT(OCTANS_PWR_CHARGING, views[i].power_state);
+    }
+    octans_merge_init(&m);
     octans_merge_apply(&m, vt, 2, 1000);
     ASSERT_EQ_INT(1, octans_merge_export(&m, views, 3));
     ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, views[0].conn);
@@ -12577,6 +12585,203 @@ static void test_isolated_receivers(void) {
     ASSERT_EQ_INT(OCTANS_PWR_CHARGING, reading.power_state);
     battery[20] = 0xE5;
     ASSERT_TRUE(!octans_proto_parse_vgn_kc2_battery(battery, 64, &reading));
+}
+
+static void test_oyrein_pong_zero(void) {
+    octans_hid_info_t info = {0};
+    info.vid = 0x373Eu;
+    info.pid = 0x0086u;
+    info.interface_num = 2;
+    info.usage_page = 0xFFFFu;
+    info.feature_len = 65;
+    wcscpy(info.product, L"PONG ZERO 8K DONGLE");
+    ASSERT_EQ_INT(VAR_SINO_OYREIN_PONG_ZERO, first_matching_variant_two_pass(&info));
+    ASSERT_TRUE(octans_proto_skip_generic_iface(&info));
+    info.usage = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&info));
+    info.usage = 0;
+    info.feature_len = 64;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&info));
+    info.feature_len = 65;
+    info.interface_num = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&info));
+    info.interface_num = 2;
+    info.is_bluetooth = 1;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&info));
+    info.is_bluetooth = 0;
+    info.pid = 0x001Cu;
+    ASSERT_EQ_INT(VAR_SINO_65B, first_matching_variant_two_pass(&info));
+
+    uint8_t request[65], expected[65] = {0, 0, 0, 2, 2, 0, 0x83};
+    uint8_t reply[65] = {0, 0xA1, 0, 2, 2, 0, 0x83, 0, 0x62};
+    octans_proto_reading_t pair[2];
+    for (int wired = 0; wired <= 1; ++wired) {
+        info.pid = wired ? 0x0085u : 0x0086u;
+        strcpy(info.group_key, wired ? "cable" : "dongle");
+        ASSERT_TRUE(octans_proto_skip_generic_iface(&info));
+        const proto_entry_t *entry = NULL;
+        for (size_t index = 0; index < g_protocols_count; ++index) {
+            if (!octans_proto_matches_iface(&g_protocols[index], &info)) continue;
+            ASSERT_TRUE(entry == NULL);
+            entry = &g_protocols[index];
+        }
+        ASSERT_TRUE(entry != NULL);
+        if (!entry) return;
+        octans_proto_init_reading_from_entry(entry, &info, &pair[wired]);
+        ASSERT_EQ_INT(wired ? OCTANS_CONN_WIRED : OCTANS_CONN_DONGLE_24G, pair[wired].conn);
+        ASSERT_TRUE(!wcscmp(pair[wired].name, L"Oyrein PONG ZERO"));
+        octans_proto_build_oyrein(wired, request);
+        expected[3] = wired ? 0 : 2;
+        ASSERT_TRUE(!memcmp(request, expected, sizeof(request)));
+        reply[3] = expected[3];
+        reply[7] = (uint8_t)wired;
+        ASSERT_TRUE(octans_proto_parse_oyrein(reply + wired, sizeof(reply) - wired, &pair[wired]));
+        ASSERT_EQ_INT(98, pair[wired].battery_percent);
+        ASSERT_EQ_INT(wired ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING, pair[wired].power_state);
+    }
+    octans_merge_state_t merge;
+    octans_merge_init(&merge);
+    octans_merge_apply(&merge, pair, 2, 1000);
+    octans_device_view_t views[2];
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&merge, views, 2));
+    ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, views[0].conn);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, views[0].power_state);
+    octans_proto_reading_t reading;
+    octans_reading_init(&reading);
+    reply[8] = 100;
+    ASSERT_TRUE(octans_proto_parse_oyrein(reply, 65, &reading));
+    ASSERT_EQ_INT(99, reading.battery_percent);
+    reply[7] = 0;
+    ASSERT_TRUE(octans_proto_parse_oyrein(reply, 65, &reading));
+    ASSERT_EQ_INT(100, reading.battery_percent);
+    octans_reading_init(&reading);
+    reply[8] = 101;
+    ASSERT_TRUE(!octans_proto_parse_oyrein(reply, 65, &reading));
+    reply[8] = 96;
+    reply[1] = 0xA2;
+    ASSERT_TRUE(!octans_proto_parse_oyrein(reply, 65, &reading));
+    reply[1] = 0xA1;
+    reply[6] = 0x84;
+    ASSERT_TRUE(!octans_proto_parse_oyrein(reply, 65, &reading));
+    reply[6] = 0x83;
+    ASSERT_TRUE(!octans_proto_parse_oyrein(reply, 8, &reading));
+    reply[8] = 0;
+    reading.conn = OCTANS_CONN_WIRED;
+    ASSERT_TRUE(!octans_proto_parse_oyrein(reply, 65, &reading));
+    reading.conn = OCTANS_CONN_DONGLE_24G;
+    ASSERT_TRUE(octans_proto_parse_oyrein(reply, 65, &reading));
+    ASSERT_TRUE(reading.offline && !reading.valid && reading.battery_percent < 0);
+    uint8_t sleeping[65] = {0, 0xA4, 0, 2, 2, 0, 0x83, 0, 0};
+    octans_reading_init(&reading);
+    reading.conn = OCTANS_CONN_WIRED;
+    ASSERT_TRUE(!octans_proto_parse_oyrein(sleeping, 65, &reading));
+    reading.conn = OCTANS_CONN_DONGLE_24G;
+    ASSERT_TRUE(octans_proto_parse_oyrein(sleeping, 65, &reading));
+    ASSERT_TRUE(reading.asleep && !reading.valid && reading.battery_percent < 0);
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, reading.power_state);
+    sleeping[8] = 96;
+    ASSERT_TRUE(!octans_proto_parse_oyrein(sleeping, 65, &reading));
+}
+
+static void test_atk_scyrox_receivers(void) {
+    octans_hid_info_t info = {.vid = 0x373B, .interface_num = 1};
+    octans_proto_reading_t reading;
+    info.pid = 0x1303;
+    info.usage_page = 0xFF02;
+    info.usage = 2;
+    info.input_len = info.output_len = 17;
+    info.feature_len = 0;
+    ASSERT_EQ_INT(VAR_ATK_COMPX_8K, first_matching_variant_two_pass(&info));
+    const uint8_t sleeping_atk[17] = {8, 3, 0, 0, 0, 1, 0, 0x35, 0x40, 0xCC, 0, 0, 0, 0, 0, 0, 8};
+    int online = 1;
+    octans_reading_init(&reading);
+    ASSERT_TRUE(octans_proto_parse_compx_link(sleeping_atk, sizeof(sleeping_atk), &online));
+    ASSERT_EQ_INT(0, online);
+    ASSERT_TRUE(!octans_proto_parse_compx(sleeping_atk, sizeof(sleeping_atk), &reading));
+    ASSERT_TRUE(!reading.valid && reading.battery_percent < 0);
+    octans_merge_state_t merge;
+    octans_merge_init(&merge);
+    octans_proto_reading_t samples[2];
+    const proto_entry_t *entry = first_matching_entry_two_pass(&info);
+    if (!entry) return;
+    uint8_t battery[17] = {8, 4, 0, 0, 0, 2, 100, 0, 0x11, 0x21};
+    for (int receiver = 0; receiver < 2; ++receiver) {
+        strcpy(info.group_key, receiver ? "receiver2" : "receiver1");
+        octans_proto_init_reading_from_entry(entry, &info, &samples[receiver]);
+        battery[6] = (uint8_t)(100 - receiver);
+        battery[16] = octans_crc_compx(battery);
+        ASSERT_TRUE(octans_proto_parse_atk_compx_battery(battery, 17, &samples[receiver]));
+        ASSERT_EQ_INT(4385, samples[receiver].voltage_mv);
+    }
+    ASSERT_TRUE(!octans_proto_parse_atk_compx_battery(sleeping_atk, 17, &reading));
+    battery[2] = 1;
+    battery[16] = octans_crc_compx(battery);
+    ASSERT_TRUE(!octans_proto_parse_atk_compx_battery(battery, 17, &reading));
+    octans_merge_apply(&merge, samples, 2, 1000);
+    octans_device_view_t views[2];
+    ASSERT_EQ_INT(2, (int)octans_merge_export(&merge, views, 2));
+    ASSERT_TRUE(strcmp(views[0].id, views[1].id) != 0);
+    info.usage_page = 0xFF04;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&info));
+    info.vid = 0x395A;
+    info.usage_page = 0xFF00;
+    info.interface_num = 2;
+    info.input_len = info.output_len = 64;
+    const uint16_t receivers[] = {4, 10, 14};
+    for (size_t index = 0; index < 3; ++index) {
+        info.pid = receivers[index];
+        ASSERT_EQ_INT(VAR_SCYROX_CARD, first_matching_variant_two_pass(&info));
+        ASSERT_TRUE(octans_proto_skip_generic_iface(&info));
+    }
+    info.input_len = 63;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&info));
+    uint8_t card[64] = {8, 0x2E};
+    card[63] = 0x36;
+    octans_reading_init(&reading);
+    ASSERT_TRUE(octans_proto_parse_scyrox_card(card, 64, &reading));
+    ASSERT_TRUE(reading.asleep && !reading.valid && reading.battery_percent == -1);
+    octans_reading_init(&reading);
+    card[4] = 95;
+    card[6] = 1;
+    card[63] = octans_crc_sum_range(card, 0, 62);
+    ASSERT_TRUE(octans_proto_parse_scyrox_card(card, 64, &reading));
+    ASSERT_EQ_INT(95, reading.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, reading.power_state);
+    card[4] = 77;
+    card[5] = card[6] = 1;
+    ASSERT_TRUE(!octans_proto_parse_scyrox_card(card, 64, &reading));
+    card[63] = octans_crc_sum_range(card, 0, 62);
+    ASSERT_TRUE(octans_proto_parse_scyrox_card(card, 64, &reading));
+    ASSERT_EQ_INT(77, reading.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, reading.power_state);
+    ASSERT_TRUE(!octans_proto_parse_scyrox_card(card, 63, &reading));
+    card[4] = 101;
+    card[63] = octans_crc_sum_range(card, 0, 62);
+    ASSERT_TRUE(!octans_proto_parse_scyrox_card(card, 64, &reading));
+}
+
+static void test_falcon_3_receiver(void) {
+    octans_hid_info_t info = {.vid = 0x391D, .pid = 0x1A29, .interface_num = 0,
+        .usage_page = 0xFFA0, .usage = 2, .input_len = 64, .output_len = 64};
+    ASSERT_EQ_INT(VAR_INDEP_VGN_LDMS, first_matching_variant_two_pass(&info));
+    ASSERT_TRUE(octans_proto_skip_generic_iface(&info));
+    info.feature_len = 65;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&info));
+    info.feature_len = 0;
+    info.input_len = 33;
+    ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&info));
+    uint8_t frame[64] = {0xA1, 0x50};
+    octans_proto_reading_t r;
+    octans_reading_init(&r);
+    ASSERT_TRUE(!octans_proto_parse_vgn_ldms(frame, 64, &r));
+    frame[1] = 2;
+    frame[2] = 0x25;
+    frame[3] = 0x5F;
+    ASSERT_TRUE(!octans_proto_parse_vgn_ldms(frame, 3, &r));
+    ASSERT_TRUE(octans_proto_parse_vgn_ldms(frame, 64, &r));
+    ASSERT_EQ_INT(95, r.battery_percent);
+    frame[3] = 0;
+    ASSERT_TRUE(!octans_proto_parse_vgn_ldms(frame, 64, &r));
 }
 
 static void test_vxe_r1_wireless_wired_and_merge(void) {
@@ -12707,6 +12912,18 @@ static void test_vxe_r1_wireless_wired_and_merge(void) {
     ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, (int)views[0].conn);
     ASSERT_EQ_INT(OCTANS_PWR_CHARGING, (int)views[0].power_state);
     ASSERT_TRUE(wcscmp(views[0].name, L"VXE R1 SE+") == 0);
+
+    char receiver_id[64];
+    strcpy(receiver_id, views[0].id);
+    octans_merge_init(&m2);
+    octans_proto_reading_t usb_first[] = {se_usb, se_rx};
+    octans_merge_apply(&m2, usb_first, 2, 1000);
+    ASSERT_EQ_INT(1, octans_merge_export(&m2, views, 4));
+    ASSERT_TRUE(!strcmp(receiver_id, views[0].id));
+    ASSERT_EQ_INT(se_rx.pid, views[0].pid);
+    ASSERT_EQ_INT(se_usb.battery_percent, views[0].battery_percent);
+    ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, views[0].conn);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, views[0].power_state);
 
     /* 5. Two distinct named models (VXE R1 Pro 2.4G vs VXE R1 SE+ Wired) must NOT falsely merge. */
     octans_merge_state_t m3 = {0};
@@ -12939,6 +13156,9 @@ int main(void) {
     test_xiberia_f016();
     test_darmoshark_ff30();
     test_rainy75_bus_merge();
+    test_oyrein_pong_zero();
+    test_atk_scyrox_receivers();
+    test_falcon_3_receiver();
     test_vxe_r1_wireless_wired_and_merge();
 
     printf("test_engine: %d/%d assertions passed\n",

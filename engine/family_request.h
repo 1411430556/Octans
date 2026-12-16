@@ -82,6 +82,11 @@ int octans_proto_razer_race_finish(const octans_razer_race_capture_t *capture, i
 void octans_proto_build_sinowealth(uint8_t page, uint8_t cmd, uint8_t out65[65]);
 int octans_proto_parse_sinowealth(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 
+void octans_proto_build_oyrein(int wired, uint8_t out65[65]);
+int octans_proto_parse_oyrein(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_scyrox_card(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_atk_compx_battery(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+
 void octans_proto_build_compx(uint8_t cmd, uint8_t out17[17]);
 int octans_proto_parse_compx(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_compx_link(const uint8_t *buf, size_t len, int *out_online);
@@ -485,7 +490,8 @@ int octans_proto_parse_leadjoy_xeno(const uint8_t *buf, size_t len, octans_proto
 int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *info);
 
 static inline int octans_rapoo_v2_push(uint16_t vid, uint16_t pid) {
-    return vid == 0x24AEu && (pid == 0x145Bu || pid == 0x465Bu || pid == 0x1B11u);
+    return vid == 0x24AEu && (pid == 0x145Bu || pid == 0x465Bu || pid == 0x1B11u ||
+                              pid == 0x1B0Fu || pid == 0x4B0Fu || pid == 0x1B13u || pid == 0x4B13u);
 }
 
 int octans_parse_rapoo_v2_push(const uint8_t *buf, size_t len, octans_proto_reading_t *out);

@@ -585,8 +585,12 @@ static void apply_readings(octans_merge_state_t *m,
         }
     }
 
+    /* Establish the VXE receiver's existing pin/alias key before a simultaneous
+     * USB reading supplies the battery, regardless of HID enumeration order. */
+    for (int pass = 0; pass < 2; ++pass)
     for (size_t i = 0; i < count; ++i) {
         const octans_proto_reading_t *r = &readings[i];
+        if ((octans_vxe_compx_role(r->vid, r->pid) < 0) != (pass == 1)) continue;
         if (!r->valid && !r->asleep && !r->offline && !r->link_online) continue;
 
         char key[64];
