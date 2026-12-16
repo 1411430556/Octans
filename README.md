@@ -9,7 +9,7 @@
 <h3 align="center">在任务栏实时显示你的无线外设电量</h3>
 
 <p align="center">
-  轻量原生 · 支持 2.4G 与蓝牙鼠键、耳机和手柄 · 常驻 <b>0% CPU</b>、<b>&lt; 5 MB 内存</b>，告别臃肿驱动
+  轻量原生 · 支持 2.4G 与蓝牙鼠键、耳机和手柄 · 空闲时通常为 <b>0% CPU</b>、<b>&lt; 5 MB 内存</b>，告别臃肿驱动
 </p>
 
 <p align="center">
@@ -17,7 +17,7 @@
   ·
   <a href="README_EN.md">English</a>
   ·
-  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.17/Octans-Setup-v2.1.17.exe"><b>国内高速下载</b></a>
+  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.18/Octans-Setup-v2.1.18.exe"><b>国内高速下载</b></a>
   ·
   <a href="https://github.com/s0ng1v/Octans/releases/latest"><b>GitHub Releases</b></a>
   ·
@@ -25,12 +25,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.17/Octans-Setup-v2.1.17.exe"><img alt="Download v2.1.17" src="https://img.shields.io/badge/download-v2.1.17-E05D44"></a>
+  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.18/Octans-Setup-v2.1.18.exe"><img alt="Download v2.1.18" src="https://img.shields.io/badge/download-v2.1.18-E05D44"></a>
   <a href="https://github.com/s0ng1v/Octans/releases"><img alt="Total Downloads" src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/s0ng1v/Octans/badges/downloads-en.json"></a>
   <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-007EC6"></a>
   <img alt="Platform Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%2F11-007EC6">
   <img alt="Idle CPU 0%" src="https://img.shields.io/badge/CPU-0%25-44CC11">
-  <img alt="Idle RAM <5MB" src="https://img.shields.io/badge/RAM-%3C5MB-6366F1">
+  <img alt="Idle RAM <5MB" src="https://img.shields.io/badge/Idle_RAM-%3C5MB-6366F1">
 </p>
 
 <p align="center">
@@ -50,27 +50,27 @@
 ## 功能亮点
 
 - **任务栏右下角一眼看电量**：点击面板中任意设备卡片，即可将其直接固定到 Windows 系统托盘或直接在任务栏渲染电量胶囊（支持多台外设同屏、多显示器选择与纯任务栏独立模式）。
-- **常驻性能消耗极低**：静默驻留托盘时 0% CPU、< 5 MB 内存，不加载任何显卡 3D 驱动或浏览器内核，闲置自动释放面板内存，全程零遥测（新安装默认开启自动检查更新，后台自动检查间隔为 24 小时，升级保留原有选择）。
+- **常驻性能消耗极低**：空闲时通常为 0% CPU、< 5 MB 内存。图标变化或打开面板时，内存占用可能短暂上升。程序不加载任何显卡 3D 驱动或浏览器内核，闲置自动释放面板内存，全程零遥测（新安装默认开启自动检查更新，后台自动检查间隔为 24 小时，升级保留原有选择）。
 - **即装即用**：支持 **110+ 主流品牌**的 2.4G 无线鼠标、键盘、耳机与手柄，自动监听 USB 2.4G 接收器热插拔与电脑休眠唤醒，无需运行驱动程序。
 
 
 
 ## 下载与安装
 
-推荐直接下载安装程序 **`Octans-Setup-v2.1.17.exe`**，双击一键完成安装（自动配置开机静默启动并支持 Windows 系统标准卸载）：
+推荐直接下载安装程序 **`Octans-Setup-v2.1.18.exe`**，双击一键完成安装（自动配置开机静默启动并支持 Windows 系统标准卸载）：
 
 | 下载通道 | 说明 | 地址 |
 |---|---|---|
-| **国内高速下载（推荐）** | AtomGit 官方 CDN 免登录直下，国内网络流畅 | [直接下载 Octans-Setup-v2.1.17.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.17/Octans-Setup-v2.1.17.exe) · [全部版本](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
-| **GitHub 官方发布** | 全球主发布页与完整版本归档 | [直接下载 Octans-Setup-v2.1.17.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.17/Octans-Setup-v2.1.17.exe) · [Releases 页面](https://github.com/s0ng1v/Octans/releases/latest) |
+| **国内高速下载（推荐）** | AtomGit 官方 CDN 免登录直下，国内网络流畅 | [直接下载 Octans-Setup-v2.1.18.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.18/Octans-Setup-v2.1.18.exe) · [全部版本](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
+| **GitHub 官方发布** | 全球主发布页与完整版本归档 | [直接下载 Octans-Setup-v2.1.18.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.18/Octans-Setup-v2.1.18.exe) · [Releases 页面](https://github.com/s0ng1v/Octans/releases/latest) |
 
-安装包 **2.58 MiB**（2,702,670 字节），主程序 **912.5 KiB**，CLI **305 KiB**。
+安装包 **2.58 MiB**（2,707,935 字节），主程序 **919.5 KiB**，CLI **311.5 KiB**。
 
 > **使用提示**：
 > 1. 首次安装运行后，若任务栏图标被系统折叠进右下角 `^` 箭头内，直接将其拖出到任务栏即可永久常驻显示。
 > 2. 右键设备卡片、托盘图标或任务栏胶囊，可重命名或切换主题、图标、样式和大小。在「设备设置」中调整低电量警告、电量轮询间隔（默认 15 秒）和显示位置。
 > 3. 点击面板右上角「…」→「全局设置」管理自启、更新检查和界面语言。重新选择全局主题或轮询间隔时，所有设备仅同步这一项。在「关于 Octans」中手动检查或点击更新时，Octans 会向 AtomGit 和 GitHub 查询正式版，优先下载可核验的较新版本。安装前校验 SHA-256，重启前核对主程序版本。
-> 4. 任务栏胶囊可放在两端或应用图标两侧，也可自定义位置、背景透明度、圆角和电量数字。开启电量数字后，在全局或设备设置中拖动「图文间距」即可实时预览。使用 Nebula 样式时，图标颜色可跟随主题或固定为白色。
+> 4. 任务栏胶囊可放在两端或应用图标两侧，也可自定义位置、背景透明度、圆角和电量数字。开启电量数字后，在全局或设备设置中拖动「图文间距」即可实时预览，范围为 −6 至 12，默认 2。横向任务栏在负间距下将图标与文字一起居中，竖向任务栏按 0 处理负值。使用 Nebula 样式时，图标颜色可跟随主题或固定为白色。
 > 5. 在**全局设置 → AI 适配助手**中填写厂商、型号和连接方式，多台设备会依次诊断。核对原始报文后，点击「复制提示词」交给编程助手。可滚动查看完整报告，复制时包含全部设备的记录。
 > 6. 在**设置 → 工单**中可申请适配、反馈 Bug 或提出建议。设备和 Bug 工单使用同一套只读诊断，建议无需诊断。报告不会自动上传，请在 GitHub 粘贴报告或附上完整的 .txt 文件，检查后提交。
 > 7. 单独诊断可从**全局设置 → 设备诊断**进入，入口在工单上方。也可在开始菜单打开「Octans 设备诊断 (Diagnostics)」，也可双击安装目录的 `Octans-Diagnostics.cmd`。选择设备类型和连接方式后，诊断会先记录当前状态。按提示重新插拔目标设备的接收器或连接线，蓝牙设备请断开后重连。若无法重连或未自动继续，点击「跳过并全面诊断」。随后按提示开关设备、插拔充电线，完成操作后点击确认。报告可能包含其他外设的信息，分享前请核对。不适用的步骤可跳过。要排查电量不更新，请保持 Octans 运行，在最后一步等待电量变化后再结束。
@@ -79,7 +79,7 @@
 
 ## 支持的品牌与外设
 
-支持 **110+ 主流品牌**（内置 **116 家**具名品牌与协议 + 5 大公模平台 + 蓝牙 / Apple BLE / XInput 全生态兜底）的 2.4G / 星闪无线外设、蓝牙设备与无线手柄，涵盖鼠标、键盘、耳机与手柄，即插即用（部分型号未经真机测试，可能会有检测不到的情况，欢迎提 Issues）：
+支持 **110+ 主流品牌**（内置 **119 家**具名品牌与协议 + 5 大公模平台 + 蓝牙 / Apple BLE / XInput 全生态兜底）的 2.4G / 星闪无线外设、蓝牙设备与无线手柄，涵盖鼠标、键盘、耳机与手柄，即插即用（部分型号未经真机测试，可能会有检测不到的情况，欢迎提 Issues）：
 
 | 品牌 | 支持设备与常见型号 |
 |---|---|
@@ -97,6 +97,8 @@
 | **凌豹 LEOBOG / 狼蛛 AULA / WOB / PMO / 艾酷 Akko / 魔极客 MonsGeek** | 凌豹 Hi75C Pro / Hi98 Pro / Hi87 Pro / Hi8 / AMG65 键盘与 GM2 / LB-M1Pro 鼠标；狼蛛 **G9 无线耳机**、**HERO 68 XS 磁轴键盘**、**SC580 / SC900 Pro / 昆仑 X5 Ultra / 昆仑 L5 Ultra / A7Pro 无线鼠标**、**X9 Ultra**、**F98Pro V3 / F87 Pro V2**（F87ProV2D 2.4G 接收器仅手动查电）/ F75 / F87 / F99；WOB Rainy75 / Rainy75 V2 / Zen65 / Rainy S1；**PMO Aurora80 / WAVE 75 / PMO 80 / P75**；艾酷 Akko **V9 Ultra / V9 Dash Pro / Air 01** 与魔极客 MonsGeek 三模键盘（含 FUN60 Pro） |
 | **小米 Xiaomi / 瓦尔基里 VALKYRIE / 仁魔 RAWM / CHAOS / 前行者 EWEADN / 达摩鲨 / 多彩 / 英菲克 / 黑爵 / 达尔优 / 红龙 / 宜丽客 / Niceboy / Fantech** | **Xiaomi Wireless Mouse 4 Pro**；**瓦尔基里 VK75 / VK99 / VK99 Pro 键盘与 VK M3 Pro / M3 Lite / M3 / M1 / M2 / M5 / M7 Pro 全系鼠标**；**仁魔 RAWM SA-MH01 / MH01 Pro / SH01 / ES21 全系**；**CHAOS M1 / M1 PRO / M2 PRO / M3 PRO**；**前行者 A5 / A5 Pro / A5 Ultra / Smart875 / X23 Pro / X23 SE / S9 系列（含 2.4G 与有线及 `103D` 批次）/ H2**；达摩鲨 M3 V2（8K 接收器）/ M3 / M3S / M2 / M5 / N3 / N5；**多彩 M618XSD / M800 Pro / M900 Pro+**；**英菲克 IN10 / In9 Pro / KP 8K / M9（2.4G）全系**、**Fenglingdu A7S（BYKC6239 接收器）**；黑爵 **AJ199 / AJ159NL P 星闪** / AJ179 / AK820 / **AK992**；**达尔优 A98 / A955 / A950** / A900；红龙 **M690 PRO / K1NG M999** / M991 / M918；**宜丽客 BlueLED**；**西伯利亚 K03S（2.4G / 超竞版 / Wireless 7.1）/ CROCIRIS X7 / X7 Pro Max / Ultra Max / DARKRIM SHADOW / Zebronics**；**Niceboy MW400 / Fantech Raigor III** |
 | **机械师 Machenike / 雷神 ThundeRobot / 因科特 INCOTT / 攻击鲨 Attack Shark / 血手幽灵 Bloody / RK & Bytech 916** | 机械师 L8 MAX / **L7 Arctic · L7 Mix**、雷神 **ML903 星闪版** / ML9 mini / X7s Pro·Max·Ultra；因科特 **G23 Pro** / G23 / G24 / Ghero / Zero；攻击鲨 X11 / X3 / **X3 Max** / X6 / R1；血手幽灵 SG5 Pro 8K；**RK（Royal Kludge）/ ROYALAXE（御斧）R65 / RK987 / R87 Pro V2（2.4G）/ **ROYALAXE R87（25A7:2420）** / R98Pro V2 / M87**与 Bytech 916 平台键盘（VGN V98Pro V3 / V87 V2 / V108、GravaStar 等） |
+| **由刃 / 赛洛斯 / 雷柏 / ATK / VGN** | 破荒零 PONG ZERO、V12L / V12M Ultra / V8s、VT7S Air MAX V2 / VT2S Air MAX V2、ATK 8K M、Falcon 3 Extreme+ 鼠标 |
+| **ilovbee / 弱水时砂 / 北通** | B75pro 键盘、浩天使耳机（左耳、右耳和充电仓分项电量）、鲲鹏 40 KP40A 手柄 |
 | **图阁 TOGAR / 惠普 HP** | **图阁 T9 / T9 2.0 / T9-TFT / T9 RGB** 键盘（有线）、**惠普工程师 1** 鼠标（2.4G） |
 | **无线手柄与通用蓝牙外设** | **动感指尖 Leadjoy 天剑 Pro（2.4G）**、**飞智**黑武士 2/3/4/5 Pro · 八爪鱼 3/4/5/6 · 冰原狼 2/4、**盖世小鸡 超新星 Super Nova / 魔蛛 Pro / 风行者 2 Cyclone 2 / 启明星 2 Nova 2 Lite / G7 Pro / G7 Pro 8K PC《仁王 3》版**、**北通鲲鹏 KP40D / 鲲鹏系列**（均已支持 2.4G 私有协议电量）、**索尼 PlayStation DualSense / Edge（PS5 有线+蓝牙）& DualShock 4（PS4 有线+蓝牙+官方无线适配器）**、**NVIDIA SHIELD**、**Amazon Luna**、**SInput（ProGCC 等）**、Xbox / XInput 生态、八位堂 8BitDo、任天堂 Switch Pro / Joy-Con、Steam 手柄；以及绝大多数蓝牙鼠标、键盘与耳机 |
 
@@ -111,7 +113,7 @@
 ### 技术实现与极致轻量设计
 
 - **纯原生零依赖**：后端协议引擎采用纯 C11，界面采用 Win32 + Direct2D / DirectWrite 轻量软件渲染（彻底避免常驻加载 D3D11 / GPU 驱动模块，同时对非输入窗口解绑 IME 防止输入法 DLL 注入）；无 Electron / Chromium / WebView2 / .NET / `libstdc++` 运行时依赖。
-- **超小体积**：桌面主程序 `Octans.exe` 仅约 **912.5 KiB**，独立命令行工具 `octans-cli.exe` 仅约 **305 KiB**。
+- **超小体积**：桌面主程序 `Octans.exe` 仅约 **919.5 KiB**，独立命令行工具 `octans-cli.exe` 仅约 **311.5 KiB**。
 - **按需释放与零静态网络导入**：面板关闭后自动释放离屏缓冲并触发工作集回收；PE 导入表零网络 DLL 静态依赖，仅在检查或下载更新时按需动态加载 `winhttp.dll` 与 `bcrypt.dll` 并在完成后立即卸载。
 
 ### 目录结构
@@ -125,7 +127,7 @@ cli/        独立无头命令行工具（支持 list --json、test-rule、probe
 include/    后端与 UI 稳定 C ABI 头文件与版本定义
 assets/     Octans 品牌视觉资产与多分辨率图标
 installer/  Inno Setup 安装脚本与一键打包脚本
-tests/      协议解析、协议表匹配、多端去重、ABI 与更新器 单元测试（6457 项断言）
+tests/      协议解析、协议表匹配、多端去重、ABI 与更新器 单元测试（7500 项断言）
 ```
 
 ### 从源码构建
@@ -133,10 +135,10 @@ tests/      协议解析、协议表匹配、多端去重、ABI 与更新器 单
 需要 Windows 10/11 与 LLVM-MinGW (UCRT) 工具链（打包安装程序需 Inno Setup 6）：
 
 ```powershell
-# 一键编译命令行工具、运行 6457 项单元测试断言并构建 build\Octans.exe
+# 一键编译命令行工具、运行 7500 项单元测试断言并构建 build\Octans.exe
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-# 一键构建并打包为 Windows 安装程序（输出 dist\Octans-Setup-v2.1.17.exe）
+# 一键构建并打包为 Windows 安装程序（输出 dist\Octans-Setup-v2.1.18.exe）
 powershell -ExecutionPolicy Bypass -File .\installer\package.ps1
 
 # 单独编译并预览无硬件 UI Demo

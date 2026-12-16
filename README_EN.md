@@ -9,7 +9,7 @@
 <h3 align="center">Real-time wireless peripheral battery in your Windows taskbar</h3>
 
 <p align="center">
-  Lightweight &amp; native · 2.4G &amp; Bluetooth mice, keyboards, headsets, controllers · <b>0% CPU</b>, <b>&lt; 5 MB RAM</b>, no vendor bloat
+  Lightweight &amp; native · 2.4G &amp; Bluetooth mice, keyboards, headsets, controllers · typically <b>0% CPU</b> and <b>&lt; 5 MB RAM</b> at idle, no vendor bloat
 </p>
 
 <p align="center">
@@ -17,20 +17,20 @@
   ·
   <b>English</b>
   ·
-  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.17/Octans-Setup-v2.1.17.exe"><b>Download (v2.1.17)</b></a>
+  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.18/Octans-Setup-v2.1.18.exe"><b>Download (v2.1.18)</b></a>
   ·
-  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.17/Octans-Setup-v2.1.17.exe">CN Mirror</a>
+  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.18/Octans-Setup-v2.1.18.exe">CN Mirror</a>
   ·
   <a href="#supported-brands--devices">Supported Devices</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.17/Octans-Setup-v2.1.17.exe"><img alt="Download v2.1.17" src="https://img.shields.io/badge/download-v2.1.17-E05D44"></a>
+  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.18/Octans-Setup-v2.1.18.exe"><img alt="Download v2.1.18" src="https://img.shields.io/badge/download-v2.1.18-E05D44"></a>
   <a href="https://github.com/s0ng1v/Octans/releases"><img alt="Total Downloads" src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/s0ng1v/Octans/badges/downloads-en.json"></a>
   <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-007EC6"></a>
   <img alt="Platform Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%2F11-007EC6">
   <img alt="Idle CPU 0%" src="https://img.shields.io/badge/CPU-0%25-44CC11">
-  <img alt="Idle RAM <5MB" src="https://img.shields.io/badge/RAM-%3C5MB-6366F1">
+  <img alt="Idle RAM <5MB" src="https://img.shields.io/badge/Idle_RAM-%3C5MB-6366F1">
 </p>
 
 <p align="center">
@@ -50,27 +50,27 @@
 ## Highlights
 
 - **At-a-Glance Taskbar Battery**: Click any device card in the panel to pin it directly to the Windows system tray or render live battery capsules directly on the taskbar (with multi-monitor selection and a standalone taskbar-only mode).
-- **Ultra-Low Resource Footprint**: Uses **0% CPU** and **< 5 MB RAM** while sitting quietly in the tray, without loading GPU 3D drivers or browser runtimes. Panel buffers are released automatically when hidden, with zero telemetry (automatic checks run at 24-hour intervals by default on new installations. Upgrades preserve your preference).
+- **Ultra-Low Resource Footprint**: Typically uses **0% CPU** and **< 5 MB RAM** at idle. Memory use can rise briefly when icons change or the panel opens. Octans loads no 3D graphics drivers or browser runtimes. Panel buffers are released automatically when hidden, with zero telemetry (automatic checks run at 24-hour intervals by default on new installations. Upgrades preserve your preference).
 - **Plug-and-Play**: Supports **110+ mainstream brands** of 2.4G wireless mice, keyboards, headsets, and gamepads, automatically tracking USB 2.4G receiver hot-plug events and Windows sleep/wake cycles with no vendor driver software required.
 
 ---
 
 ## Download & Install
 
-Download the installer **`Octans-Setup-v2.1.17.exe`** and double-click to install (supports silent startup at login and standard Windows uninstallation):
+Download the installer **`Octans-Setup-v2.1.18.exe`** and double-click to install (supports silent startup at login and standard Windows uninstallation):
 
 | Channel | Description | Link |
 |---|---|---|
-| **GitHub Releases (Recommended)** | Official global releases & version archive | [Download Octans-Setup-v2.1.17.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.17/Octans-Setup-v2.1.17.exe) · [Releases Page](https://github.com/s0ng1v/Octans/releases/latest) |
-| **CN Mirror (AtomGit)** | High-speed direct download in Mainland China without login | [Download Octans-Setup-v2.1.17.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.17/Octans-Setup-v2.1.17.exe) · [All Releases](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
+| **GitHub Releases (Recommended)** | Official global releases & version archive | [Download Octans-Setup-v2.1.18.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.18/Octans-Setup-v2.1.18.exe) · [Releases Page](https://github.com/s0ng1v/Octans/releases/latest) |
+| **CN Mirror (AtomGit)** | High-speed direct download in Mainland China without login | [Download Octans-Setup-v2.1.18.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.18/Octans-Setup-v2.1.18.exe) · [All Releases](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
 
-Installer **2.58 MiB** (2,702,670 bytes) · App **912.5 KiB** · CLI **305 KiB**.
+Installer **2.58 MiB** (2,707,935 bytes) · App **919.5 KiB** · CLI **311.5 KiB**.
 
 > **Tips**:
 > 1. If Windows hides the newly installed tray icon inside the `^` overflow menu, drag it out to the taskbar once to keep it permanently visible.
 > 2. Right-click a device card, tray icon, or taskbar indicator to rename the device or change its theme, icon, style, and size. Open **Device settings** for low-battery alerts, polling interval (15 seconds by default), and display location.
 > 3. Open **… → Global settings** in the top right of the panel to manage startup, update checks, and language. Selecting a global theme or polling interval applies just that setting to all devices. When you check for updates or click Update in **About Octans**, Octans checks AtomGit and GitHub for the newest verifiable stable release. It verifies the SHA-256 checksum before installation and checks the installed app version before relaunching.
-> 4. Place the taskbar indicator at either edge or on either side of the app icons. Customize its position, background opacity, corner radius, and battery digits. With the percentage visible, drag **Icon gap** in global or device settings for a live preview. Nebula icons can match the theme or stay white.
+> 4. Place the taskbar indicator at either edge or on either side of the app icons. Customize its position, background opacity, corner radius, and battery digits. With the percentage visible, drag **Icon gap** in global or device settings for a live preview. The range is −6 to 12 (default 2). Negative values center the icon and text together on horizontal taskbars. Vertical taskbars treat negative values as zero. Nebula icons can match the theme or stay white.
 > 5. In **Global settings → AI device setup**, enter each device’s brand, model and connection. Follow the guided diagnostics for each device. Review the raw reports, then choose **Copy prompt** to copy the complete reports for your coding agent.
 > 6. In **Settings → Support ticket**, device requests and bug reports use the same read-only diagnostics. Suggestions need no report. Nothing is uploaded automatically. Paste the report or attach the full .txt file on GitHub and review it before submitting.
 > 7. For standalone diagnostics, open **Global settings → Device diagnostics** above the ticket entry. You can also open **Octans 设备诊断 (Diagnostics)** from the Start menu or double-click `Octans-Diagnostics.cmd` in the installation folder. Select the device type and connection to start recording. Unplug and reconnect the receiver or cable for that device, or reconnect it over Bluetooth. If you cannot reconnect or the wizard does not advance, choose **Skip to full scan**. Check the report for information about other peripherals before sharing it. Confirm each step after switching power or connecting the cable. Skip steps that do not apply. For stale readings, keep Octans running and leave the last step open until the battery changes.
@@ -79,7 +79,7 @@ Installer **2.58 MiB** (2,702,670 bytes) · App **912.5 KiB** · CLI **305 KiB**
 
 ## Supported Brands & Devices
 
-Supports wireless mice, keyboards, headsets, and gamepads from **110+ mainstream brands** (**116 named brand protocols** + 5 ODM platforms + standard HID / Bluetooth / Apple BLE / XInput fallbacks) out of the box (some models have not been hardware-tested yet and may not be detected — feel free to open an Issue):
+Supports wireless mice, keyboards, headsets, and gamepads from **110+ mainstream brands** (**119 named brand protocols** + 5 ODM platforms + standard HID / Bluetooth / Apple BLE / XInput fallbacks) out of the box (some models have not been hardware-tested yet and may not be detected — feel free to open an Issue):
 
 | Brand | Supported Devices & Popular Models |
 |---|---|
@@ -97,6 +97,8 @@ Supports wireless mice, keyboards, headsets, and gamepads from **110+ mainstream
 | **LEOBOG / AULA / WOB / PMO / Akko / MonsGeek** | LEOBOG Hi75C Pro / Hi98 Pro / Hi87 Pro / Hi8 / AMG65 keyboards and GM2 / LB-M1Pro mice; AULA **G9 wireless headset**, **HERO 68 XS magnetic keyboard**, **SC580 / SC900 Pro / Kunlun X5 Ultra / Kunlun L5 Ultra / A7Pro wireless mice**, **X9 Ultra**, **F98Pro V3 / F87 Pro V2** (manual battery refresh for the F87ProV2D 2.4 GHz receiver) / F75 / F87 / F99; WOB Rainy75 / Rainy75 V2 / Zen65 / Rainy S1; **PMO Aurora80 / WAVE 75 / PMO 80 / P75**; Akko / MonsGeek tri-mode keyboards (including FUN60 Pro / **Air 01**) and Akko **V9 Ultra / V9 Dash Pro** mice |
 | **Xiaomi / VALKYRIE / RAWM / CHAOS / EWEADN / Darmoshark / Delux / Inphic / AJAZZ / Dareu / Redragon / ELECOM / Niceboy / Fantech** | **Xiaomi Wireless Mouse 4 Pro**; **VALKYRIE VK75 / VK99 / VK99 Pro keyboards & VK M3 Pro / M3 Lite / M3 / M1 / M2 / M5 / M7 Pro mice**; **RAWM SA-MH01 / MH01 Pro / SH01 / ES21**; **CHAOS M1 / M1 PRO / M2 PRO / M3 PRO**; **EWEADN A5 / A5 Pro / A5 Ultra / Smart875 / X23 Pro / X23 SE / S9 series (2.4G & wired, including the `103D` receiver) / H2**; Darmoshark M3 V2 (8K receiver) / M3 / M3S / M2 / M5 / N3 / N5; **Delux M618XSD / M800 Pro / M900 Pro+**; **Inphic IN10 / In9 Pro / KP 8K / M9 (2.4G)**; AJAZZ **AJ199 / AJ159NL P NearLink** / AJ179 / AK820 / **AK992**; **Dareu A98 / A955 / A950** / A900; Redragon **M690 PRO / K1NG M999** / M991 / M918; **ELECOM BlueLED**; **XIBERIA K03S (2.4G / Esports Edition / Wireless 7.1) / CROCIRIS X7 / X7 Pro Max / Ultra Max / DARKRIM SHADOW / Zebronics**; **Niceboy MW400 / Fantech Raigor III** |
 | **Machenike / ThundeRobot / INCOTT / Attack Shark / Bloody / Royal Kludge & Bytech 916** | Machenike L8 MAX / **L7 Arctic · L7 Mix**, ThundeRobot **ML903 NearLink** / ML9 mini / X7s Pro·Max·Ultra; INCOTT **G23 Pro** / G23 / G24 / Ghero / Zero; Attack Shark X11 / X3 / **X3 Max** / X6 / R1; A4Tech Bloody SG5 Pro 8K; **Royal Kludge (RK R65 / RK987 / R87 Pro V2 (2.4G) / R98Pro V2 / M87)** & Bytech 916 tri-mode keyboards (VGN V98Pro V3 / V87 V2 / V108, GravaStar) |
+| **Oyrein / Scyrox / Rapoo / ATK / VGN** | PONG ZERO, V12L / V12M Ultra / V8s, VT7S Air MAX V2 / VT2S Air MAX V2, ATK 8K M and Falcon 3 Extreme+ mice |
+| **ilovbee / ROSESELSA / Beitong** | B75pro keyboard, FIRST ANGEL earbuds with separate left, right and case readings, and KP40A controller |
 | **TOGAR / HP** | **TOGAR T9 / T9 2.0 / T9-TFT / T9 RGB** keyboards (wired) and the **HP Engineer 1** mouse (2.4G) |
 | **Controllers & Bluetooth Peripherals** | **Leadjoy Xeno Pro (TianJian Pro, 2.4 GHz)**, **Flydigi** Vader 2/3/4/5 Pro · Apex 3/4/5/6 · Direwolf 2/4, **GameSir Super Nova (T4 Nova Pro) / Tarantula Pro (T3 Pro) / Cyclone 2 / Nova 2 Lite / G7 Pro / G7 Pro 8K PC (Nioh 3 Edition)**, **Beitong KP40D / KunPeng**, **Sony PlayStation DualSense / Edge (PS5 USB+BT) & DualShock 4 (PS4 USB+BT+Official Wireless Adapter)**, **NVIDIA SHIELD**, **Amazon Luna**, **SInput (ProGCC etc.)**, Xbox / XInput ecosystem, 8BitDo, Nintendo Switch Pro / Joy-Con, Steam Controller; plus most standard Bluetooth mice, keyboards, and headsets |
 
@@ -111,7 +113,7 @@ See [docs/当前已支持外设清单.md](docs/当前已支持外设清单.md) f
 ### Architecture & Lightweight Design
 
 - **Pure Native Zero-Dependency Stack**: C11 backend protocol engine with Win32 + Direct2D / DirectWrite lightweight software rendering (avoiding persistent D3D11/GPU module loading and unbinding IME from non-input windows); zero Electron / Chromium / WebView2 / .NET / `libstdc++` runtime dependencies.
-- **Tiny Footprint**: `Octans.exe` is only ~**912.5 KiB**, and the standalone CLI `octans-cli.exe` is ~**305 KiB**.
+- **Tiny Footprint**: `Octans.exe` is only ~**919.5 KiB**, and the standalone CLI `octans-cli.exe` is ~**311.5 KiB**.
 - **On-Demand Cleanup & Zero Static Network Imports**: Releases off-screen panel surfaces and trims working set when collapsed; zero static network DLL imports in PE tables (`winhttp.dll` and `bcrypt.dll` are dynamically loaded only during update checks/downloads and immediately unloaded afterward).
 
 ### Repository Layout
@@ -125,7 +127,7 @@ cli/        Standalone headless CLI tool (list --json, test-rule, probe --dump)
 include/    Stable C ABI headers and version definitions
 assets/     Octans brand visual assets and multi-DPI icons
 installer/  Inno Setup script and one-click packaging script
-tests/      Unit tests covering protocol parsing, table lookup, deduplication, ABI and updater behavior (6457 assertions)
+tests/      Unit tests covering protocol parsing, table lookup, deduplication, ABI and updater behavior (7500 assertions)
 ```
 
 ### Build from Source
@@ -133,10 +135,10 @@ tests/      Unit tests covering protocol parsing, table lookup, deduplication, A
 Requires Windows 10/11 and the LLVM-MinGW (UCRT) toolchain (plus Inno Setup 6 for packaging):
 
 ```powershell
-# Build CLI, run all 6457 unit test assertions, and build build\Octans.exe
+# Build CLI, run all 7500 unit test assertions, and build build\Octans.exe
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-# Build and package the Windows installer (outputs dist\Octans-Setup-v2.1.17.exe)
+# Build and package the Windows installer (outputs dist\Octans-Setup-v2.1.18.exe)
 powershell -ExecutionPolicy Bypass -File .\installer\package.ps1
 
 # Build and launch the hardware-free UI preview demo

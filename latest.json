@@ -1,9 +1,9 @@
 {
-  "version": "2.1.17",
-  "notes": "Octans v2.1.17 修复任务栏形态下胶囊被压到任务栏下方偶发消失的问题，大幅优化任务栏 UIA 探测与内存回收（稳态私有工作集回落至 ~2 MB），修复 VXE R1 系列 2.4G 与有线连接识别翻转及双模拆卡问题，并将开机自启升级为用户级计划任务、取消冷启动 3 秒死等，大幅加快开机出现速度。",
-  "sha256": "39A853A274503D5D8210ADE89A294F608B33286CF34392D339672AA7057912B0",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.17/Octans-Setup-v2.1.17.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.17/Octans-Setup-v2.1.17.exe",
+  "version": "2.1.18",
+  "notes": "Octans v2.1.18 新增 8 款鼠标及 ilovbee B75pro、北通鲲鹏 40 KP40A、弱水时砂浩天使的电量支持。改善多款设备的电量、休眠及开机识别，修复任务栏重新扫描后的面板定位和负间距居中问题。图文间距最低可调至 −6，减少任务栏与托盘重绘及内存占用。",
+  "sha256": "7EE4A111C2F97AA26E565A81F1E302C2543EF47367389EEC41E976D02401DEA5",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.18/Octans-Setup-v2.1.18.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.18/Octans-Setup-v2.1.18.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }
