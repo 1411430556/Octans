@@ -36,6 +36,8 @@ int TrayFindDeviceIndexForUid(UINT tray_uid);
 
 /* Drop cached Direct2D/DirectWrite factories when resident idle in tray (recreated lazily on next icon change). */
 void TrayReleaseRenderCache();
+// Tray icons and taskbar surfaces are drawn on the same UI thread.
+HRESULT CreateTrayRenderTarget(const D2D1_RENDER_TARGET_PROPERTIES &props, ID2D1DCRenderTarget **out);
 
 /* Show a Windows native system warning notification (prefers device's pinned tray slot, else Slot 0). */
 void TrayShowWarningBalloon(const char *preferred_device_id, const wchar_t *title, const wchar_t *body);

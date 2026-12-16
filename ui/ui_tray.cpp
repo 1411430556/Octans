@@ -127,6 +127,11 @@ static bool EnsureTrayFactories(bool needs_digits) {
     return true;
 }
 
+HRESULT CreateTrayRenderTarget(const D2D1_RENDER_TARGET_PROPERTIES &props, ID2D1DCRenderTarget **out) {
+    if (!g_tray.d2d_factory && !EnsureTrayFactories(false)) return E_FAIL;
+    return g_tray.d2d_factory->CreateDCRenderTarget(&props, out);
+}
+
 /* Convert Direct2D premultiplied BGRA pixels -> Win32 HICON straight (un-premultiplied) BGRA.
  * Prevents Explorer's Shell_NotifyIconW from turning semi-transparent light colors into dark grey! */
 static void UnpremultiplyBgra(void *bits, int w, int h) {
@@ -156,7 +161,8 @@ static HICON RenderTrayIcon(
     float tray_scale,
     int icon_px,
     bool tb_dark,
-    int samples = 1
+    int samples = 1,
+    CapsuleInk *ink = nullptr
 ) {
     const bool needs_digits = dev && (style == TRAY_STYLE_PULSAR || style == TRAY_STYLE_QUASAR);
     if (!EnsureTrayFactories(needs_digits)) return nullptr;
@@ -202,7 +208,7 @@ static HICON RenderTrayIcon(
     rt_props.minLevel = D2D1_FEATURE_LEVEL_DEFAULT;
 
     ComPtr<ID2D1DCRenderTarget> rt;
-    HRESULT hr = g_tray.d2d_factory->CreateDCRenderTarget(&rt_props, rt.Put());
+    HRESULT hr = CreateTrayRenderTarget(rt_props, rt.Put());
     if (SUCCEEDED(hr)) {
         RECT rc = { 0, 0, icon_px, icon_px };
         hr = rt->BindDC(mem_dc, &rc);
@@ -841,6 +847,7 @@ static HICON RenderTrayIcon(
         }
         DeleteObject(color_bmp);
         color_bmp = reduced;
+        bits = small;
         icon_px = out;
     } else {
         UnpremultiplyBgra(bits, icon_px, icon_px);
@@ -852,13 +859,26 @@ static HICON RenderTrayIcon(
     ii.hbmMask = mask_bmp;
     ii.hbmColor = color_bmp;
     HICON icon = CreateIconIndirect(&ii);
+    if (icon && ink) {
+        // Measure once while the final DIB is available. Ignore faint antialiasing.
+        int left = icon_px, right = 0;
+        const auto *alpha = static_cast<const BYTE *>(bits) + 3;
+        for (int y = 0; y < icon_px; ++y) {
+            for (int x = 0; x < icon_px; ++x) {
+                if (alpha[4 * (y * icon_px + x)] < 16) continue;
+                if (x < left) left = x;
+                if (x >= right) right = x + 1;
+            }
+        }
+        *ink = left < right ? CapsuleInk{left, right} : CapsuleInk{0, icon_px};
+    }
 
     if (mask_bmp) DeleteObject(mask_bmp);
     DeleteObject(color_bmp);
     return icon;
 }
 
-HICON RenderCapsuleIcon(const char *id, int px, bool dark) {
+HICON RenderCapsuleIcon(const char *id, int px, bool dark, CapsuleInk &ink) {
     const auto &st = GetState();
     const octans_device_view_t *dev = nullptr;
     for (size_t i = 0; i < st.device_count; ++i) {
@@ -867,7 +887,7 @@ HICON RenderCapsuleIcon(const char *id, int px, bool dark) {
     if (id[0] && !dev) return nullptr;
     const int samples = px <= 42 ? 3 : px <= 64 ? 2 : 1;
     return RenderTrayIcon(dev, dev ? GetEffectiveDeviceStyle(st, id) : st.tray_style,
-                          dev ? GetEffectiveDeviceScale(st, id) : st.tray_scale, px * samples, dark, samples);
+                          dev ? GetEffectiveDeviceScale(st, id) : st.tray_scale, px * samples, dark, samples, &ink);
 }
 
 static void FormatSingleDeviceLine(const octans_device_view_t &d, wchar_t *line, size_t cap, bool prefix_newline) {
@@ -988,6 +1008,9 @@ static bool EnsureTraySlotIcon(
 
     if (icon_dirty) {
         HICON new_icon = RenderTrayIcon(dev, style, tray_scale, icon_px, tb_dark);
+        // Tray-only mode has no capsule idle timer. Coalesce actual icon changes,
+        // never unchanged background polls. The host checks for visible dialogs.
+        if (!IsTaskbarBatteryActive() && !GetState().modal_open) ScheduleIdleCleanup();
         if (new_icon) {
             if (slot.hicon) DestroyIcon(slot.hicon);
             slot.hicon = new_icon;

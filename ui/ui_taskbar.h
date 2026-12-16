@@ -6,7 +6,8 @@
 namespace octans_ui {
 
 bool SystemTaskbarDarkMode();
-HICON RenderCapsuleIcon(const char *id, int px, bool dark);
+struct CapsuleInk { int left, right; }; // Visible pixel columns [left, right).
+HICON RenderCapsuleIcon(const char *id, int px, bool dark, CapsuleInk &ink);
 
 struct TaskbarBatteryView {
     HICON icon;

@@ -325,7 +325,7 @@ enum CapsuleAnchor : uint8_t {
     ANCHOR_AUTO, ANCHOR_CUSTOM, ANCHOR_FIRST, ANCHOR_BEFORE_APPS, ANCHOR_AFTER_APPS, ANCHOR_LAST
 };
 
-constexpr int kMinCapsuleGap = -5;
+constexpr int kMinCapsuleGap = -6;
 constexpr int kDefaultCapsuleGap = 2;
 constexpr int kMaxCapsuleGap = 12;
 

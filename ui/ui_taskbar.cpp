@@ -24,7 +24,7 @@ struct BatteryCapsule {
     DisplayPrefs prefs;
     int rendered_px = 0;
     bool rendered_dark = false;
-    bool wide_icon = false;
+    CapsuleInk ink = {};
     HICON source = nullptr;
     HICON icon = nullptr;
     int percent = -1;
@@ -262,7 +262,6 @@ struct TaskbarWidget {
     ULONGLONG last_cleanup_ms = 0;
     RECT tray_rect = {};
 
-    ComPtr<ID2D1Factory> factory;
     ComPtr<IDWriteFactory> dwrite;
     ComPtr<IDWriteTextFormat> text, bold;
     ComPtr<IDWriteTextFormat> tip_fmt;
@@ -431,6 +430,8 @@ static bool ReadTaskbarControls(ComPtr<IUIAutomation> &automation, HWND taskbar,
         FAILED(cache->AddProperty(UIA_IsOffscreenPropertyId))) {
         return false;
     }
+    // Only cached properties are read below. Older providers can retain the default mode.
+    cache->put_AutomationElementMode(AutomationElementMode_None);
     // Use the existing batched query. Never issue another live UIA call per button.
     using FreeString = void (WINAPI *)(BSTR);
     const auto release = reinterpret_cast<FreeString>(
@@ -733,17 +734,25 @@ static void SetHostRefreshTimer(TaskbarWidget &widget, bool enable) {
     }
 }
 
-static bool EnsureRenderResources(TaskbarWidget &widget) {
+static bool EnsureRenderResources(TaskbarWidget &widget, bool tooltip = false) {
     widget.cleanup_pending = true;
-    if (!widget.factory && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,
-        __uuidof(ID2D1Factory), nullptr, widget.factory.PutVoid()))) return false;
+    bool regular = false, bold = false;
+    if (!tooltip) {
+        for (size_t i = 0; i < widget.count; ++i) {
+            const auto &item = widget.items[i];
+            if (item.is_logo || !item.prefs.capsule_numbers || IsRectEmpty(&item.cell)) continue;
+            if (item.prefs.capsule_bold) bold = true;
+            else regular = true;
+        }
+        if (!regular && !bold) return true;
+    }
     if (!widget.dwrite && FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
         reinterpret_cast<IUnknown **>(widget.dwrite.Put())))) return false;
-    if (!widget.text && !CreateOctansTextFormat(widget.dwrite.Get(), DWRITE_FONT_WEIGHT_REGULAR, 12.0f,
+    if (regular && !widget.text && !CreateOctansTextFormat(widget.dwrite.Get(), DWRITE_FONT_WEIGHT_REGULAR, 12.0f,
             DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_FONT_STRETCH_NORMAL, false, widget.text)) return false;
-    if (!widget.bold && !CreateOctansTextFormat(widget.dwrite.Get(), DWRITE_FONT_WEIGHT_SEMI_BOLD, 12.f,
+    if (bold && !widget.bold && !CreateOctansTextFormat(widget.dwrite.Get(), DWRITE_FONT_WEIGHT_SEMI_BOLD, 12.f,
             DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_FONT_STRETCH_NORMAL, false, widget.bold)) return false;
-    if (!widget.tip_fmt) {
+    if (tooltip && !widget.tip_fmt) {
         if (CreateOctansTextFormat(widget.dwrite.Get(), DWRITE_FONT_WEIGHT_REGULAR, 11.8f,
                 DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_FONT_STRETCH_NORMAL, false, widget.tip_fmt)) {
             widget.tip_fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
@@ -798,7 +807,7 @@ static void ShowCapsuleTooltip(TaskbarWidget &widget, int idx) {
     }
     const wchar_t *tip_txt = widget.items[idx].tooltip;
     if (!tip_txt[0]) tip_txt = L"Octans";
-    if (!EnsureRenderResources(widget) || !widget.tip_fmt || !EnsureTooltipWindow(widget)) return;
+    if (!EnsureRenderResources(widget, true) || !widget.tip_fmt || !EnsureTooltipWindow(widget)) return;
 
     UINT dpi = widget.dpi >= 72 ? widget.dpi : 96;
     float scale = static_cast<float>(dpi) / 96.0f;
@@ -843,7 +852,7 @@ static void ShowCapsuleTooltip(TaskbarWidget &widget, int idx) {
     ComPtr<ID2D1DCRenderTarget> target;
     ComPtr<ID2D1SolidColorBrush> brush;
     bool ok = false;
-    if (SUCCEEDED(widget.factory->CreateDCRenderTarget(&props, target.Put())) &&
+    if (SUCCEEDED(CreateTrayRenderTarget(props, target.Put())) &&
         SUCCEEDED(target->BindDC(dc, &surface)) &&
         SUCCEEDED(target->CreateSolidColorBrush(HexColor(0xFFFFFF), brush.Put()))) {
         bool dk = DeviceDark(widget.items[idx].device_id);
@@ -971,7 +980,7 @@ static constexpr int CapsuleLength(bool digits, bool vertical, int gap) {
 }
 static_assert(CapsuleLength(true, false, kDefaultCapsuleGap) == 68 &&
               CapsuleLength(true, true, kDefaultCapsuleGap) == 39 &&
-              CapsuleLength(true, false, kMinCapsuleGap) == 61 &&
+              CapsuleLength(true, false, kMinCapsuleGap) == 60 &&
               CapsuleLength(true, true, kMinCapsuleGap) == CapsuleLength(true, true, 0) &&
               CapsuleLength(false, false, kMaxCapsuleGap) == 30 &&
               CapsuleLength(true, false, kMaxCapsuleGap) - CapsuleLength(true, false, 0) == kMaxCapsuleGap);
@@ -996,6 +1005,7 @@ static TaskbarGaps FreeSpace(const TaskbarWidget &w) {
 
 static void EndMotion(TaskbarWidget &w) {
     if (w.motion_start && w.window) KillTimer(w.window, kTimerPlacement);
+    if (w.moving_opacity != 255) w.dirty = true;
     w.motion_start = 0;
     w.moving_opacity = 255;
     w.preset_changed = false;
@@ -1105,7 +1115,12 @@ static RECT PlaceCapsules(TaskbarWidget &w, bool vertical, UINT dpi, LONG thickn
         }
     }
     for (size_t i = 0; i < w.count; ++i) {
-        if (!EqualRect(&cells[i], &w.items[i].cell)) w.dirty = true;
+        // The layered window retains its pixels when the entire group moves.
+        // Compare each cell in local coordinates, including visibility changes.
+        RECT translated = w.items[i].cell;
+        if (!IsRectEmpty(&translated))
+            OffsetRect(&translated, bounds.left - w.bounds.left, bounds.top - w.bounds.top);
+        if (!EqualRect(&cells[i], &translated)) w.dirty = true;
         w.items[i].cell = cells[i];
     }
     return bounds;
@@ -1130,6 +1145,15 @@ static bool CapsuleDark(const TaskbarWidget &w, const BatteryCapsule &item) {
 static bool ContentDark(const TaskbarWidget &w, const BatteryCapsule &item) {
     return Transparency(w, item) >= 50 ? w.ink_dark : CapsuleDark(w, item);
 }
+
+// A negative gap consumes the unused space in the 39 DIP label box. Keep
+// the visible pair centered without changing the hit area as the battery drains.
+static constexpr float CompactMargin(float width, float icon, float text, int gap) {
+    const float space = std::max(1.f, (39.f - text) * .5f + gap);
+    return (width - icon - space - text) * .5f;
+}
+static_assert(CompactMargin(60, 17, 30, -6) == 6.f &&
+              CompactMargin(60, 17, 23, -6) == 9.f);
 
 static bool DrawWidget(TaskbarWidget &widget, const RECT &bounds, int icon_px,
                        size_t visible, UINT dpi, bool vertical) {
@@ -1158,18 +1182,29 @@ static bool DrawWidget(TaskbarWidget &widget, const RECT &bounds, int icon_px,
     RECT surface = { 0, 0, size.cx, size.cy };
     ComPtr<ID2D1DCRenderTarget> target;
     ComPtr<ID2D1SolidColorBrush> brush;
-    if (SUCCEEDED(widget.factory->CreateDCRenderTarget(&props, target.Put())) &&
+    if (SUCCEEDED(CreateTrayRenderTarget(props, target.Put())) &&
         SUCCEEDED(target->BindDC(dc, &surface)) &&
         SUCCEEDED(target->CreateSolidColorBrush(HexColor(0xFFFFFF), brush.Put()))) {
         const float to_dip = 96.0f / static_cast<float>(dpi);
+        int icon_left[MAX_DEVICES] = {};
         target->BeginDraw();
         target->Clear(MakeColor(0, 0, 0, 0));
         target->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         for (size_t i = 0; i < visible; ++i) {
-            const BatteryCapsule &item = widget.items[i];
+            BatteryCapsule &item = widget.items[i];
             bool hovered = (static_cast<int>(i) == widget.hover_index);
             if (IsRectEmpty(&item.cell)) continue;
+            const bool ink_dark = ContentDark(widget, item);
+            if (item.rendered_px != icon_px || item.rendered_dark != ink_dark) {
+                HICON sharp = RenderCapsuleIcon(item.device_id, icon_px, ink_dark, item.ink);
+                if (sharp) {
+                    if (item.icon) DestroyIcon(item.icon);
+                    item.icon = sharp;
+                    item.rendered_px = icon_px;
+                    item.rendered_dark = ink_dark;
+                }
+            }
             const bool dark = CapsuleDark(widget, item);
             const float alpha = (100 - Transparency(widget, item)) * 0.01f;
             const auto fill_idle = HexColor(dark ? 0x303034 : 0xF7F7F9, alpha);
@@ -1201,33 +1236,38 @@ static bool DrawWidget(TaskbarWidget &widget, const RECT &bounds, int icon_px,
                 wchar_t value[12] = L"--";
                 if (item.percent >= 0) _snwprintf(value, ARRAYSIZE(value) - 1, L"%d%%", item.percent);
                 brush->SetColor(palette.text_primary);
-                const int offset = GapOffset(vertical, GapFor(widget, item));
+                const int gap = GapFor(widget, item);
+                const int offset = GapOffset(vertical, gap);
+                icon_left[i] = MulDiv(6, dpi, 96);
+                auto *format = item.prefs.capsule_bold ? widget.bold.Get() : widget.text.Get();
+                const UINT32 length = static_cast<UINT32>(wcslen(value));
+                if (!vertical && gap < 0 && item.icon) {
+                    ComPtr<IDWriteTextLayout> layout;
+                    DWRITE_OVERHANG_METRICS ink = {};
+                    if (SUCCEEDED(widget.dwrite->CreateTextLayout(value, length, format, 39.f, height, layout.Put())) &&
+                        SUCCEEDED(layout->GetOverhangMetrics(&ink))) {
+                        const auto edges = item.rendered_px == icon_px ? item.ink : CapsuleInk{0, icon_px};
+                        const float label = 39.f + ink.left + ink.right;
+                        const float margin = CompactMargin(width, (edges.right - edges.left) * to_dip, label, gap);
+                        icon_left[i] = lroundf(margin / to_dip) - edges.left;
+                        target->DrawTextLayout(MakePt(x + width - margin - 39.f - ink.right, y),
+                                               layout.Get(), brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                        continue;
+                    }
+                }
                 D2D1_RECT_F text_bounds = vertical ? MakeRect(x, y + 20 + offset, x + width, y + height - 1)
                     : MakeRect(x + (item.icon ? 25.0f + offset : 0.0f), y, x + width - 4, y + height);
-                target->DrawText(value, static_cast<UINT32>(wcslen(value)), item.prefs.capsule_bold ? widget.bold.Get() : widget.text.Get(), text_bounds, brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                target->DrawText(value, length, format, text_bounds, brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
         }
         if (SUCCEEDED(target->EndDraw())) {
             for (size_t i = 0; i < visible; ++i) {
                 BatteryCapsule &item = widget.items[i];
                 if (IsRectEmpty(&item.cell)) continue;
-                const bool ink_dark = ContentDark(widget, item);
-                if (item.rendered_px != icon_px || item.rendered_dark != ink_dark) {
-                    HICON sharp = RenderCapsuleIcon(item.device_id, icon_px, ink_dark);
-                    if (sharp) {
-                        if (item.icon) DestroyIcon(item.icon);
-                        item.icon = sharp;
-                        item.rendered_px = icon_px;
-                        item.rendered_dark = ink_dark;
-                    }
-                }
                 HICON icon = item.icon;
                 if (!icon) continue;
                 const bool digits = !item.is_logo && item.prefs.capsule_numbers;
-                // Full-width icons need a little clearance from the leading 1 in 100%.
-                int inset = 6;
-                if (digits && !vertical && item.wide_icon) inset += std::min(0, GapFor(widget, item)) / 2;
-                int x = item.cell.left - bounds.left + (digits && !vertical ? MulDiv(inset, dpi, 96)
+                int x = item.cell.left - bounds.left + (digits && !vertical ? icon_left[i]
                     : (item.cell.right - item.cell.left - icon_px) / 2);
                 int y = item.cell.top - bounds.top + (digits && vertical ? MulDiv(3, dpi, 96)
                     : (item.cell.bottom - item.cell.top - icon_px) / 2);
@@ -1610,11 +1650,14 @@ static void RefreshWidget(TaskbarWidget &widget, bool notify_availability_change
     }
     size_t visible = widget.count;
     int icon_px = MulDiv(17, dpi, 96);
-    bool layout_changed = (widget.dirty || widget.dpi != dpi || widget.vertical != vertical ||
-                           widget.visible != visible ||
-                           !EqualRect(&widget.bounds, &bounds));
+    const bool repaint = widget.dirty || !widget.has_layout || widget.dpi != dpi ||
+                         widget.vertical != vertical || widget.visible != visible ||
+                         widget.motion_start || restoring;
+    const bool layout_changed = repaint || !EqualRect(&widget.bounds, &bounds);
     if (layout_changed) {
-        if (!DrawWidget(widget, bounds, icon_px, visible, dpi, vertical)) {
+        const bool moved = !repaint && SetWindowPos(widget.window, nullptr, bounds.left, bounds.top, 0, 0,
+            SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+        if (!moved && !DrawWidget(widget, bounds, icon_px, visible, dpi, vertical)) {
             HideUnavailableWidget(widget, prev_available, notify_availability_change);
             return;
         }
@@ -1654,6 +1697,16 @@ static void RedrawWidgetNow(TaskbarWidget &widget) {
     DrawWidget(widget, widget.bounds,
                widget.icon_px, widget.visible, widget.dpi, widget.vertical);
     widget.dirty = false;
+}
+
+static void SetCapsuleHover(TaskbarWidget &widget, int index) {
+    const int old = widget.hover_index;
+    widget.hover_index = index;
+    // Fully transparent backgrounds keep their hit area but have no hover fill or border.
+    auto paints = [&](int i) {
+        return i >= 0 && static_cast<size_t>(i) < widget.count && Transparency(widget, widget.items[i]) < 100;
+    };
+    if (paints(old) || paints(index)) RedrawWidgetNow(widget);
 }
 
 static LRESULT CALLBACK WidgetWindowProc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1717,7 +1770,6 @@ static LRESULT CALLBACK WidgetWindowProc(HWND window, UINT msg, WPARAM wp, LPARA
                     widget.tip_fmt.Reset();
                     widget.text.Reset(); widget.bold.Reset();
                     widget.dwrite.Reset();
-                    widget.factory.Reset();
                     ActionTaskbarAvailabilityChanged();
                 }
             }
@@ -1742,9 +1794,8 @@ static LRESULT CALLBACK WidgetWindowProc(HWND window, UINT msg, WPARAM wp, LPARA
             int y = static_cast<short>(HIWORD(lp));
             int idx = HitCapsule(widget, x, y);
             if (idx != widget.hover_index) {
-                widget.hover_index = idx;
+                SetCapsuleHover(widget, idx);
                 SetCursor(LoadCursorW(nullptr, (idx >= 0) ? IDC_HAND : IDC_ARROW));
-                RedrawWidgetNow(widget);
                 if (idx < 0 || GetState().modal_open) {
                     HideCapsuleTooltip(widget);
                 } else if (widget.tip_visible) {
@@ -1762,8 +1813,7 @@ static LRESULT CALLBACK WidgetWindowProc(HWND window, UINT msg, WPARAM wp, LPARA
             widget.rpressed_index = -1;
             HideCapsuleTooltip(widget);
             if (widget.hover_index != -1) {
-                widget.hover_index = -1;
-                RedrawWidgetNow(widget);
+                SetCapsuleHover(widget, -1);
             }
             return 0;
 
@@ -2039,7 +2089,6 @@ static void ShutdownWidget(TaskbarWidget &widget) {
     widget.tip_fmt.Reset();
     widget.text.Reset(); widget.bold.Reset();
     widget.dwrite.Reset();
-    widget.factory.Reset();
 }
 
 bool TaskbarShowsDevice(const char *id) {
@@ -2134,12 +2183,9 @@ static bool SyncWidget(TaskbarWidget &widget, const wchar_t *display,
             percent = device.power_state == OCTANS_PWR_OFFLINE ? -1 : device.battery_percent;
             dev_id = device.id;
         }
-        const bool wide = !is_logo && (items[i].device->kind != OCTANS_DEV_MOUSE ||
-                                       GetEffectiveDeviceStyle(st, dev_id) != TRAY_STYLE_OCTANS);
-        if (item.is_logo != is_logo || item.percent != percent || item.wide_icon != wide) {
+        if (item.is_logo != is_logo || item.percent != percent) {
             changed = true;
         }
-        item.wide_icon = wide;
         const auto p = DisplayFor(dev_id);
         const auto &old = item.prefs;
         if (!strcmp(item.device_id, dev_id) && old.capsule_anchor != p.capsule_anchor)
@@ -2282,7 +2328,6 @@ bool TaskbarReleaseIdleResources(bool settled) {
         w->text.Reset();
         w->bold.Reset();
         w->dwrite.Reset();
-        w->factory.Reset();
     }
     return true;
 }
