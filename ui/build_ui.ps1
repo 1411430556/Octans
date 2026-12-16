@@ -136,6 +136,7 @@ $LibSources = @(
     "ui_updater.cpp",
     "ui_about_dlg.cpp",
     "ui_feedback_dlg.cpp",
+    "ui_diagnostics.cpp",
     "ui_agent_dlg.cpp",
     "ui_feedback_send.cpp",
     "ui_settings_dlg.cpp",
@@ -189,6 +190,7 @@ $SysLibs = @(
     "-lole32",
     "-ladvapi32",
     "-lwinmm",
+    "-lhid",
     "-luuid"
 )
 
