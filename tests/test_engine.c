@@ -12533,6 +12533,7 @@ static void test_isolated_receivers(void) {
             report[0] = 7;
             report[7] = wired ? 2 : 1;
             ASSERT_TRUE(!octans_parse_rapoo_v2_push(report, 8, &vt[k]));
+            if (k >= 3) ASSERT_TRUE(!octans_parse_rapoo_v2_push(report, 18, &vt[k]));
             ASSERT_TRUE(octans_parse_rapoo_v2_push(report, 19, &vt[k]));
             ASSERT_EQ_INT(100, vt[k].battery_percent);
             ASSERT_EQ_INT(wired ? OCTANS_CONN_WIRED : OCTANS_CONN_DONGLE_24G, vt[k].conn);
@@ -12541,7 +12542,7 @@ static void test_isolated_receivers(void) {
         info.input_len = 8;
         ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&info));
         info.input_len = 64;
-        ASSERT_EQ_INT(VAR_RAPOO_MOUSE_R7, first_matching_variant_two_pass(&info));
+        ASSERT_EQ_INT(k < 3 ? VAR_RAPOO_MOUSE_R7 : -1, first_matching_variant_two_pass(&info));
         info.input_len = 19;
         info.usage = 14;
         ASSERT_EQ_INT(-1, first_matching_variant_two_pass(&info));
@@ -12649,6 +12650,8 @@ static void test_oyrein_pong_zero(void) {
         octans_proto_build_oyrein(wired, request);
         expected[3] = wired ? 0 : 2;
         ASSERT_TRUE(!memcmp(request, expected, sizeof(request)));
+        reply[3] = wired ? 2 : 0;
+        ASSERT_TRUE(!octans_proto_parse_oyrein(reply, sizeof(reply), &pair[wired]));
         reply[3] = expected[3];
         reply[7] = (uint8_t)wired;
         ASSERT_TRUE(octans_proto_parse_oyrein(reply + wired, sizeof(reply) - wired, &pair[wired]));
@@ -12685,6 +12688,8 @@ static void test_oyrein_pong_zero(void) {
     reading.conn = OCTANS_CONN_WIRED;
     ASSERT_TRUE(!octans_proto_parse_oyrein(reply, 65, &reading));
     reading.conn = OCTANS_CONN_DONGLE_24G;
+    ASSERT_TRUE(!octans_proto_parse_oyrein(reply, 65, &reading));
+    reply[3] = 2;
     ASSERT_TRUE(octans_proto_parse_oyrein(reply, 65, &reading));
     ASSERT_TRUE(reading.offline && !reading.valid && reading.battery_percent < 0);
     uint8_t sleeping[65] = {0, 0xA4, 0, 2, 2, 0, 0x83, 0, 0};
@@ -12793,6 +12798,13 @@ static void test_falcon_3_receiver(void) {
     frame[1] = 2;
     frame[2] = 0x25;
     frame[3] = 0x5F;
+    ASSERT_TRUE(!octans_proto_parse_vgn_ldms(frame, 64, &r));
+    r.vid = 0x391Du;
+    r.pid = 0x1A29u;
+    ASSERT_TRUE(!octans_proto_parse_vgn_ldms(frame, 63, &r));
+    frame[0] = 0xA0;
+    ASSERT_TRUE(!octans_proto_parse_vgn_ldms(frame, 64, &r));
+    frame[0] = 0xA1;
     ASSERT_TRUE(!octans_proto_parse_vgn_ldms(frame, 3, &r));
     ASSERT_TRUE(octans_proto_parse_vgn_ldms(frame, 64, &r));
     ASSERT_EQ_INT(95, r.battery_percent);

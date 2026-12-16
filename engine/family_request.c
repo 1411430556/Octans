@@ -287,6 +287,9 @@ int octans_proto_parse_oyrein(const uint8_t *buf, size_t len, octans_proto_readi
     }
     if (len != 64u || buf[1] != 0u || buf[3] != 0x02u || buf[4] != 0u ||
         buf[5] != 0x83u || buf[6] > 1u || buf[7] > 100u) return 0;
+    if ((buf[2] != 0u && buf[2] != 2u) ||
+        (out->conn == OCTANS_CONN_WIRED && buf[2] != 0u) ||
+        (out->conn == OCTANS_CONN_DONGLE_24G && buf[2] != 2u)) return 0;
     if (buf[0] == 0xA4u && buf[2] == 2u && !buf[6] && !buf[7] &&
         out->conn == OCTANS_CONN_DONGLE_24G) {
         out->asleep = 1;
@@ -1250,8 +1253,14 @@ void octans_proto_build_rapoo_gen1_ba(uint8_t out33[33]) {
 
 /* Windows includes the report ID. A receiver and its USB cable have distinct
  * PIDs even if their status frames report identical wireless link bits. */
+static int rapoo_push_length(uint16_t pid, size_t len) {
+    if (pid == 0x1B0Fu || pid == 0x4B0Fu || pid == 0x1B13u || pid == 0x4B13u) return len == 19u;
+    return len >= 9u && len <= 128u;
+}
+
 int octans_parse_rapoo_v2_push(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
-    if (!buf || !out || len < 9u || buf[0] != 7u || !octans_rapoo_v2_push(out->vid, out->pid)) return 0;
+    if (!buf || !out || !rapoo_push_length(out->pid, len) ||
+        buf[0] != 7u || !octans_rapoo_v2_push(out->vid, out->pid)) return 0;
     if (!octans_proto_parse_rapoo(buf, len, VAR_RAPOO_MOUSE_R7, out)) return 0;
     out->conn = (out->pid == 0x465Bu || out->pid == 0x4B0Fu || out->pid == 0x4B13u)
                 ? OCTANS_CONN_WIRED : OCTANS_CONN_DONGLE_24G;
@@ -4903,9 +4912,12 @@ int octans_proto_parse_vgn_kc2_battery(const uint8_t *buf, size_t len, octans_pr
     return 1;
 }
 
-static const uint8_t *vgn_ldms_payload(const uint8_t *buf, size_t len) {
+static const uint8_t *vgn_ldms_payload(const uint8_t *buf, size_t len, const octans_proto_reading_t *out) {
     if (!buf || len < 3u) return NULL;
-    if (buf[0] == 0xA0u || buf[0] == 0xA1u) {
+    if (out->vid == 0x391Du && out->pid == 0x1A29u) {
+        if (len != 64u || buf[0] != 0xA1u) return NULL;
+        ++buf;
+    } else if (buf[0] == 0xA0u) {
         if (len < 4u) return NULL;
         ++buf;
     }
@@ -4914,7 +4926,7 @@ static const uint8_t *vgn_ldms_payload(const uint8_t *buf, size_t len) {
 
 int octans_proto_parse_vgn_ldms(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
     if (!buf || !out || len < 3u) return 0;
-    const uint8_t *d = vgn_ldms_payload(buf, len);
+    const uint8_t *d = vgn_ldms_payload(buf, len, out);
     if (!d || d[1] != 0x25u || d[2] == 0u || d[2] > 100u) return 0;
     out->battery_percent = (int8_t)d[2];
     out->power_state = OCTANS_PWR_DISCHARGING;
@@ -6449,7 +6461,7 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
          info->input_len != 17u || info->output_len != 17u)) return 0;
     if (octans_rapoo_v2_push(info->vid, info->pid) &&
         (e->variant != VAR_RAPOO_MOUSE_R7 || info->is_bluetooth || info->is_system_exclusive ||
-         info->usage_page != 0xFF00u || info->usage != 2u || info->input_len < 9u || info->input_len > 128u)) return 0;
+         info->usage_page != 0xFF00u || info->usage != 2u || !rapoo_push_length(info->pid, info->input_len))) return 0;
     if (e->variant == VAR_SCYROX_CARD || e->variant == VAR_ATK_COMPX_8K ||
         e->variant == VAR_INDEP_VGN_KC2 || (e->variant == VAR_INDEP_VGN_LDMS && pid == 0x1A29u)) {
         uint16_t size = e->variant == VAR_ATK_COMPX_8K ? 17u : 64u;
@@ -10916,7 +10928,7 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                     for (int t = 0; t < 4; ++t) {
                         int n = octans_hid_read_input(&dev, resp, sizeof(resp), 120u);
                         if (n <= 0) break;
-                        const uint8_t *d = vgn_ldms_payload(resp, (size_t)n);
+                        const uint8_t *d = vgn_ldms_payload(resp, (size_t)n, out);
                         if (d && d[1] == 0xB4u) {
                             if (d[2] == 1u) out->power_state = OCTANS_PWR_CHARGING;
                             break;

@@ -575,8 +575,14 @@ static void apply_readings(octans_merge_state_t *m,
 
     const octans_proto_reading_t *vgn_battery = NULL;
     int vgn_radio_online = 0;
+    unsigned vxe_radios = 0, vxe_wired = 0;
     for (size_t i = 0; i < count; ++i) {
         const octans_proto_reading_t *r = &readings[i];
+        if (r->valid && !r->asleep && !r->offline) {
+            int role = octans_vxe_compx_role(r->vid, r->pid);
+            if (role > 0) vxe_radios |= 1u << role;
+            if (role < 0) vxe_wired |= 1u << -role;
+        }
         octans_conn_kind_t conn = vgn_f1_v2_se_conn(r);
         if (conn == OCTANS_CONN_UNKNOWN || r->asleep || r->offline || (!r->valid && !r->link_online)) continue;
         if (conn == OCTANS_CONN_DONGLE_24G) vgn_radio_online = 1;
@@ -587,10 +593,14 @@ static void apply_readings(octans_merge_state_t *m,
 
     /* Establish the VXE receiver's existing pin/alias key before a simultaneous
      * USB reading supplies the battery, regardless of HID enumeration order. */
-    for (int pass = 0; pass < 2; ++pass)
+    unsigned paired = vxe_radios & vxe_wired;
+    for (int pass = 0; pass <= (paired != 0); ++pass)
     for (size_t i = 0; i < count; ++i) {
         const octans_proto_reading_t *r = &readings[i];
-        if ((octans_vxe_compx_role(r->vid, r->pid) < 0) != (pass == 1)) continue;
+        if (paired) {
+            int role = octans_vxe_compx_role(r->vid, r->pid);
+            if ((role < 0 && (paired & (1u << -role))) != pass) continue;
+        }
         if (!r->valid && !r->asleep && !r->offline && !r->link_online) continue;
 
         char key[64];
