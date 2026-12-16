@@ -2323,6 +2323,8 @@ void PanelShow(int anchor_x, int anchor_y, bool toggle_if_visible,
     g_panel.dock_t = 1.f;
     g_panel.tray_uid = tray_uid;
     g_panel.from_taskbar = taskbar_device != nullptr;
+    // A startup scan can predate the panel. A previous manual refresh belongs to its old anchor.
+    g_panel.scan_pending = GetState().scan_phase != SCAN_IDLE;
     snprintf(g_panel.taskbar_device, sizeof(g_panel.taskbar_device), "%s", taskbar_device ? taskbar_device : "");
     ComputeTargetPosition(anchor_x, anchor_y);
     g_panel.theme_blend = g_panel.theme_blend_target = GetState().is_dark ? 1.0f : 0.0f;
@@ -2585,7 +2587,8 @@ void PanelOnUpdateStateChanged() {
     }
 }
 
-void PanelTriggerRefreshSpin() {
+void PanelTriggerRefreshSpin(bool manual) {
+    if (manual && g_panel.from_taskbar && PanelIsVisible()) g_panel.scan_pending = true;
     g_panel.refresh_spinning = true;
     g_panel.refresh_spin_deg = 0.0f;
     if (PanelIsVisible()) {
@@ -2594,6 +2597,10 @@ void PanelTriggerRefreshSpin() {
 }
 
 void PanelOnRefreshCompleted() {
+    if (g_panel.scan_pending && GetState().scan_phase == SCAN_IDLE) {
+        g_panel.scan_pending = false;
+        if (PanelIsVisible() && !g_panel.dragging) DockPanelAfterScan();
+    }
     g_panel.refresh_done_active = true;
     g_panel.refresh_done_sec = 0.0f;
     if (PanelIsVisible()) {

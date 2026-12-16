@@ -84,7 +84,8 @@ constexpr float GlobalMenuWidth = 220.f;
 enum MenuMode : uint8_t {
     MENU_MODE_TRAY          = 0, /* Right-click on taskbar tray icon: full menu */
     MENU_MODE_PANEL_DEVICE  = 1, /* Right-click on a device card in flyout: Pin/Unpin + Rename only */
-    MENU_MODE_PANEL_GENERAL = 2  /* Panel '...' button: general settings, no Rename */
+    MENU_MODE_PANEL_GENERAL = 2, /* Panel '...' button: general settings, no Rename */
+    MENU_MODE_TASKBAR       = 3  /* Same menu as tray, with a capsule scan target */
 };
 
 /* Continuous tray scale in [0.0f .. 1.50f]:
@@ -482,7 +483,7 @@ size_t CountActivePinnedDevices(const UiState &st);
 
 /* Shared controller actions called by panel & tray. */
 void ActionTriggerRefresh();
-void ActionTriggerFullScan();
+void ActionTriggerFullScan(const char *taskbar_device = nullptr);
 void ActionTogglePinDevice(const char *device_id);
 void ActionRemoveDevice(const char *device_id);
 void ActionSetDeviceKind(const char *device_id, octans_device_kind_t kind);

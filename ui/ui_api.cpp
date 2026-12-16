@@ -951,17 +951,25 @@ static void ApplyDeviceSnapshotOnUiThread(const octans_device_view_t *devices, s
     CommitDeviceSnapshotNow(devices, count);
 }
 
-static void TriggerRefresh(void (*request)(void *ctx)) {
+static void TriggerRefresh(void (*request)(void *ctx), bool manual = false) {
     g_state.refresh_pending = true;
-    PanelTriggerRefreshSpin();
+    PanelTriggerRefreshSpin(manual);
     if (request) request(g_state.backend_ctx);
 }
 
 void ActionTriggerRefresh() {
-    TriggerRefresh(g_state.ops.request_refresh);
+    TriggerRefresh(g_state.ops.request_refresh, true);
 }
 
-void ActionTriggerFullScan() {
+// Open only after both nested popup loops return, including a scan from a capsule.
+static struct {
+    int x, y;
+    UINT uid;
+    char device_id[64];
+    bool valid;
+} pending_open;
+
+void ActionTriggerFullScan(const char *taskbar_device) {
     /* Full scan clears hidden device exclusions so previously deleted devices can be rediscovered. */
     if (g_state.hidden_count > 0) {
         g_state.hidden_count = 0;
@@ -979,7 +987,12 @@ void ActionTriggerFullScan() {
     g_state.scan_started_ms = GetTickCount64();
     g_state.refresh_pending = false;
 
-    if (!PanelIsVisible() && g_state.host_hwnd) {
+    if (taskbar_device && g_state.modal_open) {
+        POINT anchor = {};
+        if (!TaskbarGetAnchorPoint(&anchor, taskbar_device)) TrayGetTaskbarAnchorPoint(&anchor);
+        pending_open = {anchor.x, anchor.y, 0, {}, true};
+        snprintf(pending_open.device_id, sizeof(pending_open.device_id), "%s", taskbar_device);
+    } else if (!PanelIsVisible() && g_state.host_hwnd) {
         PostMessageW(g_state.host_hwnd, WM_APP_SHOW_PANEL, static_cast<WPARAM>(-1), static_cast<LPARAM>(-1));
     }
     PanelTriggerRefreshSpin();
@@ -1748,15 +1761,6 @@ static void MaybeAutoRefreshEmptyPanelOnShow(bool was_visible) {
     }
 }
 
-// A tray event can arrive midway through the settings fade. Wait until
-// both nested popup loops return, so their cleanup cannot hide the new panel.
-static struct {
-    int x, y;
-    UINT uid;
-    char device_id[64];
-    bool valid;
-} pending_open;
-
 void ActionShowContextMenu(int screen_x, int screen_y, int clicked_device_index, MenuMode mode) {
     // Tray callbacks are dispatched even inside the settings message loop.
     if (g_state.modal_open) return;
@@ -2011,7 +2015,7 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     }
                 }
             }
-            ActionShowContextMenu(req.x, req.y, dev_idx, MENU_MODE_TRAY);
+            ActionShowContextMenu(req.x, req.y, dev_idx, MENU_MODE_TASKBAR);
             return 0;
         }
 

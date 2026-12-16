@@ -40,7 +40,7 @@ void PanelOnThemeChanged(bool is_dark);
 void PanelOnUpdateStateChanged();
 
 /* Trigger header refresh icon spin animation & subtle completion feedback. */
-void PanelTriggerRefreshSpin();
+void PanelTriggerRefreshSpin(bool manual = false);
 void PanelOnRefreshCompleted();
 
 HWND PanelGetHwnd();

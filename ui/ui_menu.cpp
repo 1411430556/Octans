@@ -1761,6 +1761,8 @@ static LRESULT CALLBACK AppleMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 void ShowApplePopoverMenu(HWND owner, int screen_x, int screen_y, int device_index, MenuMode mode) {
+    const bool from_taskbar = mode == MENU_MODE_TASKBAR;
+    if (from_taskbar) mode = MENU_MODE_TRAY;
     static const wchar_t *kMenuClass = L"OctansAppleMenuWnd";
     static bool registered = false;
     HINSTANCE hinst = GetModuleHandleW(nullptr);
@@ -1910,7 +1912,7 @@ void ShowApplePopoverMenu(HWND owner, int screen_x, int screen_y, int device_ind
     } else if (post_action == 2) {
         ActionRequestQuit();
     } else if (post_action == 3) {
-        ActionTriggerFullScan();
+        ActionTriggerFullScan(from_taskbar ? m.device_id : nullptr);
     } else if (post_action == 4) {
         if (MenuDeviceIndex(m) >= 0) ActionRemoveDevice(m.device_id);
     } else if (post_action == 5) {
