@@ -263,6 +263,7 @@ int octans_proto_parse_rongyuan_f7(const uint8_t *buf, size_t len, octans_proto_
 int octans_proto_parse_rongyuan_fb(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_royuan_fb(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_royalaxe_r87(uint8_t out65[65]);
+int octans_proto_dk67_fallback(const octans_hid_info_t *info, unsigned empty_reads);
 int octans_proto_parse_machenike_iton(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_incott(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_incott_push(const uint8_t *buf, size_t len, octans_proto_reading_t *out);

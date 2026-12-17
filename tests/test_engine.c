@@ -6910,6 +6910,51 @@ static void test_rongyuan_legacy_receiver(void) {
     ASSERT_EQ_INT(0, octans_proto_parse_rongyuan_fb(status, sizeof(status), &r));
 }
 
+static void test_dk67_receiver(void) {
+    /* #204: the three 65-byte zero replies are from the capture. The
+     * post-handshake status examples below are synthetic driver vectors. */
+    octans_hid_info_t h = {.vid=0x25A7, .pid=0x2420, .version=0x2000, .interface_num=0,
+        .usage_page=1, .usage=6, .input_len=9, .output_len=2, .feature_len=65, .is_system_exclusive=1};
+    wcscpy(h.product, L"2.4G Wireless Device");
+    ASSERT_EQ_INT(VAR_KB_ROYUAN_FB, first_matching_variant_info(&h));
+    ASSERT_TRUE(octans_proto_dk67_fallback(&h, 3));
+    ASSERT_TRUE(!octans_proto_dk67_fallback(&h, 2));
+    ASSERT_TRUE(!octans_proto_dk67_fallback(&h, 0));
+    h.is_bluetooth = 1;
+    ASSERT_TRUE(!octans_proto_dk67_fallback(&h, 3));
+    h.is_bluetooth = 0;
+    h.interface_num = 1;
+    ASSERT_TRUE(!octans_proto_dk67_fallback(&h, 3));
+    h.interface_num = 0;
+    h.pid = 0x2422;
+    ASSERT_TRUE(!octans_proto_dk67_fallback(&h, 3));
+    h.pid = 0x2420;
+    h.version = 0x1000;
+    ASSERT_TRUE(!octans_proto_dk67_fallback(&h, 3));
+    h.version = 0x2000;
+    h.feature_len = 64;
+    ASSERT_TRUE(!octans_proto_dk67_fallback(&h, 3));
+    h.feature_len = 65;
+    wcscpy(h.product, L"Other keyboard");
+    ASSERT_TRUE(!octans_proto_dk67_fallback(&h, 3));
+
+    octans_proto_reading_t r;
+    octans_reading_init(&r);
+    uint8_t b[65] = {0};
+    ASSERT_TRUE(!octans_proto_parse_royuan_fb(b, sizeof(b), &r));
+    ASSERT_TRUE(!octans_proto_parse_rongyuan_fb(b, sizeof(b), &r));
+    b[1] = 0xAA; b[2] = 0x55;
+    ASSERT_TRUE(!octans_proto_parse_rongyuan_fb(b, sizeof(b), &r));
+    b[1] = 0; b[2] = 61; b[4] = 1;
+    ASSERT_TRUE(octans_proto_parse_rongyuan_fb(b, sizeof(b), &r));
+    ASSERT_EQ_INT(61, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_UNKNOWN, r.power_state);
+    octans_reading_init(&r);
+    b[3] = 1;
+    ASSERT_TRUE(octans_proto_parse_rongyuan_fb(b, sizeof(b), &r));
+    ASSERT_TRUE(r.asleep && !r.valid);
+}
+
 /* Issue #142: ROYALAXE R87 (yc300) dongle 25A7:2420, single-shot 0x83 BIT7-checked query
  * on the system-exclusive keyboard Feature collection; distinct from FL-ESPORTS F8. */
 static void test_royalaxe_r87(void) {
@@ -13417,6 +13462,7 @@ int main(void) {
     test_akko_v9_ultra();
     test_rongyuan_legacy_receiver();
     test_ilovbee_b75pro();
+    test_dk67_receiver();
     test_royalaxe_r87();
     test_r1_nk_merge();
     test_vgn_f1_v2_se_poll_and_merge();
