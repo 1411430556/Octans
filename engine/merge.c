@@ -618,6 +618,16 @@ static void apply_readings(octans_merge_state_t *m,
             canonical.kind = OCTANS_DEV_MOUSE;
             r = &canonical;
             strcpy(key, "dev:373b:nkmousenanodongle");
+        } else if (r->vid == 0x046Du && r->pid == 0xB015u && r->conn == OCTANS_CONN_BLUETOOTH &&
+                   !strncmp(r->stable_id, "hidpp:", 6)) {
+            /* #202: Options+ model 6b015. A timeout during the three HID++
+             * name fragments can leave only "Logitech Device". Preserve the
+             * unit ID so two mice with the same model can still coexist. */
+            canonical = *r;
+            canonical.kind = OCTANS_DEV_MOUSE;
+            wcscpy(canonical.name, L"M720 Triathlon Multi-Device Mouse");
+            r = &canonical;
+            compute_merge_key(r, key, sizeof(key));
         } else if (r->vid == 0x320Fu && r->pid == 0x5055u && r->kind == OCTANS_DEV_KEYBOARD &&
                    r->conn == OCTANS_CONN_WIRED &&
                    (!_wcsicmp(r->name, L"Rainy 75") || !_wcsicmp(r->name, L"Rainy75"))) {

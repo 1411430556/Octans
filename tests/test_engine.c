@@ -11545,6 +11545,53 @@ static void test_misiom_m720_and_atk_a9pro(void) {
     octans_merge_apply(&ms, rev, 2, 4000ULL);
     ASSERT_EQ_INT(1, (int)octans_merge_export(&ms, views, 8));
 
+    /* #202: B015 reports a 33-byte name in three HID++ fragments. Windows
+     * can own the original card before the unit ID or full name is known. */
+    octans_merge_init(&ms);
+    octans_merge_apply(&ms, &m720_bt1, 1, 1000ULL);
+    octans_merge_apply(&ms, &m720_hidpp, 1, 2000ULL);
+    octans_proto_reading_t m720_pair[2] = {m720_hidpp, m720_bt1};
+    wcscpy(m720_pair[0].name, L"M720 Triathlon M");
+    octans_merge_apply(&ms, m720_pair, 2, 3000ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&ms, views, 8));
+    ASSERT_EQ_INT(50, views[0].battery_percent);
+    ASSERT_TRUE(!strcmp(views[0].id, m720_bt1.stable_id));
+    m720_pair[0] = m720_bt1;
+    m720_pair[1] = m720_hidpp;
+    wcscpy(m720_pair[1].name, L"Logitech Device");
+    m720_pair[1].kind = OCTANS_DEV_UNKNOWN;
+    strcpy(m720_pair[1].stable_id, "hidpp:046d:b015:slot0");
+    octans_merge_apply(&ms, m720_pair, 2, 4000ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&ms, views, 8));
+    ASSERT_EQ_INT(50, views[0].battery_percent);
+    octans_merge_apply(&ms, &m720_hidpp, 1, 5000ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&ms, views, 8));
+    m720_pair[0] = m720_pair[1] = m720_hidpp;
+    strcpy(m720_pair[1].stable_id, "hidpp:abba1234");
+    octans_merge_apply(&ms, m720_pair, 2, 6000ULL);
+    ASSERT_EQ_INT(2, (int)octans_merge_export(&ms, views, 8));
+
+    /* The capture also has an unclassified HID++ reading at reconnect.
+     * Exercise a cold start, both ordering choices and a saved Windows alias. */
+    octans_proto_reading_t unnamed = m720_hidpp;
+    unnamed.kind = OCTANS_DEV_UNKNOWN;
+    wcscpy(unnamed.name, L"Logitech Device");
+    strcpy(unnamed.stable_id, "hidpp:046d:b015:slot0");
+    for (int i = 0; i < 2; ++i) {
+        octans_merge_init(&ms);
+        octans_merge_set_alias(&ms, m720_bt1.stable_id, L"My M720");
+        m720_pair[i] = unnamed;
+        m720_pair[1-i] = m720_bt1;
+        octans_merge_apply(&ms, m720_pair, 2, 1000ULL);
+        ASSERT_EQ_INT(1, (int)octans_merge_export(&ms, views, 8));
+        ASSERT_EQ_INT(OCTANS_DEV_MOUSE, views[0].kind);
+        ASSERT_EQ_INT(50, views[0].battery_percent);
+        if (i == 1) ASSERT_TRUE(!wcscmp(views[0].name, L"My M720"));
+        octans_merge_apply(&ms, &m720_hidpp, 1, 2000ULL);
+        ASSERT_EQ_INT(1, (int)octans_merge_export(&ms, views, 8));
+        if (i == 1) ASSERT_TRUE(!wcscmp(views[0].name, L"My M720"));
+    }
+
     /* Misiom instance-aware stable_id: same physical device (\xmosctl vs fallback GUID) matches; different ports differ */
     char sid1[64], sid2[64], sid3[64];
     octans_misiom_format_stable_id(0x39A5u, 0x3D21u,
