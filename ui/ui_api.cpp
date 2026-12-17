@@ -30,7 +30,7 @@ static constexpr UINT_PTR TIMER_SCAN_WATCHDOG     = 7;
 static constexpr UINT_PTR TIMER_TASKBAR_REFRESH   = 8;
 static constexpr UINT_PTR TIMER_DIAG_SETTLE       = 9;
 static constexpr uint64_t kAutoUpdateIntervalSec = 86400ULL;
-static octans_device_view_t g_deferred_devices[MAX_DEVICES] = {};
+static octans_device_view_t g_deferred_devices[OCTANS_SNAPSHOT_CAP] = {};
 static size_t g_deferred_count = 0;
 static bool g_has_deferred = false;
 
@@ -826,11 +826,19 @@ int SelectFallbackTrayDeviceIndex(const octans_device_view_t *devices, size_t co
 }
 
 static void FilterAndStoreDevices(const octans_device_view_t *devices, size_t count) {
-    if (count > MAX_DEVICES) count = MAX_DEVICES;
     size_t out_n = 0;
     if (devices) {
+        /* Filter the whole backend snapshot before applying the display cap.
+         * Preserve ordinary panel ordering unless capacity is under pressure. */
+        for (int tier = 0; tier < (count > MAX_DEVICES ? 4 : 1); ++tier)
         for (size_t i = 0; i < count && out_n < MAX_DEVICES; ++i) {
             if (IsDeviceHidden(g_state, devices[i].id)) continue;
+            if (count > MAX_DEVICES) {
+                bool live = devices[i].power_state != OCTANS_PWR_OFFLINE &&
+                            devices[i].power_state != OCTANS_PWR_SLEEPING;
+                int rank = (IsDevicePinned(g_state, devices[i].id) ? 0 : 2) + (live ? 0 : 1);
+                if (rank != tier) continue;
+            }
             g_state.raw_kinds[out_n] = devices[i].kind;
             g_state.devices[out_n] = devices[i];
             octans_device_kind_t ov = GetDeviceKindOverride(g_state, devices[i].id);
@@ -917,7 +925,16 @@ static void CommitDeviceSnapshotNow(const octans_device_view_t *devices, size_t 
 }
 
 static void ApplyDeviceSnapshotOnUiThread(const octans_device_view_t *devices, size_t count) {
-    if (count > MAX_DEVICES) count = MAX_DEVICES;
+    if (count > OCTANS_SNAPSHOT_CAP) count = OCTANS_SNAPSHOT_CAP;
+
+    if (devices && count && devices[0].startup_preview) {
+        if (g_state.initial_scan_done || g_has_deferred || g_state.refresh_pending) return;
+        if (devices[0].startup_preview == 2) count = 0;
+        FilterAndStoreDevices(devices, count);
+        PanelOnDevicesChanged(g_state.devices, g_state.device_count);
+        TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
+        return;
+    }
 
     /* During active scan while panel is visible: immediately reflect discovered devices behind
      * the frosted scan veil so the user sees them appearing live, while keeping the scan overlay
@@ -957,7 +974,16 @@ static void TriggerRefresh(void (*request)(void *ctx), bool manual = false) {
     if (request) request(g_state.backend_ctx);
 }
 
+static void DiscardSupersededScan() {
+    AcquireSRWLockExclusive(&g_state.pending_lock);
+    g_state.has_pending_devices = false;
+    ReleaseSRWLockExclusive(&g_state.pending_lock);
+    g_has_deferred = false;
+    if (g_state.host_hwnd) KillTimer(g_state.host_hwnd, TIMER_SCAN_SETTLE);
+}
+
 void ActionTriggerRefresh() {
+    DiscardSupersededScan();
     TriggerRefresh(g_state.ops.request_refresh, true);
 }
 
@@ -970,6 +996,7 @@ static struct {
 } pending_open;
 
 void ActionTriggerFullScan(const char *taskbar_device) {
+    DiscardSupersededScan();
     /* Full scan clears hidden device exclusions so previously deleted devices can be rediscovered. */
     if (g_state.hidden_count > 0) {
         g_state.hidden_count = 0;
@@ -1957,7 +1984,7 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
 
         case WM_APP_DEVICES_UPDATED: {
-            octans_device_view_t local[MAX_DEVICES];
+            octans_device_view_t local[OCTANS_SNAPSHOT_CAP];
             size_t count = 0;
             bool has = false;
             AcquireSRWLockExclusive(&g_state.pending_lock);
@@ -2230,7 +2257,7 @@ extern "C" void octans_ui_on_devices_changed(const octans_device_view_t *devices
     using namespace octans_ui;
     UiState &st = GetState();
     if (!st.initialized) return;
-    if (count > MAX_DEVICES) count = MAX_DEVICES;
+    if (count > OCTANS_SNAPSHOT_CAP) count = OCTANS_SNAPSHOT_CAP;
 
     if (GetCurrentThreadId() == st.ui_thread_id) {
         ApplyDeviceSnapshotOnUiThread(devices, count);

@@ -22,6 +22,8 @@ typedef struct octans_broad_cache {
 /** Clear negative-probe cache (e.g. on USB hotplug or rule reload). */
 void octans_broad_cache_clear(octans_broad_cache_t *c);
 
+void octans_broad_cache_forget(octans_broad_cache_t *c, const char *group);
+
 /**
  * Return non-zero if any interface in `group_key` represents system/motherboard lighting hardware
  * (e.g. HID LampArray Usage Page 0x0059, or known motherboard RGB controllers) that broad scan
@@ -42,13 +44,27 @@ void octans_broad_format_rule_ini(const octans_hid_info_t *info,
                                   wchar_t *out,
                                   size_t out_cap);
 
+typedef struct {
+    size_t count;
+    struct {
+        uint8_t iface;
+        octans_device_kind_t kind;
+        octans_proto_variant_t variant;
+    } hits[OCTANS_MAX_USER_RULES];
+} octans_broad_pending_t;
+
+int octans_broad_save(const wchar_t *path, const octans_hid_info_t *ifaces,
+                      const octans_broad_pending_t *pending, size_t available);
+int octans_broad_rule_allowed(const octans_user_rule_t *rule,
+                              const octans_hid_info_t *all, size_t count, size_t i);
+
 /**
  * Broadly probe unhit vendor-HID interfaces (`UsagePage >= 0xFF00`) against matching
  * ODM protocol templates.
  *
  * - Skips groups already in `group_hit[]` or in `cache`.
  * - Only accepts readings with valid 1..100% battery.
- * - If `auto_save_ini_path` is non-NULL, saves matched devices to `devices.ini`.
+ * - Queues rules for persistence only after a completed poll.
  * - Caches misses in `cache` so steady-state polls never re-probe unresponsive hardware.
  * Returns number of newly produced readings written to `out_readings[0..max_readings-1]`.
  */
@@ -56,7 +72,7 @@ size_t octans_broad_scan_unknowns(const octans_hid_info_t *ifaces,
                                   size_t iface_count,
                                   int *group_hit,
                                   octans_broad_cache_t *cache,
-                                  const wchar_t *auto_save_ini_path,
+                                  octans_broad_pending_t *pending,
                                   int debug_log,
                                   octans_proto_reading_t *out_readings,
                                   size_t max_readings);

@@ -406,7 +406,7 @@ struct UiState : DisplayPrefs {
     HWND active_menu_hwnd = nullptr;
 
     SRWLOCK pending_lock = SRWLOCK_INIT;
-    octans_device_view_t pending_devices[MAX_DEVICES] = {};
+    octans_device_view_t pending_devices[OCTANS_SNAPSHOT_CAP] = {};
     size_t pending_count = 0;
     bool has_pending_devices = false;
 

@@ -69,6 +69,10 @@ typedef struct octans_user_rule {
 const char *octans_variant_to_template_name(octans_proto_variant_t v);
 octans_proto_variant_t octans_template_name_to_variant(const char *name);
 
+/** At capacity explicit user rules take priority across both INI files. */
+void octans_user_rules_append(octans_user_rule_t *out, size_t *count, size_t max_rules,
+                              const octans_user_rule_t *cur);
+
 /** Parse multi-section INI rule text in memory into `out[0..max_rules-1]`. */
 size_t octans_user_rules_parse_text(const wchar_t *ini_text,
                                     octans_user_rule_t *out,

@@ -10,7 +10,8 @@
 #include <stdlib.h>
 #include <wctype.h>
 
-static uint64_t fnv1a_update_wstr(uint64_t h, const wchar_t *s) {
+uint64_t octans_hotplug_path_key(const wchar_t *s) {
+    uint64_t h = 14695981039346656037ULL;
     for (; *s; ++s) {
         wchar_t c = towlower(*s);
         h ^= (uint64_t)(c & 0xFFu);
@@ -56,7 +57,8 @@ int octans_hotplug_changed(octans_hotplug_snapshot_t *prev) {
     uint32_t count = 0;
     const wchar_t *p = buf;
     while (*p != L'\0') {
-        h = fnv1a_update_wstr(h, p);
+        /* CM may return the same path set in a different order. */
+        h += octans_hotplug_path_key(p);
         ++count;
         p += wcslen(p) + 1;
     }

@@ -248,6 +248,21 @@ static int rule_is_usable(const octans_user_rule_t *r) {
     return 0;
 }
 
+/* At capacity a generated rule must never crowd out an explicit rule. */
+void octans_user_rules_append(octans_user_rule_t *out, size_t *count, size_t max_rules,
+                              const octans_user_rule_t *cur) {
+    if (!rule_is_usable(cur)) return;
+    if (*count == max_rules) {
+        if (cur->is_auto) return;
+        size_t j = *count;
+        while (j && !out[j-1].is_auto) --j;
+        if (!j) return;
+        memmove(out+j-1, out+j, (*count-j)*sizeof(*out));
+        --*count;
+    }
+    out[(*count)++] = *cur;
+}
+
 size_t octans_user_rules_parse_text(const wchar_t *ini_text,
                                     octans_user_rule_t *out,
                                     size_t max_rules) {
@@ -279,9 +294,7 @@ size_t octans_user_rules_parse_text(const wchar_t *ini_text,
             wchar_t *rb = wcschr(line, L']');
             if (!rb) continue;
             *rb = L'\0';
-            if (in_section && rule_is_usable(&cur) && count < max_rules) {
-                out[count++] = cur;
-            }
+            if (in_section) octans_user_rules_append(out, &count, max_rules, &cur);
             char sec_u8[64];
             octans_wide_to_utf8(line + 1, sec_u8, sizeof(sec_u8));
             init_user_rule(&cur, sec_u8);
@@ -306,9 +319,7 @@ size_t octans_user_rules_parse_text(const wchar_t *ini_text,
         }
     }
 
-    if (in_section && rule_is_usable(&cur) && count < max_rules) {
-        out[count++] = cur;
-    }
+    if (in_section) octans_user_rules_append(out, &count, max_rules, &cur);
     return count;
 }
 

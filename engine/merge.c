@@ -369,7 +369,7 @@ static int slot_blocked_by_sibling(const octans_device_slot_t *s,
     if (r->vid == 0 || s->view.vid != r->vid) return 0;
     if (strcmp(r->stable_id, s->last_stable_id) == 0) return 0;
     if (r->conn == OCTANS_CONN_UNKNOWN || s->view.conn != r->conn) return 0;
-    return updated_this_tick_i ||
+    return s->poll_deferred || updated_this_tick_i ||
            has_same_bus_sibling_in_batch(readings, count, s->last_stable_id, r->vid, r->conn);
 }
 

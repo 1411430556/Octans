@@ -140,7 +140,7 @@ static int wcs_contains_ci(const wchar_t *haystack, const wchar_t *needle) {
     return 0;
 }
 
-static uint32_t resolve_usb_parent_hash(DEVINST dev_inst) {
+static uint32_t resolve_usb_parent_hash(DEVINST dev_inst, int *unique) {
     if (dev_inst == 0) return 0u;
     DEVINST cur = dev_inst;
     wchar_t id[256];
@@ -152,6 +152,9 @@ static uint32_t resolve_usb_parent_hash(DEVINST dev_inst) {
         if (CM_Get_Device_IDW(cur, id, 256, 0) == CR_SUCCESS &&
             _wcsnicmp(id, L"USB\\VID_", 8) == 0 &&
             !wcs_contains_ci(id, L"&MI_")) {
+            ULONG caps = 0, bytes = sizeof(caps);
+            if (CM_Get_DevNode_Registry_PropertyW(cur, CM_DRP_CAPABILITIES, NULL, &caps, &bytes, 0)
+                == CR_SUCCESS) *unique = (caps & CM_DEVCAP_UNIQUEID) != 0;
             uint32_t h = 2166136261u;
             for (size_t i = 0; id[i]; ++i) {
                 wchar_t c = id[i];
@@ -328,7 +331,7 @@ static void probe_single_interface(const wchar_t *path, DEVINST dev_inst, octans
 
     build_group_key(path, info->group_key, sizeof(info->group_key));
     if (!info->is_bluetooth) {
-        uint32_t usb_hash = resolve_usb_parent_hash(dev_inst);
+        uint32_t usb_hash = resolve_usb_parent_hash(dev_inst, &info->unique_usb_id);
         if (usb_hash != 0u) {
             append_group_key_tag(info->group_key, sizeof(info->group_key), usb_hash);
         }
@@ -384,7 +387,14 @@ static void probe_single_interface(const wchar_t *path, DEVINST dev_inst, octans
 }
 
 size_t octans_hid_enumerate(octans_hid_info_t *out, size_t max_count) {
+    int complete;
+    return octans_hid_enumerate_checked(out, max_count, &complete);
+}
+
+size_t octans_hid_enumerate_checked(octans_hid_info_t *out, size_t max_count, int *complete) {
+    *complete = 0;
     if (!out || max_count == 0) return 0;
+    int failed = 0;
 
     GUID hid_guid;
     HidD_GetHidGuid(&hid_guid);
@@ -400,17 +410,20 @@ size_t octans_hid_enumerate(octans_hid_info_t *out, size_t max_count) {
     SP_DEVICE_INTERFACE_DATA iface_data;
     uint8_t detail_buf[2048];
 
-    while (count < max_count && !octans_hid_paused()) {
+    while (!octans_hid_paused()) {
         memset(&iface_data, 0, sizeof(iface_data));
         iface_data.cbSize = sizeof(SP_DEVICE_INTERFACE_DATA);
         if (!SetupDiEnumDeviceInterfaces(dev_info, NULL, &hid_guid, index, &iface_data)) {
+            *complete = !failed && GetLastError() == ERROR_NO_MORE_ITEMS;
             break;
         }
+        if (count == max_count) break;
         ++index;
 
         DWORD required = 0;
         SetupDiGetDeviceInterfaceDetailW(dev_info, &iface_data, NULL, 0, &required, NULL);
         if (required == 0 || required > sizeof(detail_buf)) {
+            failed = 1;
             continue;
         }
 
@@ -424,6 +437,7 @@ size_t octans_hid_enumerate(octans_hid_info_t *out, size_t max_count) {
 
         if (!SetupDiGetDeviceInterfaceDetailW(
                 dev_info, &iface_data, detail, required, NULL, &dev_data)) {
+            failed = 1;
             continue;
         }
 

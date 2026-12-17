@@ -13,7 +13,7 @@ extern "C" {
 #endif
 
 /** Maximum number of simultaneous merged devices managed by the backend. */
-#define OCTANS_MAX_DEVICES 32
+#define OCTANS_MAX_DEVICES OCTANS_SNAPSHOT_CAP
 
 #define OCTANS_MIN_POLL_INTERVAL_MS 15000u
 #define OCTANS_MAX_POLL_INTERVAL_MS 300000u
@@ -80,6 +80,12 @@ int octans_engine_poll(octans_engine_t *eng, int force_rescan);
 
 /** Run an automatic poll, even when re-enumerating after startup or hotplug. */
 int octans_engine_poll_background(octans_engine_t *eng, int force_rescan);
+
+/* Worker-only discovery. A startup recheck with unchanged paths does no HID I/O. */
+int octans_engine_discover(octans_engine_t *eng, int startup_recheck);
+void octans_engine_invalidate_scan(octans_engine_t *eng);
+/* UI thread. Remember the interface even if removal and arrival coalesce. */
+void octans_engine_note_arrival(octans_engine_t *eng, const wchar_t *path);
 
 /* Service the tray's Barracuda transactions between regular scans, on the polling thread. */
 uint32_t octans_engine_barracuda_wait(const octans_engine_t *eng, uint32_t normal_wait_ms);

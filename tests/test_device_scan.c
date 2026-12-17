@@ -1,0 +1,502 @@
+/* Hardware-free replay of the production scan loop. Each restart creates
+ * a new engine; only the test profile survives between launches. */
+#include <windows.h>
+#include <stdio.h>
+#include <string.h>
+#include <wchar.h>
+
+#include "octans_core.h"
+#include "../engine/device_history.h"
+#include "../engine/family_request.h"
+#include "../engine/broad_scan.h"
+#include "../engine/merge.h"
+#include "../core/bluetooth.h"
+#include "../core/xinput.h"
+#include "../core/hotplug.h"
+
+static int checks, failures;
+#define CHECK(expr) do { ++checks; if (!(expr)) { \
+    fprintf(stderr, "FAIL scan:%d %s\n", __LINE__, #expr); ++failures; } } while (0)
+
+/* Two candidate collections of one FA09 and an unrelated wired X23. */
+static octans_hid_info_t devices[] = {
+    {.vid=0x04F3, .pid=0x026E, .usage_page=10, .input_len=32, .interface_num=1,
+     .path=L"mouse", .group_key="mouse", .product=L"EWEADN X23 Pro"},
+    {.vid=0x3554, .pid=0xFA09, .usage_page=0xFF02, .usage=2, .interface_num=1,
+     .input_len=20, .output_len=20, .path=L"first", .group_key="keyboard"},
+    {.vid=0x3554, .pid=0xFA09, .usage_page=0xFF04, .interface_num=1,
+     .input_len=20, .output_len=20, .path=L"second", .group_key="keyboard"}
+};
+static int mouse, first, second, cached, paused, partial, topology_changed, enumerations;
+static size_t present = ARRAYSIZE(devices);
+static octans_engine_t *invalidate;
+static char keyboard_id[64];
+static char events[64];
+static size_t used, final_count, preview_count;
+static HANDLE stop;
+
+static void record(char event) {
+    if (used + 1 < sizeof(events)) events[used++] = event;
+    events[used] = 0;
+}
+
+int __wrap_octans_hotplug_changed(octans_hotplug_snapshot_t *prev) {
+    int changed = topology_changed || !prev->initialized;
+    prev->initialized = 1;
+    topology_changed = 0;
+    return changed;
+}
+
+size_t __wrap_octans_hid_enumerate_checked(octans_hid_info_t *out, size_t cap, int *complete) {
+    ++enumerations;
+    *complete = !partial;
+    if (cap < ARRAYSIZE(devices)) return 0;
+    memcpy(out, devices, sizeof(devices));
+    return present;
+}
+
+int __wrap_octans_proto_query_iface_ex(const proto_entry_t *p, const octans_hid_info_t *h,
+                                       const octans_hid_info_t *all, size_t n,
+                                       uint32_t timeout, int debug, octans_proto_reading_t *out) {
+    (void)n; (void)timeout; (void)debug;
+    size_t i = (size_t)(h - all);
+    record("MAB"[i]);
+    int percent = i == 0 ? mouse : i == 1 ? first : second;
+    if (percent == -1) return 0;
+    octans_proto_init_reading_from_entry(p, h, out);
+    if (percent == -2) {
+        out->offline = 1;
+        return 1;
+    }
+    out->valid = 1;
+    out->battery_percent = (int8_t)percent;
+    out->power_state = OCTANS_PWR_DISCHARGING;
+    out->cached_reading = cached;
+    return 1;
+}
+
+size_t __wrap_octans_misiom_poll_all(const octans_merge_state_t *s, octans_proto_reading_t *r, size_t n) {
+    (void)s; (void)r; (void)n; return 0;
+}
+size_t __wrap_octans_airpods_poll(octans_proto_reading_t *r, size_t n, uint64_t now) {
+    (void)r; (void)n; (void)now; return 0;
+}
+size_t __wrap_octans_xinput_enumerate_except(octans_xinput_battery_t *r, size_t n, unsigned skip) {
+    (void)r; (void)n; (void)skip; return 0;
+}
+size_t __wrap_octans_bt_enumerate(octans_bt_battery_t *out, size_t n) {
+    (void)out; (void)n;
+    record('T');
+    if (paused) SetEvent(stop);
+    if (invalidate) octans_engine_invalidate_scan(invalidate);
+    return 0;
+}
+size_t __wrap_octans_broad_scan_unknowns(const octans_hid_info_t *h, size_t n, int *hit,
+                                        octans_broad_cache_t *cache, octans_broad_pending_t *path, int debug,
+                                        octans_proto_reading_t *out, size_t cap) {
+    (void)h; (void)n; (void)hit; (void)cache; (void)path; (void)debug; (void)out; (void)cap;
+    record('D');
+    return 0;
+}
+
+static void receive(const octans_device_view_t *views, size_t count) {
+    if (count && views[0].startup_preview == 2) {
+        record('R');
+    } else if (count && views[0].startup_preview) {
+        record('P');
+        if (!preview_count) preview_count = count;
+        for (size_t i = 0; i < count; ++i)
+            CHECK(views[i].startup_preview && views[i].battery_percent >= 0);
+    } else {
+        record('F');
+        final_count = count;
+        for (size_t i = 0; i < count; ++i)
+            if (views[i].vid == 0x3554) strcpy(keyboard_id, views[i].id);
+    }
+}
+
+static void scan(int manual, const char *expected, size_t total) {
+    octans_config_t cfg = {.ui_notify=receive};
+    octans_engine_t *eng = octans_engine_create(&cfg);
+    used = preview_count = final_count = 0;
+    events[0] = 0;
+    int rc = manual ? octans_engine_poll(eng, 1) : octans_engine_poll_background(eng, 1);
+    CHECK(rc == (paused ? OCTANS_ERR_IO : OCTANS_OK));
+    if (strcmp(events, expected)) fprintf(stderr, "expected %s, got %s\n", expected, events);
+    CHECK(!strcmp(events, expected));
+    CHECK(final_count == total && octans_engine_get_devices(eng, NULL, 0) == total);
+    octans_engine_destroy(eng);
+    ResetEvent(stop);
+}
+
+static void test_dispatch(const wchar_t *ini) {
+    mouse = first = -1;
+    second = 71;
+    scan(0, "MABPTDF", 1); /* Only B replied. */
+    octans_device_history_t history;
+    octans_history_load(&history, ini);
+    /* Pin the RoutesV1 format independently of subsequent table insertions. */
+    CHECK(history.entries[0].device == 0x623b83201766ef78ULL);
+    CHECK(history.entries[0].route == 0xb0381fb521549d7aULL);
+    CHECK(!history.entries[1].device);
+    first = 15;
+    mouse = 48;
+    scan(0, "BPMPTDF", 2); /* Even if A now answers, B wins before mouse and BT. */
+    CHECK(preview_count == 1);
+    second = -1;
+    scan(0, "MPBAPTDF", 2); /* Preview M before slow B. B fails once, A still gets its turn. */
+    second = 56;
+    scan(0, "MPBPTDF", 2); /* One timeout never replaces B. */
+    CHECK(keyboard_id[0]);
+    wchar_t key[64];
+    MultiByteToWideChar(CP_UTF8, 0, keyboard_id, -1, key, 64);
+    CHECK(WritePrivateProfileStringW(L"UI", L"PinnedIds", key, ini));
+    scan(0, "BPMPTDF", 2);
+    CHECK(WritePrivateProfileStringW(L"UI", L"PinnedIds", NULL, ini));
+    first = -1;
+    scan(1, "MABTDF", 2); /* Manual rediscovery bypasses preferences. */
+    first = 37;
+    mouse = second = -1;
+    paused = 1;
+    scan(0, "MBAPTR", 0); /* Suspend after preview must not commit A. */
+    paused = 0;
+    cached = 1;
+    scan(0, "MBATDF", 1); /* No preview or learning from replayed data. */
+    cached = 0;
+    second = -2;
+    scan(0, "MBTDF", 0); /* Explicit offline is authoritative, no A fallback. */
+    second = 53;
+    scan(0, "MBPTDF", 1);
+    devices[1].version++;
+    scan(0, "MAPTDF", 1); /* Changed sibling invalidates the group. */
+    devices[1].version--;
+    first = second = -1;
+    scan(0, "MBATDF", 0); /* No ghost when the receiver is silent. */
+    CHECK(WritePrivateProfileStringW(L"DeviceProtection", L"RoutesV2", L"broken", ini));
+    second = 51;
+    scan(0, "MABPTDF", 1);
+
+    /* Only the first scan publishes progress, even on a forced hotplug rescan. */
+    octans_config_t cfg = {.ui_notify=receive};
+    octans_engine_t *eng = octans_engine_create(&cfg);
+    used = 0;
+    CHECK(octans_engine_poll_background(eng, 1) == OCTANS_OK);
+    CHECK(octans_engine_poll_background(eng, 1) == OCTANS_OK);
+    CHECK(!strcmp(events, "BPMTDFBMTDF"));
+    octans_engine_destroy(eng);
+}
+
+static void test_discovery(const wchar_t *ini) {
+    octans_config_t cfg = {.ui_notify=receive};
+    mouse = 65;
+    first = -1;
+    second = 52;
+    present = 1;
+    CHECK(WritePrivateProfileStringW(L"DevicePoll", L"dev:04f3:eweadnx23pro", L"300", ini));
+    octans_engine_t *eng = octans_engine_create(&cfg);
+    CHECK(octans_engine_reload_intervals(eng, GetTickCount64()));
+    CHECK(!octans_engine_poll_background(eng, 1));
+    uint64_t due = octans_engine_next_poll(eng, GetTickCount64()+300000);
+    CHECK(due <= GetTickCount64()+15000);
+    int old = enumerations;
+    used = 0;
+    CHECK(!octans_engine_discover(eng, 1));
+    CHECK(!used && old == enumerations);
+    present = 3;
+    topology_changed = 1;
+    CHECK(!octans_engine_discover(eng, 1));
+    CHECK(!strcmp(events, "BTDF"));
+    CHECK(final_count == 2 && octans_engine_next_poll(eng, 0) == due);
+    used = 0;
+    CHECK(!octans_engine_discover(eng, 0));
+    CHECK(!strcmp(events, "TDF"));
+    partial = 1;
+    present = 1;
+    CHECK(!octans_engine_discover(eng, 0));
+    octans_device_view_t v[2];
+    CHECK(octans_engine_get_devices(eng, v, 2) == 2);
+    CHECK(v[0].power_state != OCTANS_PWR_SLEEPING && v[1].power_state != OCTANS_PWR_SLEEPING);
+    partial = 0;
+    present = 3;
+    CHECK(!octans_engine_discover(eng, 1));
+    octans_engine_destroy(eng);
+    CHECK(WritePrivateProfileStringW(L"DevicePoll", NULL, NULL, ini));
+
+    eng = octans_engine_create(&cfg);
+    invalidate = eng;
+    used = 0;
+    CHECK(octans_engine_poll_background(eng, 1) == OCTANS_ERR_IO);
+    CHECK(events[used-1] == 'R' && !octans_engine_get_devices(eng, NULL, 0));
+    invalidate = NULL;
+    CHECK(!octans_engine_poll_background(eng, 1));
+    CHECK(final_count == 2);
+    first = 46;
+    second = -1;
+    CHECK(!octans_engine_poll_background(eng, 1));
+    used = 0;
+    CHECK(!octans_engine_poll_background(eng, 1));
+    CHECK(!strcmp(events, "MBATDF"));
+    used = 0;
+    CHECK(!octans_engine_poll_background(eng, 1));
+    CHECK(!strcmp(events, "MATDF"));
+    octans_engine_destroy(eng);
+}
+
+static void test_routes(void) {
+    octans_device_history_t history = {0};
+    const octans_hid_info_t *h = devices+2;
+    proto_entry_t table[] = {
+        OCTANS_PROTO("New", "New", 0x3554, 0xFA09, 0xFF04, 0, -1, OCTANS_DEV_KEYBOARD,
+                     OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_MCHOSE_BY, TX_OUTPUT_INTR,
+                     0x13, 20, 0x4A, CURVE_NONE, 0),
+        OCTANS_PROTO("Old", "Old", 0x3554, 0xFA09, 0xFF04, 0, -1, OCTANS_DEV_KEYBOARD,
+                     OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_MCHOSE_BY, TX_OUTPUT_INTR,
+                     0x13, 20, 0x4A, CURVE_NONE, PROTO_F_DRAIN_FIRST)
+    };
+    CHECK(octans_history_learn(&history, h, 1, 0, table+1, 0));
+    CHECK(!octans_history_learn(&history, h, 1, 0, table+1, 0));
+    CHECK(octans_history_preferred(&history, h, 1, 0, table+1, 1) == 1);
+    CHECK(octans_history_preferred(&history, h, 1, 0, table, 2) == 2);
+    CHECK(!octans_history_preferred(&history, h, 1, 0, table, 1));
+    /* A listener or stop-on-timeout implementation promoted above an
+     * ordinary candidate could suppress it entirely on silence. */
+    proto_entry_t terminal = table[1];
+    terminal.tx = TX_LISTEN;
+    octans_device_history_t passive = {0};
+    CHECK(octans_history_learn(&passive, h, 1, 0, &terminal, 0));
+    proto_entry_t overlapping[] = {table[0], terminal};
+    CHECK(!octans_history_preferred(&passive, h, 1, 0, overlapping, 2));
+    table[0].tx = TX_LISTEN;
+    CHECK(!octans_history_preferred(&history, h, 1, 0, table, 2));
+    table[0].tx = TX_FEATURE;
+    CHECK(!octans_history_preferred(&history, h, 1, 0, table, 2));
+    octans_hid_info_t other = *h;
+    wcscpy(other.path, L"second-unit");
+    CHECK(!octans_history_preferred(&history, &other, 1, 0, table+1, 1));
+    other = *h;
+    other.open_error = 5;
+    CHECK(!octans_history_learn(&history, &other, 1, 0, table, 0));
+    other = *h;
+    other.input_len++;
+    CHECK(!octans_history_preferred(&history, &other, 1, 0, table+1, 1));
+    octans_hid_info_t reversed[] = {devices[2], devices[1]};
+    CHECK(octans_history_learn(&history, devices, 3, 2, table+1, 0));
+    CHECK(octans_history_preferred(&history, reversed, 2, 0, table+1, 1) == 1);
+    other = *h;
+    wcscpy(other.serial, L"ZAPJ9238T");
+    other.unique_usb_id = 1;
+    CHECK(octans_history_learn(&history, &other, 1, 0, table+1, 123));
+    wcscpy(other.path, L"moved");
+    strcpy(other.group_key, "another-port");
+    CHECK(octans_history_preferred(&history, &other, 1, 0, table+1, 1) == 1);
+    CHECK(octans_history_lookup(&history, &other, 1, 0) == 123);
+    octans_hid_info_t duplicate[2] = {other, other};
+    strcpy(duplicate[1].group_key, "second-device");
+    CHECK(!octans_history_preferred(&history, duplicate, 2, 0, table+1, 1));
+    other.version++;
+    CHECK(!octans_history_preferred(&history, &other, 1, 0, table+1, 1));
+    other.version--;
+    other.unique_usb_id = 0;
+    CHECK(!octans_history_preferred(&history, &other, 1, 0, table+1, 1));
+
+    /* A failed or cached round breaks the substitution streak. */
+    CHECK(!octans_history_learn(&history, h, 1, 0, table, 0));
+    CHECK(!octans_history_learn(&history, h, 1, 0, NULL, 0));
+    CHECK(!octans_history_learn(&history, h, 1, 0, table, 0));
+    CHECK(octans_history_learn(&history, h, 1, 0, table, 0));
+    CHECK(octans_history_preferred(&history, h, 1, 0, table, 2) == 1);
+
+    /* Fill all slots. Retain the oldest if still attached, evict an absent one. */
+    memset(&history, 0, sizeof(history));
+    other = *h;
+    for (int i = 0; i < 64; ++i) {
+        other.version = (uint16_t)i;
+        CHECK(octans_history_learn(&history, &other, 1, 0, table+1, 10+i));
+    }
+    CHECK(!octans_history_learn(&history, devices, 3, 0, table, 0));
+    octans_history_begin(&history, h, 1);
+    CHECK(octans_history_learn(&history, devices, 3, 0, table, 0));
+    CHECK(octans_history_lookup(&history, h, 1, 0) == 10);
+    other.version = 1;
+    CHECK(!octans_history_lookup(&history, &other, 1, 0));
+    octans_proto_reading_t r = {.valid=1, .battery_percent=0};
+    CHECK(octans_reading_is_live(&r));
+    r.offline = 1;
+    CHECK(!octans_reading_is_live(&r));
+    r.offline = 0;
+    r.asleep = 1;
+    CHECK(!octans_reading_is_live(&r));
+    r.asleep = 0;
+    r.battery_percent = -1;
+    CHECK(!octans_reading_is_live(&r));
+}
+
+static void test_late_device(void) {
+    octans_config_t cfg = {.ui_notify=receive};
+    octans_engine_t *eng = octans_engine_create(&cfg);
+    mouse = -1;
+    first = 45;
+    second = 70;
+    CHECK(!octans_engine_poll_background(eng, 1));
+    CHECK(final_count == 1);
+    used = 0;
+    mouse = 64;
+    CHECK(!octans_engine_discover(eng, 1));
+    CHECK(!strcmp(events, "MTDF") && final_count == 2);
+    used = 0;
+    CHECK(!octans_engine_discover(eng, 1));
+    CHECK(!used);
+    octans_engine_destroy(eng);
+
+    /* A second identical mouse plugged in mid-interval must not be
+     * discarded as a duplicate of the sleeping/deferred first slot. */
+    octans_hid_info_t saved = devices[1];
+    present = 1;
+    eng = octans_engine_create(&cfg);
+    CHECK(!octans_engine_poll_background(eng, 1));
+    devices[1] = devices[0];
+    strcpy(devices[1].group_key, "second-mouse");
+    wcscpy(devices[1].path, L"another-mouse");
+    present = 2;
+    used = 0;
+    CHECK(!octans_engine_discover(eng, 0));
+    CHECK(!strcmp(events, "ATDF"));
+    octans_device_view_t v[2];
+    CHECK(octans_engine_get_devices(eng, v, 2) == 2);
+    CHECK(strcmp(v[0].id, v[1].id) && v[0].battery_percent + v[1].battery_percent == 109);
+    CHECK(!octans_engine_poll(eng, 1) && final_count == 2);
+    octans_engine_destroy(eng);
+    /* A partial snapshot must not associate the second unit with the
+     * first one's alias or pinned ID while the other reading is pending. */
+    octans_engine_t *both = octans_engine_create(&cfg);
+    used = preview_count = 0;
+    CHECK(!octans_engine_poll_background(both, 1));
+    CHECK(final_count == 2 && preview_count != 1);
+    octans_engine_destroy(both);
+    devices[1] = saved;
+    present = 3;
+}
+
+static void test_reconnect(const wchar_t *ini) {
+    octans_config_t cfg = {.ui_notify=receive};
+    const wchar_t *id = L"dev:04f3:eweadnx23pro";
+    CHECK(WritePrivateProfileStringW(L"DevicePoll", id, L"300", ini));
+    present = 1;
+    mouse = 61;
+    octans_engine_t *eng = octans_engine_create(&cfg);
+    CHECK(octans_engine_reload_intervals(eng, GetTickCount64()));
+    CHECK(!octans_engine_poll_background(eng, 1));
+    present = 0;
+    CHECK(!octans_engine_discover(eng, 0));
+    present = 1;
+    mouse = 83;
+    used = 0;
+    CHECK(!octans_engine_discover(eng, 0));
+    CHECK(!strcmp(events, "MTDF"));
+    octans_device_view_t v[2];
+    CHECK(octans_engine_get_devices(eng, v, 2) == 1 && v[0].battery_percent == 83 &&
+          v[0].power_state == OCTANS_PWR_DISCHARGING);
+
+    /* Remove + reinsert within the debounce window, no net path change. */
+    mouse = 84;
+    used = 0;
+    octans_engine_note_arrival(eng, L"MOUSE");
+    octans_engine_note_arrival(eng, L"mouse");
+    CHECK(!octans_engine_discover(eng, 0));
+    CHECK(!strcmp(events, "MTDF"));
+    CHECK(octans_engine_get_devices(eng, v, 2) == 1 && v[0].battery_percent == 84);
+    used = 0;
+    CHECK(!octans_engine_discover(eng, 0) && !strcmp(events, "TDF"));
+
+    /* A newly attached interface may be listed before Windows permits
+     * querying its capabilities. Its path need not change when it is ready. */
+    present = 3;
+    first = second = -1;
+    devices[1].open_error = ERROR_ACCESS_DENIED;
+    devices[1].usage_page = 0;
+    CHECK(!octans_engine_discover(eng, 0));
+    devices[1].open_error = 0;
+    devices[1].usage_page = 0xFF02;
+    first = 77;
+    used = 0;
+    CHECK(!octans_engine_poll_background(eng, 0));
+    CHECK(strchr(events, 'A') && !strchr(events, 'M') && final_count == 2);
+    octans_engine_destroy(eng);
+    CHECK(WritePrivateProfileStringW(L"DevicePoll", id, NULL, ini));
+
+    /* An unrelated device change during startup must not cancel the one
+     * pending recheck for a remembered, temporarily silent receiver. */
+    eng = octans_engine_create(&cfg);
+    mouse = -1;
+    CHECK(!octans_engine_poll_background(eng, 1));
+    CHECK(final_count == 1);
+    mouse = 49;
+    used = 0;
+    CHECK(!octans_engine_discover(eng, 0));
+    CHECK(!octans_engine_discover(eng, 1));
+    CHECK(strchr(events, 'M') && final_count == 2);
+    octans_engine_destroy(eng);
+}
+
+static void test_auto(const wchar_t *dir) {
+    octans_hid_info_t h[2] = {
+        {.vid=0x7777, .pid=0x1111, .usage_page=0xff02, .usage=2, .input_len=17, .output_len=17,
+         .path=L"port1", .group_key="group1", .interface_num=2, .product=L"Test Mouse"}
+    };
+    h[1] = h[0];
+    wcscpy(h[1].path, L"port2");
+    strcpy(h[1].group_key, "group2");
+    wchar_t path[MAX_PATH];
+    swprintf(path, MAX_PATH, L"%ls\\devices.ini", dir);
+    octans_user_rule_t rules[4];
+    octans_broad_pending_t pending = {.count=2, .hits={
+        {0, OCTANS_DEV_MOUSE, VAR_COMPX_A_OUTPUT}, {1, OCTANS_DEV_MOUSE, VAR_COMPX_A_OUTPUT}}};
+    CHECK(octans_broad_save(path, h, &pending, 2));
+    CHECK(octans_user_rules_load_file(path, rules, 4) == 2);
+    CHECK(strcmp(rules[0].section, rules[1].section));
+    CHECK(octans_broad_rule_allowed(rules, h, 2, 0));
+    CHECK(!octans_broad_rule_allowed(rules, h, 2, 1));
+    h[0].input_len++;
+    CHECK(!octans_broad_rule_allowed(rules, h, 2, 0));
+    h[0].input_len--;
+    wchar_t section[64];
+    MultiByteToWideChar(CP_UTF8, 0, rules[0].section, -1, section, 64);
+    CHECK(WritePrivateProfileStringW(section, L"auto", L"0", path));
+    CHECK(!octans_broad_save(path, h, &pending, 2));
+    CHECK(!GetPrivateProfileIntW(section, L"auto", 1, path));
+    strcpy(rules[0].section, "Auto_7777_1111");
+    CHECK(!octans_broad_rule_allowed(rules, h, 2, 0));
+    CHECK(octans_broad_rule_allowed(rules, h, 1, 0));
+    h[0].is_system_exclusive = 1;
+    CHECK(!octans_broad_rule_allowed(rules, h, 1, 0));
+    CHECK(octans_user_rules_parse_text(L"[auto]\nvid=7777\nproto=compx_a\nauto=1\n"
+                                       L"[user]\nvid=7777\nproto=compx_b\n", rules, 1) == 1);
+    CHECK(!strcmp(rules[0].section, "user"));
+    DeleteFileW(path);
+}
+
+int main(void) {
+    wchar_t tmp[MAX_PATH], root[MAX_PATH], dir[MAX_PATH], ini[MAX_PATH];
+    DWORD len = GetTempPathW(MAX_PATH, tmp);
+    if (!len || len > MAX_PATH-64 || !GetTempFileNameW(tmp, L"oct", 0, root) ||
+        !DeleteFileW(root) || !CreateDirectoryW(root, NULL) ||
+        !SetEnvironmentVariableW(L"APPDATA", root)) return 2;
+    swprintf(dir, MAX_PATH, L"%ls\\Octans", root);
+    swprintf(ini, MAX_PATH, L"%ls\\config.ini", dir);
+    stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!stop) return 2;
+    octans_hid_set_stop_event(stop);
+    test_routes();
+    test_dispatch(ini);
+    test_discovery(ini);
+    test_late_device();
+    test_reconnect(ini);
+    test_auto(dir);
+    octans_hid_set_stop_event(NULL);
+    CloseHandle(stop);
+    DeleteFileW(ini);
+    RemoveDirectoryW(dir);
+    RemoveDirectoryW(root);
+    printf("test_device_scan: %d/%d assertions passed\n", checks-failures, checks);
+    return failures != 0;
+}

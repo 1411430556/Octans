@@ -1,6 +1,8 @@
 #include "broad_scan.h"
 #include "family_request.h"
 #include "hidpp.h"
+#include "device_history.h"
+#include <windows.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -32,6 +34,15 @@ static void cache_insert(octans_broad_cache_t *c, uint64_t h) {
         memmove(&c->group_hashes[0], &c->group_hashes[1],
                 (OCTANS_BROAD_CACHE_CAP - 1u) * sizeof(uint64_t));
         c->group_hashes[OCTANS_BROAD_CACHE_CAP - 1u] = h;
+    }
+}
+
+void octans_broad_cache_forget(octans_broad_cache_t *c, const char *group) {
+    uint64_t key = hash_group_key(group);
+    for (size_t i = 0; i < c->count; ++i) {
+        if (c->group_hashes[i] != key) continue;
+        c->group_hashes[i] = c->group_hashes[--c->count];
+        break;
     }
 }
 
@@ -81,6 +92,11 @@ static octans_device_kind_t infer_kind(const octans_hid_info_t *info,
     return (guessed != OCTANS_DEV_UNKNOWN) ? guessed : OCTANS_DEV_MOUSE;
 }
 
+static void auto_section(const octans_hid_info_t *info, wchar_t out[64]) {
+    swprintf(out, 64, L"Auto2_%04X_%04X_%016llX", info->vid, info->pid,
+             (unsigned long long)octans_group_signature(info, 1, 0));
+}
+
 void octans_broad_format_rule_ini(const octans_hid_info_t *info,
                                   octans_device_kind_t kind,
                                   const char *proto_name,
@@ -98,27 +114,33 @@ void octans_broad_format_rule_ini(const octans_hid_info_t *info,
         disp[63] = L'\0';
     }
 
+    for (wchar_t *p = disp; *p; ++p)
+        if (*p == L'\r' || *p == L'\n') *p = L' ';
+    wchar_t section[64];
+    auto_section(info, section);
     const char *kind_s = octans_kind_to_ini_str(kind);
     const char *pname = proto_name ? proto_name : "compx_a";
 
     _snwprintf(
         out, out_cap - 1,
-        L"[Auto_%04X_%04X]\r\n"
+        L"[%ls]\r\n"
         L"name = %ls\r\n"
         L"kind = %hs\r\n"
         L"vid = %04X\r\n"
         L"pid = %04X\r\n"
         L"usage_page = %04X\r\n"
         L"usage = %04X\r\n"
+        L"interface = %d\r\n"
         L"proto = %hs\r\n"
         L"auto = %d\r\n",
-        (unsigned)info->vid, (unsigned)info->pid,
+        section,
         disp,
         kind_s,
         (unsigned)info->vid,
         (unsigned)info->pid,
         (unsigned)info->usage_page,
         (unsigned)info->usage,
+        info->interface_num,
         pname,
         is_auto ? 1 : 0
     );
@@ -231,11 +253,54 @@ static size_t select_candidates(const octans_hid_info_t *info,
     return n;
 }
 
+/* An auto rule may only select a template we would still try today. */
+int octans_broad_rule_allowed(const octans_user_rule_t *rule,
+                              const octans_hid_info_t *all, size_t count, size_t i) {
+    const octans_hid_info_t *h = all+i;
+    if (h->is_bluetooth || h->is_system_exclusive || h->open_error || h->usage_page < 0xFF00 ||
+        h->vid == OCTANS_LOGITECH_VID || h->vid != rule->vid || h->pid != rule->pid ||
+        h->usage_page != rule->usage_page || h->usage != rule->usage ||
+        octans_proto_skip_generic_iface(h) || octans_broad_group_has_lighting(all, count, h->group_key) ||
+        octans_proto_no_power_group(h, all, count) || octans_proto_rainy75_guard(h, all, count)) return 0;
+    if (!_strnicmp(rule->section, "Auto2_", 6)) {
+        wchar_t section[64];
+        char key[64];
+        auto_section(h, section);
+        octans_wide_to_utf8(section, key, sizeof(key));
+        if (_stricmp(rule->section, key) || rule->interface_num != h->interface_num) return 0;
+    } else {
+        if (rule->name[0] && h->product[0] && _wcsicmp(rule->name, h->product)) return 0;
+        for (size_t j = 0; j < count; ++j)
+            if (j != i && octans_user_rule_matches_iface(rule, all+j)) return 0;
+    }
+    octans_proto_variant_t cands[6];
+    size_t n = select_candidates(h, cands);
+    for (size_t k = 0; k < n; ++k)
+        if (cands[k] == rule->template_variant) return 1;
+    return 0;
+}
+
+int octans_broad_save(const wchar_t *path, const octans_hid_info_t *ifaces,
+                      const octans_broad_pending_t *pending, size_t available) {
+    size_t saved = 0;
+    for (size_t j = 0; j < pending->count && saved < available; ++j) {
+        const octans_hid_info_t *h = ifaces + pending->hits[j].iface;
+        const char *tpl = octans_variant_to_template_name(pending->hits[j].variant);
+        wchar_t ini[512], section[64], existing[8];
+        auto_section(h, section);
+        /* Never overwrite a manual edit, including a converted auto rule. */
+        if (GetPrivateProfileSectionW(section, existing, ARRAYSIZE(existing), path)) continue;
+        octans_broad_format_rule_ini(h, pending->hits[j].kind, tpl, 1, ini, ARRAYSIZE(ini));
+        if (!octans_user_rules_save_section(path, ini)) ++saved;
+    }
+    return saved != 0;
+}
+
 size_t octans_broad_scan_unknowns(const octans_hid_info_t *ifaces,
                                   size_t iface_count,
                                   int *group_hit,
                                   octans_broad_cache_t *cache,
-                                  const wchar_t *auto_save_ini_path,
+                                  octans_broad_pending_t *pending,
                                   int debug_log,
                                   octans_proto_reading_t *out_readings,
                                   size_t max_readings) {
@@ -290,10 +355,12 @@ size_t octans_broad_scan_unknowns(const octans_hid_info_t *ifaces,
                     }
                 }
 
-                if (auto_save_ini_path && auto_save_ini_path[0] && tpl_name) {
-                    wchar_t ini_buf[512];
-                    octans_broad_format_rule_ini(info, probe_rule.kind, tpl_name, 1, ini_buf, 512);
-                    octans_user_rules_save_section(auto_save_ini_path, ini_buf);
+                if (pending && tpl_name && octans_reading_is_live(&r) &&
+                    pending->count < ARRAYSIZE(pending->hits)) {
+                    size_t j = pending->count++;
+                    pending->hits[j].iface = (uint8_t)i;
+                    pending->hits[j].kind = probe_rule.kind;
+                    pending->hits[j].variant = cands[c];
                 }
 
                 if (debug_log) {

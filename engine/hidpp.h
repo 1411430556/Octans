@@ -91,6 +91,7 @@ octans_device_kind_t octans_hidpp_map_kind(uint8_t dev_type);
  * Appends discovered device readings to `out[0..max_out-1]`; returns count appended.
  */
 size_t octans_hidpp_poll_all(const octans_merge_state_t *schedule,
+                             const uint8_t *query,
                              const octans_hid_info_t *ifaces,
                              size_t iface_count,
                              octans_proto_reading_t *out,

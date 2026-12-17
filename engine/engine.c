@@ -25,6 +25,7 @@
 #include "prototable.h"
 #include "user_rules.h"
 #include "broad_scan.h"
+#include "device_history.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -71,7 +72,21 @@ typedef struct {
 struct octans_engine {
     device_interval_t intervals[OCTANS_MAX_DEVICES];
     size_t interval_count;
-    uint64_t last_poll_ms;
+    uint64_t discovery_due_ms;
+    volatile LONG generation;
+    LONG scanning_generation;
+    int incomplete;
+    int metadata_pending;
+    uint64_t metadata_retry_ms;
+    uint64_t startup_miss[OCTANS_MAX_DEVICES];
+    size_t startup_miss_count;
+    SRWLOCK arrival_lock;
+    uint64_t arrivals[OCTANS_MAX_HID_IFACES];
+    size_t arrival_count;
+    struct {
+        uint64_t group, signature;
+    } topology[OCTANS_MAX_HID_IFACES];
+    size_t topology_count;
     octans_config_t cfg;
     octans_hotplug_snapshot_t hotplug;
     octans_hid_info_t ifaces[OCTANS_MAX_HID_IFACES];
@@ -90,6 +105,9 @@ struct octans_engine {
     octans_user_rule_t user_rules[OCTANS_MAX_USER_RULES];
     size_t user_rule_count;
     octans_broad_cache_t broad_cache;
+    octans_device_history_t history;
+    uint16_t preferred[OCTANS_MAX_HID_IFACES];
+    uint8_t pinned[OCTANS_MAX_HID_IFACES];
     octans_sc900_session_t sc900_sessions[OCTANS_MAX_DEVICES];
     octans_input_session_t input_sessions[OCTANS_MAX_DEVICES];
     HANDLE poll_mutex;
@@ -299,7 +317,7 @@ static void load_user_rules(octans_engine_t *eng) {
         eng->devices_ini_path, eng->user_rules, OCTANS_MAX_USER_RULES);
 
     /* Also load optional portable devices.ini next to executable */
-    if (eng->user_rule_count < OCTANS_MAX_USER_RULES) {
+    {
         wchar_t exe_dir[MAX_PATH];
         DWORD len = GetModuleFileNameW(NULL, exe_dir, MAX_PATH);
         if (len > 0 && len < MAX_PATH) {
@@ -310,10 +328,11 @@ static void load_user_rules(octans_engine_t *eng) {
                 _snwprintf(local_ini, MAX_PATH - 1, L"%ls\\devices.ini", exe_dir);
                 local_ini[MAX_PATH - 1] = L'\0';
                 if (_wcsicmp(local_ini, eng->devices_ini_path) != 0) {
-                    eng->user_rule_count += octans_user_rules_load_file(
-                        local_ini,
-                        eng->user_rules + eng->user_rule_count,
-                        OCTANS_MAX_USER_RULES - eng->user_rule_count);
+                    octans_user_rule_t portable[OCTANS_MAX_USER_RULES];
+                    size_t n = octans_user_rules_load_file(local_ini, portable, ARRAYSIZE(portable));
+                    for (size_t i = 0; i < n; ++i)
+                        octans_user_rules_append(eng->user_rules, &eng->user_rule_count,
+                                                  OCTANS_MAX_USER_RULES, portable+i);
                 }
             }
         }
@@ -370,9 +389,17 @@ uint32_t octans_normalize_poll_interval_ms(uint32_t poll_interval_ms) {
     return poll_interval_ms;
 }
 
+static uint32_t interval_for(const octans_engine_t *eng, const char *id);
+
 int octans_engine_set_poll_interval_ms(octans_engine_t *eng, uint32_t poll_interval_ms) {
     if (!eng) return OCTANS_ERR_INVALID_ARG;
     eng->cfg.poll_interval_ms = octans_normalize_poll_interval_ms(poll_interval_ms);
+    uint64_t now = GetTickCount64();
+    eng->discovery_due_ms = now + eng->cfg.poll_interval_ms;
+    for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
+        octans_device_slot_t *s = &eng->merge.slots[i];
+        if (s->in_use) s->poll_due_ms = now + interval_for(eng, s->view.id);
+    }
     return OCTANS_OK;
 }
 
@@ -389,6 +416,7 @@ octans_engine_t *octans_engine_create(const octans_config_t *cfg) {
     load_persisted_pin(eng);
     load_persisted_aliases(eng);
     load_user_rules(eng);
+    if (eng->cfg.ui_notify) octans_history_load(&eng->history, eng->ini_path);
     eng->poll_mutex = CreateMutexW(NULL, FALSE, L"Local\\OctansHidPollMutex");
     return eng;
 }
@@ -437,17 +465,13 @@ int octans_engine_reload_intervals(octans_engine_t *eng, uint64_t now_ms) {
 }
 
 uint64_t octans_engine_next_poll(const octans_engine_t *eng, uint64_t fallback_ms) {
-    if (!eng || !eng->interval_count) return fallback_ms;
-    uint64_t next = 0;
+    if (!eng) return fallback_ms;
+    uint64_t next = eng->discovery_due_ms ? eng->discovery_due_ms : fallback_ms;
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         const octans_device_slot_t *s = &eng->merge.slots[i];
-        if (s->in_use && s->poll_due_ms && (!next || s->poll_due_ms < next)) next = s->poll_due_ms;
+        if (s->in_use && s->poll_due_ms && s->poll_due_ms < next) next = s->poll_due_ms;
     }
-    if (!next) return fallback_ms;
-    /* A settings edit can stagger two deadlines by just a few ms. Never
-       wake discovery and the unclaimed receiver slots faster than 15 s. */
-    uint64_t earliest = eng->last_poll_ms + OCTANS_MIN_POLL_INTERVAL_MS;
-    return next < earliest ? earliest : next;
+    return next;
 }
 
 void octans_engine_reload_rules(octans_engine_t *eng) {
@@ -500,6 +524,7 @@ static int poll_sc900(octans_engine_t *eng, const proto_entry_t *entry,
         session->path[511] = L'\0';
     }
     session->seen = 1;
+    int cached = 0;
     if (feature) {
         uint64_t now = GetTickCount64();
         if (now >= session->next_feature_ms) {
@@ -509,12 +534,13 @@ static int poll_sc900(octans_engine_t *eng, const proto_entry_t *entry,
                 eng->ifaces, eng->iface_count, eng->cfg.passive_listen_ms,
                 eng->cfg.debug_log, &session->latest);
             session->latest.drop_when_missing = 1;
-        }
+        } else cached = 1;
         if (!session->latest.valid) return 0;
     } else if (!octans_proto_poll_aula_sc900(entry, info, &session->dev, &session->latest)) {
         return 0;
     }
     *out = session->latest;
+    if (cached) out->cached_reading = 1;
     return 1;
 }
 
@@ -586,6 +612,43 @@ static void notify_devices(octans_engine_t *eng) {
     octans_device_view_t views[OCTANS_MAX_DEVICES];
     size_t count = octans_merge_export(&eng->merge, views, OCTANS_MAX_DEVICES);
     eng->cfg.ui_notify(views, count);
+}
+
+static int scan_invalid(octans_engine_t *eng) {
+    return octans_hid_paused() ||
+           eng->scanning_generation != InterlockedCompareExchange(&eng->generation, 0, 0);
+}
+
+/* Preview only live samples on a disposable copy. The worker still owns one
+ * complete merge, one set of deadlines and one final notification per poll. */
+static void preview_startup(octans_engine_t *eng, const octans_proto_reading_t *readings,
+                            size_t count, size_t *shown) {
+    if (count <= *shown || scan_invalid(eng)) return;
+    octans_proto_reading_t live[64];
+    size_t n = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const octans_proto_reading_t *r = readings+i;
+        if (!octans_reading_is_live(r)) continue;
+        /* Same-model IDs are assigned in the original merge order. Do not
+         * expose another unit's alias, hidden state or pin in priority order. */
+        int ambiguous = 0;
+        for (size_t k = 0; r->vid && r->poll_group[0] && k < eng->iface_count; ++k) {
+            const octans_hid_info_t *h = eng->ifaces+k;
+            if (h->vid == r->vid && h->pid == r->pid && strcmp(h->group_key, r->poll_group)) {
+                ambiguous = 1;
+                break;
+            }
+        }
+        if (!ambiguous) live[n++] = *r;
+    }
+    if (n <= *shown) return;
+    octans_merge_state_t preview = eng->merge;
+    octans_merge_apply(&preview, live, n, GetTickCount64());
+    octans_device_view_t views[OCTANS_MAX_DEVICES];
+    size_t total = octans_merge_export(&preview, views, ARRAYSIZE(views));
+    for (size_t i = 0; i < total; ++i) views[i].startup_preview = 1;
+    if (total && !scan_invalid(eng)) eng->cfg.ui_notify(views, total);
+    *shown = n;
 }
 
 static void create_barracuda_mutex(octans_engine_t *eng) {
@@ -676,7 +739,7 @@ static void service_barracuda(octans_engine_t *eng, unsigned sample_limit) {
     }
 
     const int ready = eng->barracuda_capture.dev.can_read ||
-                      octans_proto_razer_race_open(&eng->barracuda_capture, receiver->iface);
+                      (receiver->iface && octans_proto_razer_race_open(&eng->barracuda_capture, receiver->iface));
     const uint32_t delay = ready && now_ms < eng->barracuda_deadline_ms
         ? octans_proto_razer_race_step(&eng->barracuda_capture, sample_limit) : UINT32_MAX;
     const uint64_t finished_ms = GetTickCount64();
@@ -735,9 +798,9 @@ static void poll_user_rules_pass(octans_engine_t *eng,
         if (info->vid == 0u || group_hit[i] || eng->keyboard_policy[i] == FA09_K98) continue;
         for (size_t u = 0; u < eng->user_rule_count && *rcount < 64; ++u) {
             if ((eng->user_rules[u].is_auto ? 1 : 0) != want_auto) continue;
-            if (eng->user_rules[u].is_auto && !info->is_bluetooth &&
-                octans_proto_skip_generic_iface(info)) continue;
             if (!octans_user_rule_matches_iface(&eng->user_rules[u], info)) continue;
+            if (want_auto && !octans_broad_rule_allowed(&eng->user_rules[u], eng->ifaces,
+                                                         eng->iface_count, i)) continue;
             const int is_barracuda = octans_proto_is_barracuda_dongle(info);
             if (is_barracuda) {
                 if (eng->barracuda_active) break;
@@ -912,10 +975,137 @@ static void poll_gamepad_fallback(const octans_engine_t *eng, const int *claimed
                      report.status == 3 ? OCTANS_PWR_CHARGING : OCTANS_PWR_UNKNOWN;
 }
 
-static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
+static void resolve_preferences(octans_engine_t *eng) {
+    /* Pinning affects latency only. Never synthesize pins from recognition. */
+    uint64_t pins[16];
+    size_t n = 0;
+    wchar_t list[1024];
+    GetPrivateProfileStringW(L"UI", L"PinnedIds", L"", list, ARRAYSIZE(list), eng->ini_path);
+    for (wchar_t *id = list, *next; id && *id && n < ARRAYSIZE(pins); id = next) {
+        next = wcschr(id, L',');
+        if (next) *next++ = 0;
+        char utf8[64];
+        if (WideCharToMultiByte(CP_UTF8, 0, id, -1, utf8, 64, NULL, NULL))
+            pins[n++] = octans_history_view(utf8);
+    }
+    for (size_t i = 0; i < eng->iface_count; ++i) {
+        eng->preferred[i] = eng->keyboard_policy[i] == FA09_DEFAULT
+            ? octans_history_preferred(&eng->history, eng->ifaces, eng->iface_count, i,
+                                       g_protocols, g_protocols_count) : 0;
+        eng->pinned[i] = 0;
+        if (!eng->preferred[i] || !n) continue;
+        uint64_t view = octans_history_lookup(&eng->history, eng->ifaces, eng->iface_count, i);
+        for (size_t k = 0; k < n; ++k)
+            if (view && pins[k] == view) eng->pinned[i] = 1;
+    }
+}
+
+/* Preserve the original merge order (including two receivers of the same
+ * model) even when the successful queries ran in a different order. */
+static void restore_reading_order(octans_proto_reading_t *readings, uint8_t *order,
+                                  size_t start, size_t end) {
+    for (size_t i = start + 1; i < end; ++i) {
+        if (order[i-1] <= order[i]) continue;
+        octans_proto_reading_t r = readings[i];
+        uint8_t idx = order[i];
+        size_t j = i;
+        while (j > start && order[j-1] > idx) {
+            order[j] = order[j-1];
+            readings[j] = readings[j-1];
+            --j;
+        }
+        order[j] = idx;
+        readings[j] = r;
+    }
+}
+
+void octans_engine_invalidate_scan(octans_engine_t *eng) {
+    if (eng) InterlockedIncrement(&eng->generation);
+}
+
+void octans_engine_note_arrival(octans_engine_t *eng, const wchar_t *path) {
+    if (!eng || !path || !*path) return;
+    uint64_t key = octans_hotplug_path_key(path);
+    AcquireSRWLockExclusive(&eng->arrival_lock);
+    size_t i = 0;
+    while (i < eng->arrival_count && eng->arrivals[i] != key) ++i;
+    if (i == eng->arrival_count && i < ARRAYSIZE(eng->arrivals))
+        eng->arrivals[eng->arrival_count++] = key;
+    ReleaseSRWLockExclusive(&eng->arrival_lock);
+}
+
+/* Windows can reuse the same paths on rapid reconnection. Invalidate
+ * only the group which actually arrived, including its sibling collections.
+ * Keep the hints through aborted enumeration, up to a committed snapshot. */
+static void mark_arrivals(octans_engine_t *eng, uint8_t *added) {
+    AcquireSRWLockShared(&eng->arrival_lock);
+    for (size_t i = 0; eng->arrival_count && i < eng->iface_count; ++i) {
+        if (added[i]) continue;
+        uint64_t key = octans_hotplug_path_key(eng->ifaces[i].path);
+        for (size_t j = 0; j < eng->arrival_count; ++j) {
+            if (eng->arrivals[j] != key) continue;
+            for (size_t k = 0; k < eng->iface_count; ++k)
+                if (!strcmp(eng->ifaces[i].group_key, eng->ifaces[k].group_key)) added[k] = 1;
+            break;
+        }
+    }
+    ReleaseSRWLockShared(&eng->arrival_lock);
+}
+
+static int topology_contains(const octans_engine_t *eng, uint64_t group, uint64_t signature) {
+    for (size_t j = 0; j < eng->topology_count; ++j)
+        if (eng->topology[j].group == group && (!signature || eng->topology[j].signature == signature))
+            return 1;
+    return 0;
+}
+
+/* Check both buses. A newly attached charging cable can change a receiver
+ * card even if that receiver's own path hasn't changed. */
+static int affected_slot(const octans_engine_t *eng, const octans_device_slot_t *s,
+                         const uint8_t *added) {
+    if (s->view.conn == OCTANS_CONN_BLUETOOTH || !strcmp(s->poll_group[0], "xinput")) return 1;
+    for (unsigned bus = 0; bus < 2; ++bus) {
+        const char *group = s->poll_group[bus];
+        if (!*group) continue;
+        size_t k = 0;
+        while (k < eng->iface_count && strcmp(group, eng->ifaces[k].group_key)) ++k;
+        if (k < eng->iface_count) {
+            /* The previous inventory may be empty after unplug. The sleeping
+             * card still remembers its old group and must not defer a return. */
+            if (added[k]) return 1;
+        } else if (topology_contains(eng, octans_history_view(group), 0)) return 1;
+    }
+    for (size_t k = 0; k < eng->iface_count; ++k) {
+        const octans_hid_info_t *h = &eng->ifaces[k];
+        if (!added[k]) continue;
+        if (s->view.vid == h->vid && s->view.pid != h->pid) return 1;
+        int role = octans_vxe_compx_role(s->view.vid, s->view.pid);
+        if (role && role == -octans_vxe_compx_role(h->vid, h->pid)) return 1;
+    }
+    return 0;
+}
+
+static uint64_t matched_view(const octans_engine_t *eng, size_t index) {
+    const octans_hid_info_t *h = eng->ifaces+index;
+    unsigned channel = h->vid == 0x0B05u && h->pid == 0x1ACEu ? h->usage_page : 0;
+    for (size_t j = 0; j < OCTANS_MAX_DEVICES; ++j) {
+        const octans_device_slot_t *s = &eng->merge.slots[j];
+        if (!s->in_use || s->poll_deferred) continue;
+        for (unsigned bus = 0; bus < 2; ++bus)
+            if (s->poll_channel[bus] == channel && !strcmp(h->group_key, s->poll_group[bus]))
+                return octans_history_view(s->view.id);
+    }
+    return 0;
+}
+
+enum { POLL_NORMAL, POLL_HOTPLUG, POLL_RECHECK };
+
+static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int reason) {
     if (!eng) return OCTANS_ERR_INVALID_ARG;
 
     if (octans_hid_paused()) return OCTANS_ERR_IO;
+    size_t shown = 0;
+    eng->scanning_generation = InterlockedCompareExchange(&eng->generation, 0, 0);
     /* Serialize HID/BT hardware polling across Octans.exe and octans-cli.exe to prevent report contention. */
     if (eng->poll_mutex) {
         DWORD wr = octans_hid_wait(eng->poll_mutex, 5000u);
@@ -925,17 +1115,66 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         }
     }
 
-    if (octans_hid_paused()) goto interrupted;
+    if (scan_invalid(eng)) goto interrupted;
     /* The first poll after logon can race receiver wake-up: the interface is
      * present, but the first vendor query times out. Retry known auto-rule
      * devices once before concluding they are absent. */
     int is_initial_poll = !eng->initial_poll_done;
 
     int hp_changed = octans_hotplug_changed(&eng->hotplug);
-    if (force_rescan || hp_changed) {
-        eng->iface_count = octans_hid_enumerate(eng->ifaces, OCTANS_MAX_HID_IFACES);
-        if (octans_hid_paused()) goto interrupted;
-        octans_broad_cache_clear(&eng->broad_cache);
+    const int full = force_rescan || is_initial_poll;
+    const int enumerate = full || hp_changed || eng->incomplete || reason == POLL_HOTPLUG ||
+                          (eng->metadata_pending && (reason == POLL_RECHECK ||
+                                                     GetTickCount64() >= eng->metadata_retry_ms));
+    const int retry_missing = reason == POLL_RECHECK && eng->startup_miss_count;
+    if (!enumerate && reason == POLL_RECHECK && !retry_missing) {
+        if (eng->poll_mutex) ReleaseMutex(eng->poll_mutex);
+        return OCTANS_OK;
+    }
+    uint8_t added[OCTANS_MAX_HID_IFACES] = {0};
+    uint64_t signatures[OCTANS_MAX_HID_IFACES];
+    if (enumerate) {
+        /* Receiver pointers refer into the inventory about to be overwritten.
+         * No background transaction may open a replacement interface if the
+         * enumeration is interrupted before the registration pass. */
+        if (eng->barracuda_receivers)
+            for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) eng->barracuda_receivers[i].iface = NULL;
+        int complete;
+        eng->iface_count = octans_hid_enumerate_checked(eng->ifaces, OCTANS_MAX_HID_IFACES, &complete);
+        eng->incomplete = !complete;
+        if (scan_invalid(eng) || (!complete && !eng->iface_count)) goto interrupted;
+        if (full) octans_broad_cache_clear(&eng->broad_cache);
+        /* Retry transient metadata errors on the next scheduled poll. A
+         * permanently inaccessible collection must not reopen all HID devices
+         * every 15 seconds. A new arrival always gets a fresh chance. */
+        eng->metadata_retry_ms = eng->metadata_pending && !hp_changed && reason != POLL_HOTPLUG
+                               ? GetTickCount64() + OCTANS_MAX_POLL_INTERVAL_MS : 0;
+        eng->metadata_pending = 0;
+        for (size_t i = 0; i < eng->iface_count; ++i) {
+            const char *group = eng->ifaces[i].group_key;
+            if (eng->ifaces[i].open_error || !eng->ifaces[i].usage_page) eng->metadata_pending = 1;
+            signatures[i] = octans_group_signature(eng->ifaces, eng->iface_count, i);
+            added[i] = !topology_contains(eng, octans_history_view(group), signatures[i]);
+        }
+        mark_arrivals(eng, added);
+        for (size_t i = 0; i < eng->iface_count; ++i) {
+            if (!added[i]) continue;
+            const octans_hid_info_t *h = eng->ifaces+i;
+            octans_broad_cache_forget(&eng->broad_cache, h->group_key);
+            /* Fast unplug/replug can reuse the exact path with a dead handle. */
+            for (size_t j = 0; j < OCTANS_MAX_DEVICES; ++j) {
+                octans_sc900_session_t *sc = eng->sc900_sessions+j;
+                octans_input_session_t *input = eng->input_sessions+j;
+                if (sc->path[0] && !wcscmp(sc->path, h->path)) {
+                    octans_hid_close(&sc->dev);
+                    memset(sc, 0, sizeof(*sc));
+                }
+                if (input->path[0] && !wcscmp(input->path, h->path)) {
+                    octans_hid_close(&input->dev);
+                    memset(input, 0, sizeof(*input));
+                }
+            }
+        }
         dead_group_prune_absent(eng, eng->dead_fa09_groups, eng->dead_fa09_next_ms, eng->dead_fa09_fails);
         dead_group_prune_absent(eng, eng->dead_wired_258a_groups, eng->dead_wired_next_ms, eng->dead_wired_fails);
         octans_proto_classify_fa09(eng->ifaces, eng->iface_count, eng->keyboard_policy);
@@ -947,6 +1186,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
                     eng->keyboard_policy[k] = FA09_SKIP;
         }
         octans_proto_hecate_g5_max_wake_sync(eng->ifaces, eng->iface_count);
+        resolve_preferences(eng);
         if (eng->cfg.debug_log) {
             fprintf(stderr, "[octans] enumerated %zu HID interface(s)\n", eng->iface_count);
         }
@@ -962,11 +1202,22 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
     observe_poll_begin(eng);
     uint32_t previous_slots = 0;
 #endif
-    const octans_merge_state_t *schedule = (!manual && !force_rescan && !hp_changed && eng->interval_count)
-                                         ? &eng->merge : NULL;
+    const int discovery_due = full || poll_now_ms >= eng->discovery_due_ms;
+    const int previewing = is_initial_poll && !manual && eng->cfg.ui_notify;
+    const octans_merge_state_t *schedule = !full || eng->incomplete ? &eng->merge : NULL;
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         octans_device_slot_t *s = &eng->merge.slots[i];
-        s->poll_deferred = schedule && s->in_use && poll_now_ms < s->poll_due_ms;
+        s->poll_deferred = schedule && s->in_use && poll_now_ms < s->poll_due_ms &&
+                           !(enumerate && affected_slot(eng, s, added));
+        if (s->in_use && eng->incomplete) {
+            for (unsigned bus = 0; bus < 2; ++bus) {
+                const char *group = s->poll_group[bus];
+                if (!*group || !topology_contains(eng, octans_history_view(group), 0)) continue;
+                size_t k = 0;
+                while (k < eng->iface_count && strcmp(group, eng->ifaces[k].group_key)) ++k;
+                if (k == eng->iface_count) s->poll_deferred = 1;
+            }
+        }
 #ifdef OCTANS_DIAG_OBSERVER
         if (poll_session && s->in_use) {
             previous_slots |= 1u << i;
@@ -974,23 +1225,32 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         }
 #endif
     }
+    /* An unrelated hotplug must not re-query sleeping or unknown HID groups.
+     * Keep checking independent receiver channels at the discovery deadline. */
+    uint8_t query[OCTANS_MAX_HID_IFACES] = {0};
     for (size_t i = 0; i < eng->iface_count; ++i) {
         const octans_hid_info_t *info = &eng->ifaces[i];
+        query[i] = discovery_due || added[i] || octans_proto_is_barracuda_dongle(info);
+        if (retry_missing && !query[i]) {
+            uint64_t group = octans_history_view(info->group_key);
+            for (size_t k = 0; k < eng->startup_miss_count; ++k)
+                if (eng->startup_miss[k] == group) query[i] = 1;
+        }
+        for (size_t k = 0; !query[i] && k < OCTANS_MAX_DEVICES; ++k) {
+            const octans_device_slot_t *s = eng->merge.slots+k;
+            if (!s->in_use || s->poll_deferred) continue;
+            if (!strcmp(s->poll_group[0], info->group_key) ||
+                !strcmp(s->poll_group[1], info->group_key)) query[i] = 1;
+        }
         unsigned channel = info->vid == 0x0B05u && info->pid == 0x1ACEu ? info->usage_page : 0;
-        if (octans_merge_deferred(schedule, info->group_key, channel)) {
+        if (!query[i] || octans_merge_deferred(schedule, info->group_key, channel)) {
             POLL_TRACE(info->group_key, "POLL MI=%d UP=%04X:%04X skipped=interval",
                        info->interface_num, info->usage_page, info->usage);
             group_hit[i] = 1;
             /* A paired keyboard and mouse can have different polling intervals. */
-            if (rcount < 64 && octans_razer_dual_receiver(info)) {
-                for (size_t k = 0; k < OCTANS_MAX_DEVICES; ++k) {
-                    const octans_device_slot_t *s = &eng->merge.slots[k];
-                    if (!s->in_use || s->poll_deferred || s->poll_channel[0] != 1 ||
-                        strcmp(s->poll_group[0], info->group_key)) continue;
-                    if (octans_razer_query_peer(info, &readings[rcount])) ++rcount;
-                    break;
-                }
-            }
+            if (query[i] && rcount < 64 && octans_razer_dual_receiver(info) &&
+                !octans_merge_deferred(schedule, info->group_key, 1) &&
+                octans_razer_query_peer(info, &readings[rcount])) ++rcount;
             /* Keep passive input readers alive without issuing a request. */
             for (size_t k = 0; k < OCTANS_MAX_DEVICES; ++k) {
                 if (!wcscmp(eng->sc900_sessions[k].path, info->path)) eng->sc900_sessions[k].seen = 1;
@@ -1026,11 +1286,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         }
     }
 
-    if (eng->barracuda_receivers) {
-        for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) eng->barracuda_receivers[i].iface = NULL;
-    }
-
-    if (octans_hid_paused()) goto interrupted;
+    if (scan_invalid(eng)) goto interrupted;
     /* Priority 0: Manual user rules from devices.ini (auto rules run after built-in tables) */
     poll_user_rules_pass(eng, 0, is_initial_poll, group_hit, readings, &rcount);
 
@@ -1048,7 +1304,8 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
     if (h9_group && !h9_claimed && rcount < 64 && octans_h9_poll(&readings[rcount]))
         strcpy(readings[rcount++].poll_group, h9_group);
 
-    if (octans_hid_paused()) goto interrupted;
+    if (scan_invalid(eng)) goto interrupted;
+    if (previewing) preview_startup(eng, readings, rcount, &shown);
     /* Misiom XMOS/JXi wireless headsets (Aries Pro / Aries Ultra / Alpha Pro / Scorpio) */
     if (rcount < 64) {
         size_t m_start = rcount;
@@ -1063,9 +1320,11 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         }
     }
 
+    if (previewing) preview_startup(eng, readings, rcount, &shown);
     /* Family 2: Logitech HID++ */
-    rcount += octans_hidpp_poll_all(schedule, eng->ifaces, eng->iface_count, readings + rcount, 64u - rcount);
+    rcount += octans_hidpp_poll_all(schedule, query, eng->ifaces, eng->iface_count, readings + rcount, 64u - rcount);
 
+    if (previewing) preview_startup(eng, readings, rcount, &shown);
     /* Families 3..15: Data-driven protocol table */
     for (size_t i = 0; i < eng->iface_count; ++i) {
         if (eng->ifaces[i].vid == OCTANS_LOGITECH_VID &&
@@ -1075,25 +1334,39 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         }
     }
 
-    /* Persistent status inputs, then exact PID matches, then wildcards. */
     uint8_t fa09_failed[OCTANS_MAX_HID_IFACES] = {0};
     uint8_t incott_pending[OCTANS_MAX_HID_IFACES] = {0};
-    for (int pass = -1; pass < 2 && rcount < 64; ++pass) {
-      if (octans_hid_paused()) goto interrupted;
+    uint16_t learned[OCTANS_MAX_HID_IFACES] = {0};
+    uint8_t attempted[OCTANS_MAX_HID_IFACES] = {0};
+    uint8_t order[64];
+    size_t pass_start = rcount;
+    /* Persistent input, then exact and wildcard passes. Each pass runs
+     * pinned, remembered and ordinary groups, in that order. Manual
+     * rediscovery deliberately uses the unmodified table. */
+    for (int stage = -1; stage < 6 && rcount < 64; ++stage) {
+      int pass = stage < 0 ? -1 : stage / 3;
+      int priority = stage >= 0 && stage % 3 != 2;
+      if (priority && stage % 3 == 0) pass_start = rcount;
+      if (scan_invalid(eng)) goto interrupted;
       for (size_t i = 0; i < eng->iface_count && rcount < 64; ++i) {
         const octans_hid_info_t *info = &eng->ifaces[i];
         if (info->vid == 0u || group_hit[i]) continue;
+        uint16_t preferred = manual ? 0 : eng->preferred[i];
+        if (priority && (!preferred || eng->pinned[i] != (stage % 3 == 0))) continue;
         /* Claim persistent INCOTT/AULA status before any sibling Feature fallback. */
         if (pass < 0 && (info->vid != 0x093Au || (info->pid != 0x522Cu && info->pid != 0x622Cu) ||
                          info->input_len != 33u || (info->usage_page != 0xFF05u && info->usage_page != 0xFF00u))) {
             continue;
         }
-        for (size_t p = 0; p < g_protocols_count && rcount < 64; ++p) {
+        size_t end = priority ? preferred : g_protocols_count;
+        for (size_t p = priority ? preferred - 1u : 0; p < end && rcount < 64; ++p) {
+            if (!priority && preferred == p + 1) continue; /* already attempted, even on timeout */
             int is_sc900 = (g_protocols[p].variant == VAR_INDEP_AULA_SC900);
             int is_wild = (octans_dec16(g_protocols[p].pid, 2u) == 0xFFFFu);
             if (pass < 0 ? !is_sc900 : (is_sc900 || is_wild != pass)) continue;
             if (!octans_proto_matches_iface(&g_protocols[p], info)) continue;
             octans_proto_reading_t r;
+            attempted[i] = 1;
             int is_incott_wireless_feature = g_protocols[p].variant == VAR_INDEP_INCOTT_09 &&
                                             !(g_protocols[p].flags & PROTO_F_WIRED) &&
                                             octans_proto_is_incott_mouse(info);
@@ -1224,10 +1497,17 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
                 }
                 strcpy(r.poll_group, info->group_key);
                 if (info->vid == 0x0B05u && info->pid == 0x1ACEu) r.poll_channel = info->usage_page;
+                if (eng->cfg.ui_notify && pass >= 0 && eng->keyboard_policy[i] == FA09_DEFAULT &&
+                    octans_reading_is_live(&r))
+                    learned[i] = (uint16_t)(p + 1);
+                order[rcount] = (uint8_t)i;
                 readings[rcount++] = r;
                 if (dual_razer && rcount < 64 && !octans_merge_deferred(schedule, info->group_key, 1) &&
                     octans_razer_query_peer(info, &readings[rcount]))
-                    ++rcount;
+                    order[rcount++] = (uint8_t)i;
+                /* A second remembered receiver can itself be slow or asleep. */
+                if (previewing && priority && (!shown || eng->pinned[i]))
+                    preview_startup(eng, readings, rcount, &shown);
             }
             /* The SC900's siblings should skip discovery probes even while its first report is pending. */
             if (info->vid == 0x0B05u && info->pid == 0x1ACEu) {
@@ -1247,6 +1527,11 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
             break;
         }
       }
+      if (priority) {
+          if (previewing) preview_startup(eng, readings, rcount, &shown);
+          continue;
+      }
+      if (pass >= 0) restore_reading_order(readings, order, pass_start, rcount);
       if (pass < 0) {
           /* #10 exposes FF00:1 Feature 64 as well as FF05:1 Feature 9.
            * Prefer the actual battery collection regardless of enumeration order. */
@@ -1350,7 +1635,8 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         octans_hid_close(&dev);
     }
 
-    if (octans_hid_paused()) goto interrupted;
+    if (scan_invalid(eng)) goto interrupted;
+    if (previewing) preview_startup(eng, readings, rcount, &shown);
     /* Family 15.5: Apple AirPods / Beats through BLE proximity advertisements.
      * Shares the "bt:<mac>" identity with the Windows Bluetooth path below, so one card wins
      * on priority instead of showing the coarse system value twice. */
@@ -1358,7 +1644,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         rcount += octans_airpods_poll(readings + rcount, 64u - rcount, GetTickCount64());
     }
 
-    if (octans_hid_paused()) goto interrupted;
+    if (scan_invalid(eng)) goto interrupted;
     /* Family 16: Windows Bluetooth DEVPKEY_Bluetooth_Battery */
     octans_bt_battery_t bts[OCTANS_MAX_BT_DEVICES];
     size_t bt_count = octans_bt_enumerate(bts, OCTANS_MAX_BT_DEVICES);
@@ -1402,7 +1688,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         readings[rcount++] = r;
     }
 
-    if (octans_hid_paused()) goto interrupted;
+    if (scan_invalid(eng)) goto interrupted;
     /* XInput Gamepads (Xbox / GameSir / FlyDigi / Beitong / 8BitDo XInput) */
     octans_xinput_battery_t xdevs[OCTANS_MAX_XINPUT_SLOTS];
     unsigned skip_slots = 0;
@@ -1427,22 +1713,21 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
         readings[rcount++] = r;
     }
 
-    if (octans_hid_paused()) goto interrupted;
+    if (scan_invalid(eng)) goto interrupted;
     if (!x_count && !skip_slots && rcount < 64)
         poll_gamepad_fallback(eng, group_hit, readings, &rcount);
+    if (previewing) preview_startup(eng, readings, rcount, &shown);
+    octans_broad_pending_t pending = {0};
     /* Broad Discovery: probe unhit vendor-HID groups once and cache hits to devices.ini */
-    if (rcount < 64) {
+    if (rcount < 64 && !eng->incomplete) {
         size_t broad_n = octans_broad_scan_unknowns(
             eng->ifaces, eng->iface_count, group_hit, &eng->broad_cache,
-            eng->devices_ini_path, eng->cfg.debug_log,
+            &pending, eng->cfg.debug_log,
             readings + rcount, 64u - rcount);
-        if (broad_n > 0) {
-            rcount += broad_n;
-            load_user_rules(eng);
-        }
+        rcount += broad_n;
     }
 
-    if (octans_hid_paused()) goto interrupted;
+    if (scan_invalid(eng)) goto interrupted;
     const uint64_t now_ms = GetTickCount64();
     if (eng->barracuda_receivers) {
         for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
@@ -1456,13 +1741,13 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
             }
         }
     }
-    if (octans_hid_paused()) goto interrupted;
+    if (scan_invalid(eng)) goto interrupted;
 #ifdef OCTANS_DIAG_OBSERVER
     if (poll_session) observe_readings(readings, rcount);
 #endif
     /* #188: only debounce a silent FF30 while its receiver is still present.
      * A complete rescan can distinguish unplugging from a missed Feature read. */
-    if (force_rescan || hp_changed) {
+    if (enumerate && !eng->incomplete) {
         for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
             octans_device_slot_t *s = &eng->merge.slots[i];
             if (!s->in_use || s->view.vid != 0x248Au || s->view.pid != 0xFF30u ||
@@ -1484,6 +1769,8 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
             observe_cache(s, s->in_use ? "after" : "removed", now_ms);
 #endif
         if (s->in_use && !s->poll_deferred) s->poll_due_ms = now_ms + interval_for(eng, s->view.id);
+        if (s->in_use && s->poll_deferred && s->poll_due_ms <= now_ms && eng->incomplete)
+            s->poll_due_ms = now_ms + OCTANS_MIN_POLL_INTERVAL_MS;
         s->poll_deferred = 0;
     }
 
@@ -1491,14 +1778,75 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual) {
     if (poll_session) observe_poll_coverage(eng, readings, rcount, manual, force_rescan || hp_changed);
     observe_poll_end();
 #endif
-    eng->last_poll_ms = now_ms;
+    if (discovery_due) eng->discovery_due_ms = now_ms + eng->cfg.poll_interval_ms;
+    if (retry_missing || full || discovery_due) eng->startup_miss_count = 0;
+    if (enumerate && !eng->incomplete) {
+        AcquireSRWLockExclusive(&eng->arrival_lock);
+        if (!scan_invalid(eng)) eng->arrival_count = 0;
+        ReleaseSRWLockExclusive(&eng->arrival_lock);
+        eng->topology_count = eng->iface_count;
+        for (size_t i = 0; i < eng->iface_count; ++i) {
+            eng->topology[i].group = octans_history_view(eng->ifaces[i].group_key);
+            eng->topology[i].signature = signatures[i];
+        }
+        octans_history_begin(&eng->history, eng->ifaces, eng->iface_count);
+    }
     eng->initial_poll_done = 1;
+    if (!eng->incomplete && pending.count && !scan_invalid(eng) &&
+        octans_broad_save(eng->devices_ini_path, eng->ifaces, &pending,
+                          OCTANS_MAX_USER_RULES - eng->user_rule_count))
+        load_user_rules(eng);
     if (eng->poll_mutex) ReleaseMutex(eng->poll_mutex);
     notify_devices(eng);
+    if (eng->incomplete || rcount == ARRAYSIZE(readings))
+        memset(eng->history.pending, 0, sizeof(eng->history.pending));
+    if (eng->cfg.ui_notify && !eng->incomplete && !scan_invalid(eng) && rcount < ARRAYSIZE(readings)) {
+        int changed = 0;
+        for (size_t i = 0; i < eng->iface_count; ++i) {
+            if (!learned[i]) {
+                if (!attempted[i]) continue;
+                /* Reset a pending replacement on a real miss, never when a
+                 * sibling succeeded or this group wasn't scheduled. */
+                size_t k = 0;
+                const octans_hid_info_t *h = eng->ifaces+i;
+                for (; k < eng->iface_count; ++k) {
+                    if (!learned[k] || strcmp(h->group_key, eng->ifaces[k].group_key)) continue;
+                    if (h->vid == 0x0B05 && h->pid == 0x1ACE &&
+                        h->usage_page != eng->ifaces[k].usage_page) continue;
+                    break;
+                }
+                if (k == eng->iface_count) {
+                    octans_history_learn(&eng->history, eng->ifaces, eng->iface_count, i, NULL, 0);
+                    /* One bounded startup retry for a known silent group. Never
+                     * bypass safety backoff or retry explicit sleep/offline. */
+                    if (previewing && eng->preferred[i]) {
+                        size_t r = 0;
+                        while (r < rcount && strcmp(readings[r].poll_group, h->group_key)) ++r;
+                        if (r == rcount && eng->startup_miss_count < ARRAYSIZE(eng->startup_miss))
+                            eng->startup_miss[eng->startup_miss_count++] = octans_history_view(h->group_key);
+                    }
+                }
+                continue;
+            }
+            uint64_t view = matched_view(eng, i);
+            if (view)
+                changed |= octans_history_learn(&eng->history, eng->ifaces, eng->iface_count,
+                                                 i, &g_protocols[learned[i]-1], view);
+        }
+        if (changed) resolve_preferences(eng);
+        if (eng->history.dirty && (changed || enumerate) &&
+            octans_history_save(&eng->history, eng->ini_path)) eng->history.dirty = 0;
+    }
     if (!eng->cfg.ui_notify && eng->barracuda_receivers) read_barracuda_headless(eng);
     return OCTANS_OK;
 
 interrupted:
+    eng->hotplug.initialized = 0;
+    memset(eng->history.pending, 0, sizeof(eng->history.pending));
+    if (shown && eng->cfg.ui_notify) {
+        octans_device_view_t rollback = {.startup_preview = 2};
+        eng->cfg.ui_notify(&rollback, 1);
+    }
 #ifdef OCTANS_DIAG_OBSERVER
     observe_poll_end();
 #endif
@@ -1509,11 +1857,15 @@ interrupted:
 }
 
 int octans_engine_poll(octans_engine_t *eng, int force_rescan) {
-    return poll_devices(eng, force_rescan, force_rescan != 0);
+    return poll_devices(eng, force_rescan, force_rescan != 0, POLL_NORMAL);
 }
 
 int octans_engine_poll_background(octans_engine_t *eng, int force_rescan) {
-    return poll_devices(eng, force_rescan, 0);
+    return poll_devices(eng, force_rescan, 0, POLL_NORMAL);
+}
+
+int octans_engine_discover(octans_engine_t *eng, int startup_recheck) {
+    return poll_devices(eng, 0, 0, startup_recheck ? POLL_RECHECK : POLL_HOTPLUG);
 }
 
 size_t octans_engine_get_devices(const octans_engine_t *eng,

@@ -26,6 +26,7 @@ typedef struct octans_hid_info {
     int interface_num;       /**< USB MI_xx interface index, or -1 if absent. */
     int is_bluetooth;        /**< Non-zero if Bluetooth HID interface. */
     int is_system_exclusive; /**< Non-zero if Windows reserves writes (must open access=0). */
+    int unique_usb_id;     /**< Windows identifies the USB parent independently of its port. */
     int open_error;          /**< Win32 GetLastError() if metadata open failed, else 0. */
     wchar_t manufacturer[64];
     wchar_t product[64];
@@ -44,6 +45,9 @@ typedef struct octans_hid_topology {
 
 /** Enumerate currently present HID device interfaces safely (uses dwDesiredAccess=0). */
 size_t octans_hid_enumerate(octans_hid_info_t *out, size_t max_count);
+
+/** complete is false on partial enumeration, cancellation or capacity overflow. */
+size_t octans_hid_enumerate_checked(octans_hid_info_t *out, size_t max_count, int *complete);
 
 /** Resolve privacy-safe physical topology metadata. No device path is returned. */
 int octans_hid_query_topology(const wchar_t *path, octans_hid_topology_t *out);

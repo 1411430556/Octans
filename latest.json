@@ -1,9 +1,9 @@
 {
-  "version": "2.1.19",
-  "notes": "Octans v2.1.19 修复罗技 M720 蓝牙重连时可能重复显示的问题。为部分欧赛得 DK67 接收器增加备用电量查询，可能显示为 2.4G Wireless Keyboard，待真机验证。",
-  "sha256": "89AA88324B02E30308507E2CF84E46C42E82BBC7B524198BEBD088395215B8F9",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.19/Octans-Setup-v2.1.19.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.19/Octans-Setup-v2.1.19.exe",
+  "version": "2.1.20",
+  "notes": "Octans v2.1.20 会在本机自动记住成功读取电量的方式。下次启动优先读取熟悉的设备，同时继续发现新设备。改进设备重连、开机较晚就绪和同型号设备同时接入时的识别。",
+  "sha256": "B0E82CFC3F7246F6466A2BF67FFED9EA25CE29416FBDAC8D80A605D1EF1EB205",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.20/Octans-Setup-v2.1.20.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.20/Octans-Setup-v2.1.20.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }

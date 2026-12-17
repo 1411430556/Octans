@@ -100,6 +100,7 @@ $engineSources = @(
     "engine\family_request.c",
     "engine\user_rules.c",
     "engine\broad_scan.c",
+    "engine\device_history.c",
     "engine\merge.c",
     "engine\diag.c",
     "engine\engine.c"
@@ -139,6 +140,7 @@ $cliArgs = @("-std=c11", "-Os", "-Wall", "-Wextra", "-Werror", "-ffunction-secti
 if ($LASTEXITCODE -ne 0) { throw "Failed to build build\octans-cli.exe." }
 
 Write-Host "[3/7] Building & running build\test_engine.exe..."
+& .\tests\check_protocol_compat.ps1
 $testArgs = @("-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Iinclude", "-DOCTANS_DIAG_OBSERVER") +
             $coreSources + $engineSources + @("app\capture.c", "tests\test_engine.c", "-o", "build\test_engine.exe") + $backendLibs
 & clang @testArgs
@@ -200,6 +202,18 @@ foreach ($src in ($coreSources + $engineSources + @("app\capture.c", "app\app_ma
     $appObjs += $objPath
 }
 
+# Exercise the real worker scan with simulated hardware, isolated from the
+# parser tests and from the user's profile. Only this test binary wraps I/O.
+$scanMocks = @("hid_enumerate_checked", "hotplug_changed", "proto_query_iface_ex", "bt_enumerate", "airpods_poll",
+               "misiom_poll_all", "xinput_enumerate_except", "broad_scan_unknowns")
+$scanArgs = $cFlags + @("tests\test_device_scan.c", "-o", "build\test_device_scan.exe") +
+            @($appObjs | Where-Object { $_ -ne $resObj -and $_ -notlike "*\app_main.o" }) +
+            @($scanMocks | ForEach-Object { "-Wl,--wrap=octans_$_" }) + $backendLibs
+& clang @scanArgs
+if ($LASTEXITCODE -ne 0) { throw "Device scan test compilation failed." }
+& .\build\test_device_scan.exe
+if ($LASTEXITCODE -ne 0) { throw "Device scan tests failed." }
+
 $linkFlags = @("-mwindows", "-municode", "-nostdlib++", "-Wl,--gc-sections")
 if (-not $DebugBuild) {
     $linkFlags += @("-Wl,--icf=safe", "-Wl,-s")
@@ -213,7 +227,12 @@ Copy-Item -LiteralPath "installer\Octans-Diagnostics.cmd" -Destination "build\Oc
 $srcFont = "ui\fonts\AnthropicSerifWebText.ttf"
 if (Test-Path $srcFont) {
     New-Item -ItemType Directory -Force -Path "build\fonts" | Out-Null
-    Copy-Item -Force $srcFont "build\fonts\AnthropicSerifWebText.ttf"
+    $stagedFont = "build\fonts\AnthropicSerifWebText.ttf"
+    # Windows may still have an unchanged private font mapped after preview.
+    if (!(Test-Path -LiteralPath $stagedFont -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $srcFont).Hash -ne (Get-FileHash -LiteralPath $stagedFont).Hash) {
+        Copy-Item -Force -LiteralPath $srcFont -Destination $stagedFont
+    }
 }
 
 Write-Host "`n[6/7] Checking binary footprints..."

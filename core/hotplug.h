@@ -2,6 +2,7 @@
 #define OCTANS_HOTPLUG_H
 
 #include <stdint.h>
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -12,6 +13,8 @@ typedef struct octans_hotplug_snapshot {
     uint32_t iface_count;
     int initialized;
 } octans_hotplug_snapshot_t;
+
+uint64_t octans_hotplug_path_key(const wchar_t *path);
 
 /**
  * Compute zero-open HID device interface list signature via cfgmgr32.

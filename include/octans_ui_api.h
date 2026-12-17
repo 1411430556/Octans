@@ -53,6 +53,8 @@ typedef enum octans_power_state {
     OCTANS_PWR_OFFLINE
 } octans_power_state_t;
 
+#define OCTANS_SNAPSHOT_CAP 32
+
 /** Immutable snapshot of one merged peripheral for UI display. */
 typedef struct octans_device_view {
     char id[64];                       /**< Stable cross-channel ID (e.g. unitid/serial/vidpid). */
@@ -73,7 +75,8 @@ typedef struct octans_device_view {
     int8_t battery_right;              /**< Right earbud percent, -1 when not reported. */
     int8_t battery_case;               /**< Charging case percent, -1 when not reported. */
     uint8_t battery_parts;             /**< 1 when the component levels above are populated. */
-    uint8_t reserved_pad[3];           /**< Keeps the struct word-aligned for future additions. */
+    uint8_t startup_preview;           /**< 1 = live startup preview, 2 = withdraw preview. Neither completes scanning. */
+    uint8_t reserved_pad[2];
 } octans_device_view_t;
 
 #define OCTANS_DIAG_AGENT_PROBE 2
