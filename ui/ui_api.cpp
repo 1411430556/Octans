@@ -928,8 +928,10 @@ static void ApplyDeviceSnapshotOnUiThread(const octans_device_view_t *devices, s
     if (count > OCTANS_SNAPSHOT_CAP) count = OCTANS_SNAPSHOT_CAP;
 
     if (devices && count && devices[0].startup_preview) {
-        if (g_state.initial_scan_done || g_has_deferred || g_state.refresh_pending) return;
-        if (devices[0].startup_preview == 2) count = 0;
+        const auto preview = devices[0].startup_preview;
+        const bool startup = preview == OCTANS_PREVIEW_STARTUP || preview == OCTANS_PREVIEW_CLEAR_STARTUP;
+        if ((startup && g_state.initial_scan_done) || g_has_deferred || g_state.refresh_pending) return;
+        if (preview == OCTANS_PREVIEW_CLEAR_STARTUP || preview == OCTANS_PREVIEW_CLEAR_ARRIVAL) count = 0;
         FilterAndStoreDevices(devices, count);
         PanelOnDevicesChanged(g_state.devices, g_state.device_count);
         TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
@@ -956,6 +958,7 @@ static void ApplyDeviceSnapshotOnUiThread(const octans_device_view_t *devices, s
             SetTimer(g_state.host_hwnd, TIMER_SCAN_SETTLE, static_cast<UINT>(1150ULL - elapsed), nullptr);
             return;
         }
+        g_has_deferred = false;
         EvaluateLowBatteryAlerts();
         CompleteScanTransition();
         return;
@@ -2263,6 +2266,12 @@ extern "C" void octans_ui_on_devices_changed(const octans_device_view_t *devices
         ApplyDeviceSnapshotOnUiThread(devices, count);
     } else if (st.host_hwnd) {
         AcquireSRWLockExclusive(&st.pending_lock);
+        /* An arrival preview must never replace an unconsumed scan completion. */
+        if (devices && count && devices[0].startup_preview && st.has_pending_devices &&
+            (!st.pending_count || !st.pending_devices[0].startup_preview)) {
+            ReleaseSRWLockExclusive(&st.pending_lock);
+            return;
+        }
         if (devices && count > 0) {
             memcpy(st.pending_devices, devices, count * sizeof(octans_device_view_t));
         }

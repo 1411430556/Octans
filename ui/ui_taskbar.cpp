@@ -184,6 +184,7 @@ struct TaskbarWidget {
     HWND tip_window = nullptr;
     HWND tracked_bar = nullptr;
     HWND owner_bar = nullptr;
+    bool local_owner = false;
     ULONGLONG retry_order_ms = 0;
     HWINEVENTHOOK layout_hook = nullptr;
     HWINEVENTHOOK fg_hook = nullptr;
@@ -203,7 +204,7 @@ struct TaskbarWidget {
     bool ink_dark = false;
     bool dirty = true;
     bool available = false;
-    bool hidden_by_fullscreen = false;
+    bool suspended_layout = false;
     bool has_layout = false;
     RECT bounds = {};
     bool preset_changed = false;
@@ -1431,15 +1432,40 @@ static bool ShellPopupActive() {
            !wcscmp(cls, L"TaskListThumbnailWnd") || !wcscmp(cls, L"#32768");
 }
 
+// Owning a popup across threads attaches their input queues. In particular,
+// Explorer must be free to slide away while we update notification icons.
+// Work area overlap detects an unreserved edge without calling SHAppBarMessage.
+static constexpr bool UnreservedEdge(const RECT &bar, const RECT &work) {
+    const bool vertical = bar.bottom - bar.top > bar.right - bar.left;
+    const LONG middle = vertical ? bar.left + (bar.right - bar.left) / 2
+                                 : bar.top + (bar.bottom - bar.top) / 2;
+    return vertical ? middle >= work.left && middle < work.right
+                    : middle >= work.top && middle < work.bottom;
+}
+
+static constexpr bool BarSliding(const RECT &bar, const RECT &screen) {
+    if (bar.bottom - bar.top > bar.right - bar.left)
+        return bar.left < screen.left - 2 || bar.right > screen.right + 2;
+    return bar.top < screen.top - 2 || bar.bottom > screen.bottom + 2;
+}
+
+static_assert(UnreservedEdge({0,1040,1920,1080}, {0,0,1920,1080}));
+static_assert(!UnreservedEdge({0,1040,1920,1080}, {0,0,1920,1040}));
+static_assert(UnreservedEdge({-1920,0,-1880,1080}, {-1918,0,0,1080}));
+static_assert(BarSliding({0,1078,1920,1118}, {0,0,1920,1080}));
+static_assert(BarSliding({-1958,0,-1918,1080}, {-1920,0,0,1080}));
+static_assert(BarSliding({0,-18,1920,22}, {0,0,1920,1080}));
+static_assert(!BarSliding({0,1040,1920,1080}, {0,0,1920,1080}));
+
 static bool EnsureAboveTaskbar(TaskbarWidget &widget, HWND bar) {
     HWND window = widget.window;
     if (!window || !bar || !IsWindow(bar) || !IsWindowVisible(bar) ||
-        widget.hidden_by_fullscreen || !widget.has_layout) return false;
+        widget.suspended_layout || !widget.has_layout) return false;
 
     const ULONGLONG now = GetTickCount64();
     // Start temporarily hides the real GW_OWNER. Reassigning the very
     // same owner during this transition can break the next Win key.
-    if (widget.owner_bar != bar && now >= widget.retry_order_ms && !ShellPopupActive()) {
+    if (!widget.local_owner && widget.owner_bar != bar && now >= widget.retry_order_ms && !ShellPopupActive()) {
         SetLastError(0);
         if (SetWindowLongPtrW(window, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(bar)) ||
             GetLastError() == 0) widget.owner_bar = bar;
@@ -1448,7 +1474,7 @@ static bool EnsureAboveTaskbar(TaskbarWidget &widget, HWND bar) {
     if (!IsWindowVisible(window))
         SetWindowPos(window, nullptr, 0, 0, 0, 0, flags | SWP_SHOWWINDOW | SWP_NOZORDER);
     if (now < widget.retry_order_ms) return IsWindowVisible(window) != FALSE;
-    if (widget.owner_bar != bar) widget.retry_order_ms = now + 5000;
+    if (!widget.local_owner && widget.owner_bar != bar) widget.retry_order_ms = now + 5000;
 
     // Start may temporarily take the two windows out of the same enumerable
     // z-order. Missing our popup is not proof that the bar covers it.
@@ -1466,10 +1492,10 @@ static bool EnsureAboveTaskbar(TaskbarWidget &widget, HWND bar) {
 
 static void RefreshWidget(TaskbarWidget &widget, bool notify_availability_change);
 
-static void HideForFullscreen(TaskbarWidget &widget) {
-    if (widget.hidden_by_fullscreen) return;
+static void SuspendLayout(TaskbarWidget &widget) {
+    if (widget.suspended_layout) return;
     EndMotion(widget);
-    widget.hidden_by_fullscreen = true;
+    widget.suspended_layout = true;
     widget.span_history.waiting = false;
     widget.span_history.miss_since = 0;
     /* A probe started before entry can complete after exit. Discard its
@@ -1536,7 +1562,7 @@ static void HideUnavailableWidget(TaskbarWidget &widget, bool prev_available, bo
     EndMotion(widget);
     widget.available = false;
     widget.has_layout = false;
-    widget.hidden_by_fullscreen = false;
+    widget.suspended_layout = false;
     widget.span_history = {};
     widget.hover_index = widget.pressed_index = widget.rpressed_index = -1;
     HideCapsuleTooltip(widget);
@@ -1563,24 +1589,39 @@ static void RefreshWidget(TaskbarWidget &widget, bool notify_availability_change
     bool prev_available = widget.available;
     MONITORINFOEXW monitor = {};
     HWND bar = FindSelectedTaskbar(widget, monitor);
+    RECT bar_rect = {};
+    if (bar && !GetWindowRect(bar, &bar_rect)) bar = nullptr;
+    const bool unreserved = bar && UnreservedEdge(bar_rect, monitor.rcWork);
+    const bool sliding = bar && (BarSliding(bar_rect, monitor.rcMonitor) ||
+        (unreserved && (!IsWindowVisible(bar) || bar_rect.right - bar_rect.left <= 2 ||
+                         bar_rect.bottom - bar_rect.top <= 2)));
+    if (bar && !widget.local_owner && (sliding || unreserved)) {
+        // Keep this window independent even if auto-hide is switched off again.
+        if (widget.owner_bar) {
+            SetLastError(0);
+            if (SetWindowLongPtrW(widget.window, GWLP_HWNDPARENT,
+                                  reinterpret_cast<LONG_PTR>(GetState().host_hwnd)) || !GetLastError())
+                widget.owner_bar = nullptr;
+        }
+        widget.local_owner = !widget.owner_bar;
+    }
     /* Freeze the last usable layout before probing a transient shell span.
      * A hidden or displaced taskbar during fullscreen is not a lost monitor. */
-    if (bar && IsMonitorCoveredByFullscreen(widget, bar, monitor.rcMonitor)) {
+    if (bar && (sliding || IsMonitorCoveredByFullscreen(widget, bar, monitor.rcMonitor))) {
         EnsureBarHooks(widget, bar);
         widget.monitor_rect = monitor.rcMonitor;
-        HideForFullscreen(widget);
+        SuspendLayout(widget);
         return;
     }
-    const bool restoring = widget.hidden_by_fullscreen;
+    const bool restoring = widget.suspended_layout;
     if (restoring) {
         /* Restore cached geometry immediately. Let the next regular tick
          * sample the settled shell unless the display geometry changed. */
         widget.last_activity_ms = GetTickCount64();
         widget.probe_fg_dirty = true;
-        widget.hidden_by_fullscreen = false;
+        widget.suspended_layout = false;
     }
-    RECT bar_rect = {};
-    if (!bar || !IsWindowVisible(bar) || !GetWindowRect(bar, &bar_rect) ||
+    if (!bar || !IsWindowVisible(bar) ||
         !IntersectRect(&bar_rect, &bar_rect, &monitor.rcMonitor)) {
         widget.tracked_bar = nullptr;
         HideUnavailableWidget(widget, prev_available, notify_availability_change);
@@ -1693,7 +1734,7 @@ static void RefreshWidget(TaskbarWidget &widget, bool notify_availability_change
 }
 
 static void RedrawWidgetNow(TaskbarWidget &widget) {
-    if (!widget.window || !widget.has_layout || !widget.visible || widget.hidden_by_fullscreen) return;
+    if (!widget.window || !widget.has_layout || !widget.visible || widget.suspended_layout) return;
     DrawWidget(widget, widget.bounds,
                widget.icon_px, widget.visible, widget.dpi, widget.vertical);
     widget.dirty = false;
@@ -1741,7 +1782,7 @@ static LRESULT CALLBACK WidgetWindowProc(HWND window, UINT msg, WPARAM wp, LPARA
                 widget.tracked_bar = nullptr;
                 widget.has_layout = false;
                 widget.available = false;
-                widget.hidden_by_fullscreen = false;
+                widget.suspended_layout = false;
                 widget.cached_space_valid = false;
                 widget.cached_space = {};
                 widget.cached_space_bar = nullptr;
@@ -1894,7 +1935,7 @@ void OnTaskbarRefreshTimer() {
 static TaskbarTravel TravelFor(const char *id, int pos, int wanted, int *result) {
     const auto target_prefs = DisplayFor(id);
     for (auto *w : widgets) {
-        if (!w || !w->window || !w->has_layout || !w->cached_space_valid || w->hidden_by_fullscreen ||
+        if (!w || !w->window || !w->has_layout || !w->cached_space_valid || w->suspended_layout ||
             w->cached_space_bar != w->tracked_bar || !IsWindow(w->tracked_bar)) continue;
         if (target_prefs.taskbar_display[0] &&
             _wcsicmp(w->display, target_prefs.taskbar_display) != 0) continue;
@@ -2068,7 +2109,7 @@ static void ShutdownWidget(TaskbarWidget &widget) {
     widget.visible = 0;
     widget.available = false;
     widget.has_layout = false;
-    widget.hidden_by_fullscreen = false;
+    widget.suspended_layout = false;
     widget.cached_space_valid = false;
     widget.cached_space = {};
     widget.cached_space_bar = nullptr;
@@ -2154,7 +2195,11 @@ static bool SyncWidget(TaskbarWidget &widget, const wchar_t *display,
             if (!registered) return false;
         }
         MONITORINFOEXW monitor = {};
-        widget.owner_bar = FindSelectedTaskbar(widget, monitor);
+        HWND bar = FindSelectedTaskbar(widget, monitor);
+        RECT raw = {};
+        widget.local_owner = !bar || !GetWindowRect(bar, &raw) ||
+            BarSliding(raw, monitor.rcMonitor) || UnreservedEdge(raw, monitor.rcWork);
+        widget.owner_bar = widget.local_owner ? nullptr : bar;
         auto create = [&](HWND owner) {
             return CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
                 kClass, Tr(STR_TASKBAR_BATTERY), WS_POPUP, 0, 0, 0, 0, owner, nullptr, instance, &widget);

@@ -1,9 +1,9 @@
 {
-  "version": "2.1.20",
-  "notes": "Octans v2.1.20 会在本机自动记住成功读取电量的方式。下次启动优先读取熟悉的设备，同时继续发现新设备。改进设备重连、开机较晚就绪和同型号设备同时接入时的识别。",
-  "sha256": "B0E82CFC3F7246F6466A2BF67FFED9EA25CE29416FBDAC8D80A605D1EF1EB205",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.20/Octans-Setup-v2.1.20.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.20/Octans-Setup-v2.1.20.exe",
+  "version": "2.1.21",
+  "notes": "Octans v2.1.21 改进自动隐藏任务栏时的响应和托盘图标对比度，缩短迈从 A7 V3 Ultra+ 重连后的显示等待。修复戴记严选 GM3324D Pro 电量显示偏低的问题，改进多款鼠标、耳机和手柄的识别与充电状态显示。",
+  "sha256": "C001266C14F4553B9B8D97B38F080B8831875BADF889118B3438557BE003B126",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.21/Octans-Setup-v2.1.21.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.21/Octans-Setup-v2.1.21.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }

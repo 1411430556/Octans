@@ -29,6 +29,7 @@ static octans_hid_info_t devices[] = {
 };
 static int mouse, first, second, cached, paused, partial, topology_changed, enumerations;
 static size_t present = ARRAYSIZE(devices);
+static int g435_level;
 static octans_engine_t *invalidate;
 static char keyboard_id[64];
 static char events[64];
@@ -85,7 +86,12 @@ size_t __wrap_octans_xinput_enumerate_except(octans_xinput_battery_t *r, size_t 
     (void)r; (void)n; (void)skip; return 0;
 }
 size_t __wrap_octans_bt_enumerate(octans_bt_battery_t *out, size_t n) {
-    (void)out; (void)n;
+    if (g435_level && n) {
+        out[0] = (octans_bt_battery_t){.name=L"G435 Bluetooth Gaming Headset",
+            .mac="001122334455", .battery_percent=(int8_t)g435_level, .has_audio_service=1,
+            .is_connected=1, .has_property=1, .is_handsfree=1, .class_of_device=0x240404};
+        return 1;
+    }
     record('T');
     if (paused) SetEvent(stop);
     if (invalidate) octans_engine_invalidate_scan(invalidate);
@@ -100,7 +106,8 @@ size_t __wrap_octans_broad_scan_unknowns(const octans_hid_info_t *h, size_t n, i
 }
 
 static void receive(const octans_device_view_t *views, size_t count) {
-    if (count && views[0].startup_preview == 2) {
+    if (count && (views[0].startup_preview == OCTANS_PREVIEW_CLEAR_STARTUP ||
+                  views[0].startup_preview == OCTANS_PREVIEW_CLEAR_ARRIVAL)) {
         record('R');
     } else if (count && views[0].startup_preview) {
         record('P');
@@ -475,6 +482,69 @@ static void test_auto(const wchar_t *dir) {
     DeleteFileW(path);
 }
 
+static void test_a7_dock(void) {
+    /* Reproduce the ordering in the 3837:1018 capture: the dock enumerates
+     * first, then a non-battery collection, then the actual receiver. */
+    devices[0] = (octans_hid_info_t){.vid=0x3837, .pid=0x1012, .usage_page=0xFF00, .usage=1,
+        .input_len=65, .output_len=65, .interface_num=-1, .product=L"MCHOSE MagDock",
+        .path=L"dock", .group_key="dock"};
+    devices[1] = (octans_hid_info_t){.vid=0x3837, .pid=0x1018, .version=6,
+        .usage_page=0xFF0B, .usage=0xC4, .input_len=61, .output_len=61, .feature_len=61,
+        .interface_num=2, .product=L"MCHOSE A7 V3 Ultra+", .path=L"aux", .group_key="a7"};
+    devices[2] = devices[1];
+    devices[2].usage_page = 0xFF01;
+    devices[2].usage = 1;
+    devices[2].input_len = devices[2].output_len = devices[2].feature_len = 64;
+    wcscpy(devices[2].path, L"battery");
+    present = 3;
+    mouse = first = -1;
+    second = 39;
+    scan(0, "BPTDF", 1);
+    octans_config_t cfg = {.ui_notify=receive};
+    octans_engine_t *eng = octans_engine_create(&cfg);
+    present = 0;
+    CHECK(!octans_engine_poll_background(eng, 1));
+    present = 3;
+    used = preview_count = 0;
+    invalidate = eng;
+    CHECK(octans_engine_discover(eng, 0) == OCTANS_ERR_IO);
+    invalidate = NULL;
+    CHECK(!strcmp(events, "BPTR") && !octans_engine_get_devices(eng, NULL, 0));
+    used = preview_count = 0;
+    CHECK(!octans_engine_discover(eng, 0));
+    CHECK(!strcmp(events, "BPTDF") && preview_count == 1);
+    octans_device_view_t v[2];
+    CHECK(octans_engine_get_devices(eng, v, 2) == 1 && v[0].battery_percent == 39);
+    used = 0;
+    second = 42;
+    invalidate = eng;
+    octans_engine_note_arrival(eng, L"battery");
+    CHECK(octans_engine_discover(eng, 0) == OCTANS_ERR_IO);
+    invalidate = NULL;
+    CHECK(!strcmp(events, "BPTP"));
+    CHECK(octans_engine_get_devices(eng, v, 2) == 1 && v[0].battery_percent == 39);
+    octans_engine_destroy(eng);
+}
+
+static void test_g435(void) {
+    CHECK(octans_proto_skip_generic(0x046D, 0x0ACB));
+    CHECK(!octans_proto_skip_generic(0x046D, 0x0ADF));
+    octans_config_t cfg = {.ui_notify=receive};
+    octans_engine_t *eng = octans_engine_create(&cfg);
+    present = 0;
+    const int levels[] = {60, 60, 80, 80};
+    for (size_t i = 0; i < ARRAYSIZE(levels); ++i) {
+        g435_level = levels[i];
+        CHECK(octans_engine_poll(eng, 1) == OCTANS_OK);
+        octans_device_view_t v[2] = {0};
+        CHECK(octans_engine_get_devices(eng, v, 2) == 1);
+        CHECK(v[0].conn == OCTANS_CONN_BLUETOOTH && v[0].kind == OCTANS_DEV_HEADSET);
+        CHECK(v[0].battery_percent == g435_level && v[0].power_state != OCTANS_PWR_CHARGING);
+    }
+    g435_level = 0;
+    octans_engine_destroy(eng);
+}
+
 int main(void) {
     wchar_t tmp[MAX_PATH], root[MAX_PATH], dir[MAX_PATH], ini[MAX_PATH];
     DWORD len = GetTempPathW(MAX_PATH, tmp);
@@ -492,6 +562,8 @@ int main(void) {
     test_late_device();
     test_reconnect(ini);
     test_auto(dir);
+    test_g435();
+    test_a7_dock();
     octans_hid_set_stop_event(NULL);
     CloseHandle(stop);
     DeleteFileW(ini);

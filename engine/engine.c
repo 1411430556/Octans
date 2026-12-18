@@ -621,7 +621,7 @@ static int scan_invalid(octans_engine_t *eng) {
 
 /* Preview only live samples on a disposable copy. The worker still owns one
  * complete merge, one set of deadlines and one final notification per poll. */
-static void preview_startup(octans_engine_t *eng, const octans_proto_reading_t *readings,
+static void preview_live(octans_engine_t *eng, const octans_proto_reading_t *readings,
                             size_t count, size_t *shown) {
     if (count <= *shown || scan_invalid(eng)) return;
     octans_proto_reading_t live[64];
@@ -643,10 +643,11 @@ static void preview_startup(octans_engine_t *eng, const octans_proto_reading_t *
     }
     if (n <= *shown) return;
     octans_merge_state_t preview = eng->merge;
-    octans_merge_apply(&preview, live, n, GetTickCount64());
+    octans_merge_apply_preview(&preview, live, n, GetTickCount64());
     octans_device_view_t views[OCTANS_MAX_DEVICES];
     size_t total = octans_merge_export(&preview, views, ARRAYSIZE(views));
-    for (size_t i = 0; i < total; ++i) views[i].startup_preview = 1;
+    const uint8_t kind = eng->initial_poll_done ? OCTANS_PREVIEW_ARRIVAL : OCTANS_PREVIEW_STARTUP;
+    for (size_t i = 0; i < total; ++i) views[i].startup_preview = kind;
     if (total && !scan_invalid(eng)) eng->cfg.ui_notify(views, total);
     *shown = n;
 }
@@ -1305,7 +1306,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
         strcpy(readings[rcount++].poll_group, h9_group);
 
     if (scan_invalid(eng)) goto interrupted;
-    if (previewing) preview_startup(eng, readings, rcount, &shown);
+    if (previewing) preview_live(eng, readings, rcount, &shown);
     /* Misiom XMOS/JXi wireless headsets (Aries Pro / Aries Ultra / Alpha Pro / Scorpio) */
     if (rcount < 64) {
         size_t m_start = rcount;
@@ -1320,11 +1321,11 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
         }
     }
 
-    if (previewing) preview_startup(eng, readings, rcount, &shown);
+    if (previewing) preview_live(eng, readings, rcount, &shown);
     /* Family 2: Logitech HID++ */
     rcount += octans_hidpp_poll_all(schedule, query, eng->ifaces, eng->iface_count, readings + rcount, 64u - rcount);
 
-    if (previewing) preview_startup(eng, readings, rcount, &shown);
+    if (previewing) preview_live(eng, readings, rcount, &shown);
     /* Families 3..15: Data-driven protocol table */
     for (size_t i = 0; i < eng->iface_count; ++i) {
         if (eng->ifaces[i].vid == OCTANS_LOGITECH_VID &&
@@ -1506,8 +1507,14 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                     octans_razer_query_peer(info, &readings[rcount]))
                     order[rcount++] = (uint8_t)i;
                 /* A second remembered receiver can itself be slow or asleep. */
-                if (previewing && priority && (!shown || eng->pinned[i]))
-                    preview_startup(eng, readings, rcount, &shown);
+                if (eng->cfg.ui_notify && added[i] && info->vid == 0x3837u && info->pid == 0x1018u &&
+                    g_protocols[p].variant == VAR_INDEP_MCHOSE_HID4D && octans_reading_is_live(&r)) {
+                    /* The A7 can answer seconds before other USB devices finish probing.
+                     * On reconnect preview only this reading, preserving the committed list. */
+                    if (!is_initial_poll) preview_live(eng, &r, 1, &shown);
+                    else if (previewing) preview_live(eng, readings, rcount, &shown);
+                } else if (previewing && priority && (!shown || eng->pinned[i]))
+                    preview_live(eng, readings, rcount, &shown);
             }
             /* The SC900's siblings should skip discovery probes even while its first report is pending. */
             if (info->vid == 0x0B05u && info->pid == 0x1ACEu) {
@@ -1528,7 +1535,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
         }
       }
       if (priority) {
-          if (previewing) preview_startup(eng, readings, rcount, &shown);
+          if (previewing) preview_live(eng, readings, rcount, &shown);
           continue;
       }
       if (pass >= 0) restore_reading_order(readings, order, pass_start, rcount);
@@ -1636,7 +1643,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
     }
 
     if (scan_invalid(eng)) goto interrupted;
-    if (previewing) preview_startup(eng, readings, rcount, &shown);
+    if (previewing) preview_live(eng, readings, rcount, &shown);
     /* Family 15.5: Apple AirPods / Beats through BLE proximity advertisements.
      * Shares the "bt:<mac>" identity with the Windows Bluetooth path below, so one card wins
      * on priority instead of showing the coarse system value twice. */
@@ -1716,7 +1723,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
     if (scan_invalid(eng)) goto interrupted;
     if (!x_count && !skip_slots && rcount < 64)
         poll_gamepad_fallback(eng, group_hit, readings, &rcount);
-    if (previewing) preview_startup(eng, readings, rcount, &shown);
+    if (previewing) preview_live(eng, readings, rcount, &shown);
     octans_broad_pending_t pending = {0};
     /* Broad Discovery: probe unhit vendor-HID groups once and cache hits to devices.ini */
     if (rcount < 64 && !eng->incomplete) {
@@ -1844,8 +1851,13 @@ interrupted:
     eng->hotplug.initialized = 0;
     memset(eng->history.pending, 0, sizeof(eng->history.pending));
     if (shown && eng->cfg.ui_notify) {
-        octans_device_view_t rollback = {.startup_preview = 2};
-        eng->cfg.ui_notify(&rollback, 1);
+        octans_device_view_t rollback[OCTANS_MAX_DEVICES];
+        size_t n = octans_merge_export(&eng->merge, rollback, ARRAYSIZE(rollback));
+        for (size_t i = 0; i < n; ++i) rollback[i].startup_preview = OCTANS_PREVIEW_ARRIVAL;
+        if (!n) rollback[0] = (octans_device_view_t){
+            .startup_preview = eng->initial_poll_done ? OCTANS_PREVIEW_CLEAR_ARRIVAL : OCTANS_PREVIEW_CLEAR_STARTUP
+        };
+        eng->cfg.ui_notify(rollback, n ? n : 1);
     }
 #ifdef OCTANS_DIAG_OBSERVER
     observe_poll_end();

@@ -34,8 +34,8 @@ int octans_proto_parse_razer90_tx(const uint8_t *buf,
                                   uint8_t *out_val);
 void octans_proto_build_razer_pa(uint8_t cmd_id, uint8_t cmd_type, uint8_t out64[64]);
 int octans_proto_parse_razer_pa(const uint8_t *buf, size_t len, uint8_t cmd_id, uint8_t *out_val);
-void octans_proto_build_razer_kitty_v3(uint8_t cmd_id, int wireless, uint8_t out64[64]);
-int octans_proto_parse_razer_kitty_v3(const uint8_t *buf, size_t len, uint8_t cmd_id, uint8_t *out_val);
+void octans_proto_build_razer_kitty_v3(uint8_t cmd_id, int wireless, uint8_t tx, uint8_t out64[64]);
+int octans_proto_parse_razer_kitty_v3(const uint8_t *buf, size_t len, uint8_t cmd_id, uint8_t tx, uint8_t *out_val);
 int octans_proto_parse_razer_bsv2_2020(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 
 /* Razer Barracuda X 2.4G dongle (1532:0552, Macronix bridge -> Airoha RACE, Report ID 0x01). */
@@ -235,6 +235,7 @@ int octans_proto_poll_by_fa09(const proto_entry_t *e,
                               int manual);
 void octans_proto_build_darmoshark_nordic(int wireless, uint8_t out64[64]);
 int octans_proto_parse_darmoshark_nordic(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_darmoshark_retry_query(const octans_hid_info_t *info, int error);
 void octans_proto_build_darmoshark_telink(uint8_t opcode, uint8_t out21[21]);
 int octans_proto_parse_darmoshark_telink(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 
@@ -330,6 +331,8 @@ int octans_proto_parse_jabra(const uint8_t *buf,
                              octans_proto_reading_t *out,
                              int *out_nak);
 int octans_proto_parse_skullcandy(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_tb600(const uint8_t *buf, size_t len, const uint8_t token[4],
+                            octans_proto_reading_t *out);
 int octans_proto_parse_turtlebeach_stream(const uint8_t *blob,
                                           size_t len,
                                           int allow_charging,

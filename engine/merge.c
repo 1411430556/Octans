@@ -885,6 +885,11 @@ void octans_merge_apply(octans_merge_state_t *m, const octans_proto_reading_t *r
     apply_readings(m, readings, count, now_ms, 1);
 }
 
+void octans_merge_apply_preview(octans_merge_state_t *copy, const octans_proto_reading_t *live,
+                                size_t count, uint64_t now_ms) {
+    apply_readings(copy, live, count, now_ms, 0);
+}
+
 void octans_merge_apply_barracuda(octans_merge_state_t *m, const octans_proto_reading_t *reading,
                                   uint64_t now_ms) {
     if (reading->valid) {

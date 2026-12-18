@@ -4,6 +4,8 @@
 #include <windows.h>
 #include <hidsdi.h>
 #include <hidpi.h>
+#include <winioctl.h>
+#include <hidclass.h>
 
 #include "hid_dev.h"
 
@@ -201,6 +203,31 @@ int octans_hid_get_feature(octans_hid_dev_t *dev, uint8_t report_id, uint8_t *bu
         return read_result(dev, "GetFeature", report_id, buf, -1);
     }
     return read_result(dev, "GetFeature", report_id, buf, (int)len);
+}
+
+int octans_hid_query_feature(octans_hid_dev_t *dev, uint8_t *query, size_t len, uint32_t timeout_ms) {
+    if (!dev || !query || !len || len > dev->feature_len || !timeout_ms || !dev->can_write ||
+        dev->h_out == INVALID_HANDLE_VALUE || !dev->h_out_event || octans_hid_paused()) return -1;
+    /* h_out is the overlapped control path. Never overlap with a pending stream read. */
+    OVERLAPPED ov = {0};
+    ov.hEvent = dev->h_out_event;
+    ResetEvent(ov.hEvent);
+    DWORD bytes = 0;
+    const uint8_t rid = query[0];
+    (void)rid; /* Only used by the diagnostic observer. */
+    BOOL ok = DeviceIoControl(dev->h_out, IOCTL_HID_GET_FEATURE, query, (DWORD)len,
+                              query, (DWORD)len, &bytes, &ov);
+    if (!ok && GetLastError() == ERROR_IO_PENDING) {
+        if (octans_hid_wait(ov.hEvent, timeout_ms) != WAIT_OBJECT_0) {
+            CancelIoEx(dev->h_out, &ov);
+            GetOverlappedResult(dev->h_out, &ov, &bytes, TRUE);
+            dev->last_error = ERROR_TIMEOUT;
+            return read_result(dev, "GetFeature", rid, query, -1);
+        }
+        ok = GetOverlappedResult(dev->h_out, &ov, &bytes, FALSE);
+    }
+    if (!ok) dev->last_error = (int)GetLastError();
+    return read_result(dev, "GetFeature", rid, query, ok && bytes <= len ? (int)bytes : -1);
 }
 
 int octans_hid_get_input_report(octans_hid_dev_t *dev, uint8_t report_id, uint8_t *buf, size_t len) {

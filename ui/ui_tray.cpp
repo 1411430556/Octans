@@ -972,6 +972,14 @@ static void DetachTraySlotFromShell(size_t slot_index) {
     }
 }
 
+static constexpr bool TrayBackground(bool device, bool themed, bool shell) {
+    return device ? themed : shell;
+}
+static_assert(TrayBackground(false, false, true));
+static_assert(!TrayBackground(false, true, false));
+static_assert(!TrayBackground(true, false, true));
+static_assert(TrayBackground(true, true, false));
+
 static bool EnsureTraySlotIcon(
     size_t slot_index,
     const char *device_id,
@@ -984,6 +992,10 @@ static bool EnsureTraySlotIcon(
     if (slot_index >= MAX_DEVICES) return false;
     TraySlot &slot = g_tray.slots[slot_index];
 
+    // The standalone O-mark sits directly on the shell, even with a
+    // manually themed panel. Cache the actual background used to render it.
+    tb_dark = TrayBackground(dev != nullptr, tb_dark,
+        !dev && GetState().theme_mode != THEME_MODE_SYSTEM ? SystemTaskbarDarkMode() : tb_dark);
     int k_kind  = dev ? static_cast<int>(dev->kind) : -1;
     int k_pct   = dev ? static_cast<int>(dev->battery_percent) : -99;
     int k_pwr   = dev ? static_cast<int>(dev->power_state) : -1;

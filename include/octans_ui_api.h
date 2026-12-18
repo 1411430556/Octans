@@ -55,6 +55,14 @@ typedef enum octans_power_state {
 
 #define OCTANS_SNAPSHOT_CAP 32
 
+/** A preview is temporary and never completes a scan. */
+enum {
+    OCTANS_PREVIEW_STARTUP = 1,
+    OCTANS_PREVIEW_CLEAR_STARTUP,
+    OCTANS_PREVIEW_ARRIVAL,
+    OCTANS_PREVIEW_CLEAR_ARRIVAL
+};
+
 /** Immutable snapshot of one merged peripheral for UI display. */
 typedef struct octans_device_view {
     char id[64];                       /**< Stable cross-channel ID (e.g. unitid/serial/vidpid). */
@@ -75,7 +83,7 @@ typedef struct octans_device_view {
     int8_t battery_right;              /**< Right earbud percent, -1 when not reported. */
     int8_t battery_case;               /**< Charging case percent, -1 when not reported. */
     uint8_t battery_parts;             /**< 1 when the component levels above are populated. */
-    uint8_t startup_preview;           /**< 1 = live startup preview, 2 = withdraw preview. Neither completes scanning. */
+    uint8_t startup_preview;           /**< 0 = committed, otherwise OCTANS_PREVIEW_*. */
     uint8_t reserved_pad[2];
 } octans_device_view_t;
 

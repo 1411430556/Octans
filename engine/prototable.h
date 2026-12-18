@@ -354,6 +354,13 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("Razer", "Razer BlackShark V3", 0x1532, 0x057A, 0xFF14, 0x0000, -1,
      OCTANS_DEV_HEADSET, OCTANS_CONN_DONGLE_24G, FAM_RAZER90, VAR_RAZER_PA_HEADSET,
      TX_OUTPUT_REPORT, 0x02, 64, 0x02, CURVE_NONE, PROTO_F_DRAIN_FIRST),
+    /* Synapse 4 Winona T1 and Odessa T2 Wireless, receiver interfaces only. */
+    OCTANS_PROTO("Razer", "Razer Viper V4 Pro", 0x1532, 0x00E6, 0x000C, 0x0001, 3,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_RAZER90, VAR_RAZER90_MOUSE,
+     TX_FEATURE, 0x00, 91, 0x02, CURVE_NONE, PROTO_F_RETRY2),
+    OCTANS_PROTO("Razer", "Razer BlackShark V2 HyperSpeed", 0x1532, 0x0565, 0xFF14, 0x0001, 3,
+     OCTANS_DEV_HEADSET, OCTANS_CONN_DONGLE_24G, FAM_RAZER90, VAR_RAZER_KITTY_V3,
+     TX_OUTPUT_INTR, 0x02, 64, 0x02, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),
     OCTANS_PROTO("Razer", "Razer Kraken Kitty V3 Pro", 0x1532, 0x0588, 0xFF14, 0x0001, 5,
      OCTANS_DEV_HEADSET, OCTANS_CONN_DONGLE_24G, FAM_RAZER90, VAR_RAZER_KITTY_V3,
      TX_OUTPUT_INTR, 0x02, 64, 0x02, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),
@@ -2582,6 +2589,10 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("Turtle Beach", "Turtle Beach Stealth Pro II (USB)", 0x10F5, 0x229E, 0xFF13, 0x0001, -1,
      OCTANS_DEV_HEADSET, OCTANS_CONN_WIRED, FAM_INDEP, VAR_INDEP_TURTLEBEACH_GSI,
      TX_OUTPUT_INTR, 0x06, 62, 0x07, CURVE_NONE, PROTO_F_WIRED),
+    /* Swarm II settings.json type 112. 224B is the updater, never the receiver. */
+    OCTANS_PROTO("Turtle Beach", "Turtle Beach Stealth 600 PC Gen 3", 0x10F5, 0x224C, 0xFF13, 0x0001, 3,
+     OCTANS_DEV_HEADSET, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_TURTLEBEACH_GSI,
+     TX_OUTPUT_INTR, 0x06, 62, 0x07, CURVE_NONE, PROTO_F_NONE),
     OCTANS_PROTO("Turtle Beach", "Turtle Beach Stealth 700 Gen 3", 0x10F5, 0x2250, 0xFF13, 0x0001, -1,
      OCTANS_DEV_HEADSET, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_TURTLEBEACH_GSI,
      TX_OUTPUT_INTR, 0x06, 62, 0x07, CURVE_NONE, PROTO_F_NONE),
@@ -2994,6 +3005,9 @@ const proto_entry_t g_protocols[] = {
      * controller charges / is powered off, but pushes only identity frames, never 0x0E.
      * Force the table name because the HID product string is the generic "Hid Gamepade". */
     OCTANS_PROTO("Leadjoy", "Leadjoy Xeno Pro (TianJian Pro)", 0x4131, 0x830A, 0xFF80, 0x0001, 3,
+     OCTANS_DEV_GAMEPAD, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_LEADJOY_XENO,
+     TX_OUTPUT_INTR, 0x00, 65, 0x00, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),
+    OCTANS_PROTO("Leadjoy", "Leadjoy Guangjian Plus", 0x4131, 0x3519, 0xFF80, 0x0001, 4,
      OCTANS_DEV_GAMEPAD, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_LEADJOY_XENO,
      TX_OUTPUT_INTR, 0x00, 65, 0x00, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),
 };

@@ -62,6 +62,9 @@ void octans_hid_close(octans_hid_dev_t *dev);
 /** Read Feature report (sets buf[0] = report_id). Returns bytes read or -1. */
 int octans_hid_get_feature(octans_hid_dev_t *dev, uint8_t report_id, uint8_t *buf, size_t len);
 
+/* IOCTL_HID_GET_FEATURE with the device's query as both input and output. */
+int octans_hid_query_feature(octans_hid_dev_t *dev, uint8_t *query, size_t len, uint32_t timeout_ms);
+
 /** Read Input report via HidD_GetInputReport (sets buf[0] = report_id). Returns bytes read or -1. */
 int octans_hid_get_input_report(octans_hid_dev_t *dev, uint8_t report_id, uint8_t *buf, size_t len);
 
