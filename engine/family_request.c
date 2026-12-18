@@ -3316,7 +3316,17 @@ int octans_proto_parse_beken_push(const uint8_t *buf, size_t len, octans_proto_r
         chg = 1;
         is_full = 1;
     } else if (raw > 0u && raw <= 100u) {
-        pct = raw;
+        /* #213/#214: GM3324D.exe 0x413999 / 0x414878 converts steps 1..10.
+         * FA60 and the model byte are both shared. Require the HID product,
+         * never a user alias or a generic Beken name. */
+        if (dev_id == 0x01u && raw <= 10u && len == 5u && buf[2] == 0x40u &&
+            out->vid == 0x1D57u && out->pid == 0xFA60u && out->conn == OCTANS_CONN_DONGLE_24G &&
+            _wcsicmp(out->name, L"GM3324D Pro") == 0) {
+            pct = (uint8_t)(raw * 10u);
+            out->is_estimated = 1;
+        } else {
+            pct = raw;
+        }
         chg = (sub == 0x02u || sub == 0x03u || sub == 0x80u);
     } else {
         return 0;

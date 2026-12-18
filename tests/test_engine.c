@@ -2326,6 +2326,64 @@ static void test_new_vendor_protocols(void) {
     ASSERT_EQ_INT(70, r.battery_percent);
     ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
 
+    /* GM3324D Pro (dev_id 0x01) uses 10% steps, unlike Inphic's direct percent. */
+    const uint8_t gm3324d_80[5] = {0x03, 0x01, 0x40, 0x01, 0x08};
+    octans_reading_init(&r);
+    r.vid = 0x1D57u; r.pid = 0xFA60u; r.conn = OCTANS_CONN_DONGLE_24G;
+    wcscpy(r.name, L"GM3324D Pro");
+    ASSERT_EQ_INT(1, octans_proto_parse_beken_push(gm3324d_80, sizeof(gm3324d_80), &r));
+    ASSERT_EQ_INT(80, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(1, r.is_estimated);
+    ASSERT_EQ_INT(0, wcscmp(r.name, L"GM3324D Pro"));
+
+    const uint8_t gm3324d_90[5] = {0x03, 0x01, 0x40, 0x01, 0x09};
+    octans_reading_init(&r);
+    r.vid = 0x1D57u; r.pid = 0xFA60u; r.conn = OCTANS_CONN_DONGLE_24G;
+    wcscpy(r.name, L"GM3324D Pro");
+    ASSERT_EQ_INT(1, octans_proto_parse_beken_push(gm3324d_90, sizeof(gm3324d_90), &r));
+    ASSERT_EQ_INT(90, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    ASSERT_EQ_INT(1, r.is_estimated);
+
+    const uint8_t gm3324d_100[5] = {0x03, 0x01, 0x40, 0x01, 0x0A};
+    octans_reading_init(&r);
+    r.vid = 0x1D57u; r.pid = 0xFA60u; r.conn = OCTANS_CONN_DONGLE_24G;
+    wcscpy(r.name, L"GM3324D Pro");
+    ASSERT_EQ_INT(1, octans_proto_parse_beken_push(gm3324d_100, sizeof(gm3324d_100), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(1, r.is_estimated);
+
+    const uint8_t gm3324d_full[5] = {0x03, 0x01, 0x40, 0x02, 0x00};
+    octans_reading_init(&r);
+    r.vid = 0x1D57u; r.pid = 0xFA60u; r.conn = OCTANS_CONN_DONGLE_24G;
+    wcscpy(r.name, L"GM3324D Pro");
+    ASSERT_EQ_INT(1, octans_proto_parse_beken_push(gm3324d_full, sizeof(gm3324d_full), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+    ASSERT_EQ_INT(0, r.is_estimated);
+
+    /* Keep direct-percent decoding for other unknown Beken model IDs. */
+    const uint8_t other_9[5] = {0x03, 0x77, 0x40, 0x01, 0x09};
+    octans_reading_init(&r);
+    r.vid = 0x1D57u; r.pid = 0xFA60u; r.conn = OCTANS_CONN_DONGLE_24G;
+    wcscpy(r.name, L"GM3324D Pro");
+    ASSERT_EQ_INT(1, octans_proto_parse_beken_push(other_9, sizeof(other_9), &r));
+    ASSERT_EQ_INT(9, r.battery_percent);
+    ASSERT_EQ_INT(0, r.is_estimated);
+
+    /* A real 9% on a shared receiver, another PID, or a wired mouse stays 9%. */
+    for (int i = 0; i < 5; ++i) {
+        octans_reading_init(&r);
+        r.vid = i == 4 ? 0x1234u : 0x1D57u;
+        r.pid = i == 1 ? 0xFA65u : 0xFA60u;
+        r.conn = i == 2 ? OCTANS_CONN_WIRED : OCTANS_CONN_DONGLE_24G;
+        if (i != 3) wcscpy(r.name, i == 0 ? L"Attack Shark Wireless Mouse" : L"GM3324D Pro");
+        ASSERT_TRUE(octans_proto_parse_beken_push(gm3324d_90, 5, &r));
+        ASSERT_EQ_INT(9, r.battery_percent);
+        ASSERT_EQ_INT(0, r.is_estimated);
+    }
+
     /* 7. Bloody 8K */
     const uint8_t bld_dis[8] = {0x06, 0x56, 85, 0};
     octans_reading_init(&r);
