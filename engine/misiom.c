@@ -357,27 +357,96 @@ static int standard_battery(const octans_hid_info_t *info, octans_proto_reading_
     return 1;
 }
 
+/* #237. Only Aries Pro has the 55 70 interrupt query. Keep XMOS and
+ * standard battery ahead of it so working devices incur no extra writes. */
+static int aries_control(const octans_hid_info_t *h) {
+    return h->vid == 0x39A5 && h->pid == 0x3D21 && h->usage_page == 0xFF90 &&
+           h->usage == 1 && h->input_len == 64 && h->output_len == 64 &&
+           h->path[0] && !h->is_system_exclusive && !h->is_bluetooth && !h->open_error;
+}
+
+static int query_aries(const octans_hid_info_t *h, octans_proto_reading_t *r) {
+    octans_hid_dev_t dev;
+    if (octans_hid_paused() || octans_hid_open(h->path, 1, 1, &dev) < 0) return 0;
+    const uint8_t req[64] = {0x55, 0x70};
+    int ok = 0;
+    if (dev.can_read && dev.can_write && dev.input_len == 64 && dev.output_len == 64 &&
+        !octans_hid_write_output_intr_timed(&dev, req, sizeof(req), 100)) {
+        ULONGLONG deadline = GetTickCount64() + 250;
+        for (int i = 0; i < 8 && !octans_hid_paused(); ++i) {
+            ULONGLONG now = GetTickCount64();
+            if (now >= deadline) break;
+            uint8_t reply[64];
+            int n = octans_hid_read_input(&dev, reply, sizeof(reply), (uint32_t)(deadline - now));
+            if (n <= 0) break;
+            /* An exact echo is indistinguishable from a padded 0% reply. */
+            if (n != 64 || reply[0] != 0x55 || reply[1] != 0x70 ||
+                reply[2] > 100 || !memcmp(req, reply, 64)) continue;
+            octans_reading_init(r);
+            r->battery_percent = (int8_t)reply[2];
+            r->power_state = OCTANS_PWR_DISCHARGING;
+            r->valid = 1;
+            strcpy(r->source_tag, "misiom_aries");
+            ok = 1;
+            break;
+        }
+    }
+    octans_hid_close(&dev);
+    return ok;
+}
+
+/* A HID collection may appear before the audio driver. Never synthesize a
+ * second owner if the matching control path lacks a resolved USB parent. */
+static void collect_hid_group(const octans_hid_info_t *h, misiom_group_t *groups,
+                              size_t *count, size_t capacity) {
+    if ((h->vid != 0x39A5 && h->vid != 0x3206 && h->vid != 0x3A95) ||
+        h->is_bluetooth || h->open_error || h->is_system_exclusive || !h->path[0] ||
+        (!aries_control(h) && !(h->feature_len && h->num_feature_value_caps)) ||
+        !strchr(h->group_key, '@') || *count >= capacity) return;
+
+    for (size_t i = 0; i < ARRAYSIZE(kMisiomWirelessDevices); ++i) {
+        const octans_misiom_device_t *model = &kMisiomWirelessDevices[i];
+        if (model->vid != h->vid || model->pid != h->pid) continue;
+        for (size_t k = 0; k < *count; ++k) {
+            if (groups[k].dev == model &&
+                (!groups[k].usb_group[0] || !strcmp(groups[k].usb_group, h->group_key))) return;
+        }
+        misiom_group_t *g = &groups[(*count)++];
+        memset(g, 0, sizeof(*g));
+        g->dev = model;
+        strcpy(g->usb_group, h->group_key);
+        return;
+    }
+}
+
 size_t octans_misiom_poll_all(const octans_merge_state_t *schedule, const octans_hid_info_t *ifaces,
                               size_t iface_count, int *hit, octans_proto_reading_t *out, size_t max_out) {
-    if (!out || !max_out || octans_hid_paused()) return 0;
+    if (!out || !max_out || (iface_count && (!ifaces || !hit)) ||
+        iface_count > OCTANS_MAX_HID_IFACES || octans_hid_paused()) return 0;
     misiom_group_t groups[16];
     size_t group_count = 0;
     collect_candidates(&kMisiomAudioInterfaceGuid, 1, groups, &group_count, ARRAYSIZE(groups));
     collect_candidates(&kMisiomDeviceControlGuid, 0, groups, &group_count, ARRAYSIZE(groups));
 
+    for (size_t k = 0; k < iface_count; ++k)
+        if (!hit[k]) collect_hid_group(&ifaces[k], groups, &group_count, ARRAYSIZE(groups));
+
     size_t count = 0;
     for (size_t i = 0; i < group_count && count < max_out && !octans_hid_paused(); ++i) {
         const misiom_group_t *g = &groups[i];
-        if (!g->path_count) continue;
         const octans_misiom_device_t *dev = g->dev;
         char id[64];
-        octans_misiom_format_stable_id(dev->vid, dev->pid, g->paths[0].path, id, sizeof(id));
+        const char *tag = strchr(g->usb_group, '@');
+        if (tag) snprintf(id, sizeof(id), "misiom:%04x:%04x:%.8s", dev->vid, dev->pid, tag + 1);
+        else if (g->path_count) octans_misiom_format_stable_id(dev->vid, dev->pid, g->paths[0].path, id, sizeof(id));
+        else continue;
         int same_model = 0;
         for (size_t k = 0; k < group_count; ++k)
             if (k != i && groups[k].dev == dev) { same_model = 1; break; }
         int deferred = octans_merge_deferred(schedule, id, 0);
         octans_proto_reading_t r;
         int found = 0;
+        const octans_hid_info_t *aries = NULL;
         for (size_t k = 0; k < g->path_count && !deferred && !found; ++k)
             found = query_misiom_path(g->paths[k].path, &r);
 
@@ -386,13 +455,17 @@ size_t octans_misiom_poll_all(const octans_merge_state_t *schedule, const octans
             if (h->vid != dev->vid || h->pid != dev->pid || h->is_bluetooth || hit[k]) continue;
             if (g->usb_group[0] && strchr(h->group_key, '@')) {
                 if (strcmp(g->usb_group, h->group_key)) continue;
-                if (!found && !deferred) found = standard_battery(h, &r);
+                if (!found && !deferred) {
+                    if (aries_control(h)) aries = h;
+                    if (g->path_count || h->num_feature_value_caps) found = standard_battery(h, &r);
+                }
                 hit[k] = 1;
             } else if (!same_model && (found || deferred)) {
                 /* Preserve the previous guard when PnP has no instance tag. */
                 hit[k] = 1;
             }
         }
+        if (!found && aries) found = query_aries(aries, &r);
         if (!found) continue;
         r.vid = dev->vid;
         r.pid = dev->pid;

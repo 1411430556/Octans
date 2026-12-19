@@ -654,6 +654,11 @@ static void apply_readings(octans_merge_state_t *m,
         }
 
         int idx = find_matching_slot(m, r, key, readings, count, updated_this_tick);
+        /* A second idle receiver must not put a live mouse or a wired
+         * charging card to sleep, including on a partial refresh. */
+        if (idx >= 0 && r->asleep && octans_scyrox_mouse_pid(r->vid, r->pid) &&
+            (m->slots[idx].view.conn == OCTANS_CONN_WIRED ||
+             strcmp(r->stable_id, m->slots[idx].last_stable_id))) continue;
         if (idx < 0) {
             if (!r->valid) {
                 /* Never conjure a brand-new ghost card from an unseen offline/asleep reading. */
@@ -698,6 +703,7 @@ static void apply_readings(octans_merge_state_t *m,
             if (r->kind != OCTANS_DEV_MOUSE || !r->cached_reading)
                 live_wireless_conn[idx] = r->conn;
             if (octans_vxe_compx_role(r->vid, r->pid) > 0 ||
+                (!r->cached_reading && octans_scyrox_mouse_pid(r->vid, r->pid)) ||
                 (r->vid == 0x373Bu && r->pid == 0x1155u) ||
                 (r->vid == 0x1D57u && r->pid == 0xFA60u && !wcscmp(r->name, L"Attack Shark G3 Pro")))
                 /* Never retain the loop-local normalized reading. */

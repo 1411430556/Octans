@@ -416,10 +416,25 @@ int octans_proto_parse_compx_link(const uint8_t *buf, size_t len, int *out_onlin
     return 1;
 }
 
+static int scyrox_legacy_receiver(uint16_t pid) {
+    return pid == 4u || pid == 10u || pid == 14u;
+}
+
 int octans_proto_parse_scyrox_card(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
     if (!buf || !out || len != 64 || buf[0] != 8 || buf[1] != 0x2E ||
         buf[63] != octans_crc_sum_range(buf, 0, 62) || buf[6] > 1) return 0;
-    if (!buf[6]) {
+    const uint16_t expected = octans_scyrox_mouse_pid(out->vid, out->pid);
+    if (out->vid == 0x395Au && !expected) return 0;
+    /* Keep the three released receivers' layouts, including 000A reporting
+     * 0007. For new IDs require the paired USB model, even on a cable. */
+    const int strict = expected && !scyrox_legacy_receiver(out->pid);
+    const int wired = expected && out->pid == expected;
+    if (strict) {
+        uint16_t vid = (uint16_t)(buf[12] | (buf[13] << 8));
+        uint16_t pid = (uint16_t)(buf[14] | (buf[15] << 8));
+        if ((wired || buf[6] || vid || pid) && (vid != out->vid || pid != expected)) return 0;
+    }
+    if (!wired && !buf[6]) {
         out->asleep = 1;
         out->power_state = OCTANS_PWR_SLEEPING;
         return 1;
@@ -6382,13 +6397,17 @@ int octans_proto_parse_indep(const uint8_t *buf,
 
 /* ---- Live interface matcher & runner ---- */
 
+static int lunafury_pid(uint16_t pid) {
+    return pid == 0x0084u || pid == 0x0054u || pid == 0x0033u || pid == 0x0032u;
+}
+
 int octans_proto_skip_generic(uint16_t vid, uint16_t pid) {
     /* #216: ZHOU without output 55 has no alternative battery query.
      * #203: G435 0ACB has an audio/firmware interface, not the 0ADF path. */
     if ((vid == 0x372Eu && pid == 0x10BBu) || (vid == 0x046Du && pid == 0x0ACBu)) return 1;
-    if (vid == 0x395Au) return pid == 4u || pid == 10u || pid == 14u;
-    if (vid == 0x373Bu && pid == 0x1303u) return 1;
-    if (vid == 0x373Eu && (pid == 0x0084u || pid == 0x0085u || pid == 0x0086u)) return 1;
+    if (vid == 0x395Au) return octans_scyrox_mouse_pid(vid, pid) != 0;
+    if (vid == 0x373Bu && (pid == 0x1303u || pid == 0x132Au)) return 1;
+    if (vid == 0x373Eu && (lunafury_pid(pid) || pid == 0x0085u || pid == 0x0086u)) return 1;
     if (octans_rapoo_v2_push(vid, pid)) return 1;
     /* #169: the FF02 lighting dock also fits broad discovery templates.
      * Keep shared HX receivers and #171 on their exact queries even on timeout. */
@@ -6631,6 +6650,8 @@ static int is_aurora80_receiver(const octans_hid_info_t *info) {
 }
 
 int octans_proto_skip_generic_iface(const octans_hid_info_t *info) {
+    /* Aries Pro is owned by the audio group, never by broad 55 65 probes. */
+    if (info->vid == 0x39A5 && info->pid == 0x3D21 && info->usage_page == 0xFF90) return 1;
     /* The MagDock is a separate USB device. Its report-zero collection
      * times out on all four wildcard keyboard/headset queries and broad scans. */
     if (info->vid == 0x3837u && info->pid == 0x1012u && info->usage_page == 0xFF00u &&
@@ -6759,9 +6780,18 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
                !info->is_bluetooth && !info->is_system_exclusive && !info->feature_len &&
                info->input_len == 64 && info->output_len == 64 &&
                info->usage_page == 0xFF05 && info->usage == 1;
-    /* #237. The LUNA33 EVO receiver must not fall through to LAMZU. */
-    if (info->vid == 0x373Eu && info->pid == 0x0084u)
-        return e->variant == VAR_SINO_LUNAFURY && pid == info->pid &&
+    /* #237. No generic or firmware fallback on these exact interfaces. */
+    if (octans_scyrox_mouse_pid(info->vid, info->pid) &&
+        (e->variant != VAR_SCYROX_CARD || pid != info->pid ||
+         (info->open_error && !scyrox_legacy_receiver(pid)))) return 0;
+    if (info->vid == 0x373Bu && info->pid == 0x132Au)
+        return e->variant == VAR_ATK_COMPX_8K && pid == info->pid &&
+               !info->is_bluetooth && !info->is_system_exclusive && !info->open_error &&
+               info->interface_num == 1 && info->usage_page == 0xFF02u && info->usage == 2 &&
+               info->input_len == 17 && info->output_len == 17 && !info->feature_len &&
+               !_wcsicmp(info->product, L"ATK F1 V3 PIKACHU Edition");
+    if (info->vid == 0x373Eu && lunafury_pid(info->pid))
+        return e->variant == VAR_SINO_LUNAFURY && pid == info->pid && !info->open_error &&
                !info->is_bluetooth && !info->is_system_exclusive && info->interface_num == 2 &&
                info->usage_page == 0xFFFFu && !info->usage && !info->input_len &&
                !info->output_len && info->feature_len == 65u;
@@ -7356,7 +7386,8 @@ static void init_reading_from_entry(const proto_entry_t *e,
     r->kind = e->kind;
     r->conn = (e->flags & PROTO_F_WIRED) ? OCTANS_CONN_WIRED
             : (info->is_bluetooth ? OCTANS_CONN_BLUETOOTH : e->conn);
-    r->merge_by_stable_id = (e->variant == VAR_INDEP_EWEADN_S9 || e->variant == VAR_ATK_COMPX_8K) &&
+    r->merge_by_stable_id = (e->variant == VAR_INDEP_EWEADN_S9 ||
+                            (e->variant == VAR_ATK_COMPX_8K && !(e->flags & PROTO_F_WIRED))) &&
                             info->group_key[0];
     /* Receiver-online inference: plugging the charging cable (or powering off) makes
      * 4131:830A MI_03 disappear while only the 4131:8008 R20 receiver stays online.
@@ -9360,13 +9391,22 @@ static int run_feature_or_output_live(const proto_entry_t *e,
         req[0] = 8;
         req[1] = 0x2E;
         req[63] = octans_crc_sum_range(req, 0, 62);
-        ok = hid_query_out_parse(&dev, req, 64, 4, 180, 64, octans_proto_parse_scyrox_card, out);
+        /* New interfaces get a single interrupt write. A silent device
+         * ends the wait on its first timeout, without a control transfer. */
+        if (scyrox_legacy_receiver(info->pid))
+            ok = hid_query_out_parse(&dev, req, 64, 4, 180, 64, octans_proto_parse_scyrox_card, out);
+        else
+            ok = hid_query_tx_ctx(&dev, 3, req, 64, 4, 180, -64, wrap_plain_parse,
+                                  (void *)octans_proto_parse_scyrox_card, out);
     } else if (e->variant == VAR_ATK_COMPX_8K && dev.output_len == 17u && dev.can_read) {
-        octans_proto_build_compx(3, req);
-        ok = hid_query_tx_ctx(&dev, 2, req, 17, 3, 220, -17, parse_atk_link, NULL, out);
+        if (!(e->flags & PROTO_F_WIRED)) {
+            octans_proto_build_compx(3, req);
+            ok = hid_query_tx_ctx(&dev, 2, req, 17, 3, 220, -17, parse_atk_link, NULL, out);
+        }
         if (!ok || !out->asleep) {
             octans_proto_build_compx(4, req);
-            ok = hid_query_out_parse(&dev, req, 17, 4, 350, -17, octans_proto_parse_atk_compx_battery, out);
+            ok = hid_query_tx_ctx(&dev, (e->flags & PROTO_F_WIRED) ? 3 : 2, req, 17, 4, 350, -17,
+                                  wrap_plain_parse, (void *)octans_proto_parse_atk_compx_battery, out);
         }
     } else if (e->family == FAM_SINOWEALTH && dev.feature_len >= 64) {
         size_t flen = (dev.feature_len <= sizeof(req)) ? dev.feature_len : 65u;
@@ -11787,7 +11827,9 @@ int octans_proto_query_iface_ex(const proto_entry_t *e,
     if ((e->variant == VAR_INDEP_ZG4 || e->variant == VAR_RAZER_MABEL ||
          (info->vid == 0x3654u && info->pid == 0x5055u) ||
          (info->vid == 0x1532u && info->pid == 0x053Cu) ||
-         (info->vid == 0x373Bu && (info->pid == 0x1154u || info->pid == 0x1155u))) &&
+         (info->vid == 0x373Eu && lunafury_pid(info->pid)) ||
+         octans_scyrox_mouse_pid(info->vid, info->pid) ||
+         (info->vid == 0x373Bu && (info->pid == 0x1154u || info->pid == 0x1155u || info->pid == 0x132Au))) &&
         !octans_proto_matches_iface(e, info)) return 0;
     if ((e->variant == VAR_INDEP_EWEADN_S9 || e->variant == VAR_RAZER_KITTY_V3 ||
          e->variant == VAR_INDEP_CHERRY_MW5500 || e->variant == VAR_INDEP_ROG_PELTA ||

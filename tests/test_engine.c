@@ -7744,6 +7744,123 @@ static void test_g3_pro(void) {
     ASSERT_TRUE(!unique_protocol_entry(&info));
 }
 
+/* #237: run both bus orders and force a fresh receiver after unplug. */
+static void check_pr237_pair(octans_proto_reading_t radio, octans_proto_reading_t usb) {
+    for (int order = 0; order < 2; ++order) {
+        octans_merge_state_t s = {0};
+        octans_device_view_t v[2];
+        octans_proto_reading_t pair[2];
+        pair[order] = radio;
+        pair[1 - order] = usb;
+        octans_merge_apply(&s, pair, 2, 1000);
+        ASSERT_EQ_INT(1, octans_merge_export(&s, v, 2));
+        ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, v[0].conn);
+        ASSERT_EQ_INT(90, v[0].battery_percent);
+        ASSERT_EQ_INT(OCTANS_PWR_CHARGING, v[0].power_state);
+        octans_merge_apply(&s, &radio, 1, 2000);
+        ASSERT_EQ_INT(1, octans_merge_export(&s, v, 2));
+        ASSERT_EQ_INT(58, v[0].battery_percent);
+        ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, v[0].power_state);
+        octans_merge_apply(&s, &usb, 1, 3000);
+        ASSERT_EQ_INT(1, octans_merge_export(&s, v, 2));
+        ASSERT_EQ_INT(OCTANS_CONN_WIRED, v[0].conn);
+    }
+}
+
+static void test_pr237_extra_mice(void) {
+    octans_hid_info_t aries = {.vid=0x39A5,.pid=0x3D21,.usage_page=0xFF90,.usage=1};
+    ASSERT_TRUE(octans_proto_skip_generic_iface(&aries));
+    static const uint16_t scyrox[][2] = {{4,3},{6,5},{8,7},{10,9},{12,11},{14,13},{16,15},{18,17}};
+    octans_hid_info_t h = {.vid=0x395A, .usage_page=0xFF00, .usage=2, .interface_num=2,
+        .input_len=64, .output_len=64};
+    octans_proto_reading_t both[2];
+    for (size_t i = 0; i < sizeof(scyrox)/sizeof(scyrox[0]); ++i) {
+        for (int wire = 0; wire < 2; ++wire) {
+            h.pid = scyrox[i][wire];
+            strcpy(h.group_key, wire ? "usb" : "rx");
+            const proto_entry_t *p = unique_protocol_entry(&h);
+            ASSERT_TRUE(p && p->variant == VAR_SCYROX_CARD && octans_proto_skip_generic_iface(&h));
+            if (!p) return;
+            h.interface_num = 1;
+            ASSERT_TRUE(!unique_protocol_entry(&h));
+            h.interface_num = 2;
+            h.output_len = 63;
+            ASSERT_TRUE(!unique_protocol_entry(&h));
+            h.output_len = 64;
+            h.is_system_exclusive = 1;
+            ASSERT_TRUE(!unique_protocol_entry(&h));
+            h.is_system_exclusive = 0;
+            octans_proto_reading_t *r = both + wire;
+            octans_proto_init_reading_from_entry(p, &h, r);
+            uint8_t data[64] = {8,0x2E,[4]=wire ? 90 : 58,wire,!wire,[12]=0x5A,0x39};
+            data[14] = (uint8_t)scyrox[i][1];
+            if (h.pid != 4 && h.pid != 10 && h.pid != 14) {
+                data[14]++;
+                data[63] = octans_crc_sum_range(data,0,62);
+                ASSERT_TRUE(!octans_proto_parse_scyrox_card(data,64,r));
+                data[14]--;
+                ASSERT_TRUE(!octans_proto_parse_scyrox_card(data,64,r));
+            } else if (h.pid == 10) data[14] = 7; /* existing V12M Ultra */
+            data[63] = octans_crc_sum_range(data,0,62);
+            ASSERT_TRUE(octans_proto_parse_scyrox_card(data,64,r) && r->valid && !r->asleep);
+        }
+        check_pr237_pair(both[0],both[1]);
+        octans_merge_state_t s = {0};
+        octans_device_view_t v[2];
+        octans_merge_apply(&s,both,1,1000);
+        octans_proto_reading_t sleep = both[0];
+        sleep.asleep = 1; sleep.valid = sleep.link_online = 0;
+        strcpy(sleep.stable_id,"second");
+        octans_merge_apply_preview(&s,&sleep,1,1500);
+        ASSERT_TRUE(octans_merge_export(&s,v,2)==1 && v[0].power_state==OCTANS_PWR_DISCHARGING);
+        strcpy(sleep.stable_id,both[0].stable_id);
+        octans_merge_apply_preview(&s,&sleep,1,1600);
+        ASSERT_TRUE(octans_merge_export(&s,v,2)==1 && v[0].power_state==OCTANS_PWR_SLEEPING);
+        octans_merge_apply(&s,both+1,1,2000);
+        octans_merge_apply_preview(&s,&sleep,1,2500);
+        ASSERT_TRUE(octans_merge_export(&s,v,2)==1 && v[0].power_state==OCTANS_PWR_CHARGING);
+    }
+    h.pid = 19;
+    ASSERT_TRUE(!unique_protocol_entry(&h));
+    h = (octans_hid_info_t){.vid=0x373E, .usage_page=0xFFFF, .interface_num=2, .feature_len=65};
+    const uint16_t luna[][2] = {{0x84,0x54},{0x33,0x32}};
+    for (int i = 0; i < 2; ++i) {
+        for (int wire = 0; wire < 2; ++wire) {
+            h.pid = luna[i][wire];
+            strcpy(h.group_key,wire ? "usb" : "rx");
+            const proto_entry_t *p = unique_protocol_entry(&h);
+            ASSERT_TRUE(p && p->variant==VAR_SINO_LUNAFURY && octans_proto_skip_generic_iface(&h));
+            if (!p) return;
+            octans_proto_init_reading_from_entry(p,&h,&both[wire]);
+            ASSERT_TRUE(!wcscmp(both[wire].name, i ? L"LUNA33" : L"LUNA33 EVO"));
+            uint8_t packet[65] = {0,0xA1,0,wire ? 2 : 0,2,0,0x83,wire,wire ? 90 : 58};
+            ASSERT_TRUE(!octans_proto_parse_oyrein(packet,65,&both[wire]));
+            packet[3] ^= 2;
+            ASSERT_TRUE(octans_proto_parse_oyrein(packet,65,&both[wire]));
+            h.usage = 1;
+            ASSERT_TRUE(!unique_protocol_entry(&h));
+            h.usage = 0;
+            h.feature_len = 64;
+            ASSERT_TRUE(!unique_protocol_entry(&h));
+            h.feature_len = 65;
+        }
+        check_pr237_pair(both[0],both[1]);
+    }
+    h = (octans_hid_info_t){.vid=0x373B,.pid=0x132A,.usage_page=0xFF02,.usage=2,.interface_num=1,
+        .input_len=17,.output_len=17,.group_key="usb",.product=L"ATK F1 V3 PIKACHU Edition"};
+    const proto_entry_t *p = unique_protocol_entry(&h);
+    ASSERT_TRUE(p && p->variant==VAR_ATK_COMPX_8K && (p->flags & PROTO_F_WIRED));
+    ASSERT_TRUE(octans_proto_skip_generic_iface(&h));
+    h.usage_page=0xFF04;
+    ASSERT_TRUE(!unique_protocol_entry(&h));
+    h.usage_page=0xFF02;
+    h.input_len=64;
+    ASSERT_TRUE(!unique_protocol_entry(&h));
+    h.input_len=17;
+    wcscpy(h.product,L"Wireless mouse 8k dongle-M");
+    ASSERT_TRUE(!unique_protocol_entry(&h));
+}
+
 static void test_pr237_receivers(void) {
     /* A HUB 2.0.0 model catalog: receiver, USB PID. The older 1B11
      * remains allowed to omit the embedded model field. */
@@ -14057,6 +14174,7 @@ int main(void) {
     test_hp_e1lv_24g();
     test_sony_h9();
     test_g3_pro();
+    test_pr237_extra_mice();
     test_pr237_receivers();
     test_zg4_and_barracuda();
     test_zero();

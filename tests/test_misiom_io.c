@@ -11,7 +11,7 @@
 #include "../core/hid_parse.h"
 
 /* #237. No device I/O. Two identical receivers with independent reports. */
-static int checks, paused, opens, closes, features, queries, reverse, offline, single;
+static int checks, paused, opens, closes, features, queries, reverse, offline, single, hid_only, writes, reads, echo;
 #define CHECK(v) do { ++checks; assert(v); } while (0)
 static int mock_usb_group(const wchar_t *path, char out[64]) {
     if (wcsstr(path, L"aaaa")) strcpy(out, "aries@11111111");
@@ -23,9 +23,14 @@ static int mock_usb_group(const wchar_t *path, char out[64]) {
 static int mock_paused(void) { return paused; }
 
 static int mock_open(const wchar_t *path, int write, int read, octans_hid_dev_t *dev) {
-    CHECK(!write && !read && !wcscmp(path, L"bbbb-hid"));
     ++opens;
-    *dev = (octans_hid_dev_t){0};
+    if (write || read) {
+        CHECK(write && read && !wcscmp(path, L"aries"));
+        *dev = (octans_hid_dev_t){.can_read=1, .can_write=1, .input_len=64, .output_len=64};
+    } else {
+        CHECK(!wcscmp(path, L"bbbb-hid"));
+        *dev = (octans_hid_dev_t){0};
+    }
     return 0;
 }
 static void mock_close(octans_hid_dev_t *dev) { (void)dev; ++closes; }
@@ -40,7 +45,7 @@ static int mock_standard(octans_hid_dev_t *dev, int *percent, int *signal, uint1
 static int mock_list_size(unsigned long *count, LPGUID guid, DEVINSTID_W id, unsigned long flags) {
     (void)id;
     (void)flags;
-    *count = guid && guid->Data1 == 0x6994AD04u ? 2048u : 1u;
+    *count = !hid_only && guid && guid->Data1 == 0x6994AD04u ? 2048u : 1u;
     return 0;
 }
 
@@ -104,6 +109,26 @@ static int mock_ioctl(HANDLE h, DWORD code, void *in, DWORD n, void *out, DWORD 
 }
 static int mock_close_handle(HANDLE h) { (void)h; return 1; }
 
+static int mock_write(octans_hid_dev_t *dev, const uint8_t *b, size_t n, uint32_t timeout) {
+    const uint8_t expected[64] = {0x55,0x70};
+    CHECK(dev->can_write && n == 64 && !memcmp(b, expected, 64) && timeout == 100);
+    ++writes;
+    reads = 0;
+    return 0;
+}
+static int mock_input(octans_hid_dev_t *dev, uint8_t *b, size_t n, uint32_t timeout) {
+    CHECK(dev->can_read && n == 64 && timeout && timeout <= 250);
+    memset(b, 0, 64);
+    b[0] = 0x55;
+    b[1] = 0x70;
+    ++reads;
+    if (reads == 1 || echo) return 64;
+    if (reads == 2) b[1] = 0x65;
+    b[2] = reads == 3 ? 101 : 67;
+    return 64;
+}
+#define octans_hid_write_output_intr_timed mock_write
+#define octans_hid_read_input mock_input
 #define octans_usb_interface_group mock_usb_group
 #define octans_hid_paused mock_paused
 #define octans_hid_open mock_open
@@ -164,6 +189,42 @@ int main(void) {
     int old = !strcmp(v[0].id, "dev:39a5:misiomariespro") ? 0 : 1;
     CHECK(!strcmp(v[old].id, "dev:39a5:misiomariespro") && v[old].battery_percent == 83);
     CHECK(v[!old].battery_percent == 52);
+    hid_only = 1;
+    h[0] = (octans_hid_info_t){.vid=0x39A5,.pid=0x3D21,.usage_page=0xFF90,.usage=1,
+        .input_len=64,.output_len=64,.path=L"aries",.group_key="aries@11111111"};
+    CHECK(!octans_misiom_poll_all(NULL,h,1,NULL,r,3));
+    CHECK(!octans_misiom_poll_all(NULL,h,OCTANS_MAX_HID_IFACES+1,hit,r,3));
+    CHECK(aries_control(h));
+    h[0].pid++;
+    CHECK(!aries_control(h));
+    h[0].pid--;
+    h[0].is_bluetooth=1;
+    CHECK(!aries_control(h));
+    h[0].is_bluetooth=0;
+    h[0].is_system_exclusive=1;
+    CHECK(!aries_control(h));
+    h[0].is_system_exclusive=0;
+    h[0].usage_page=0xFF02;
+    memset(hit,0,sizeof(hit));
+    CHECK(!octans_misiom_poll_all(NULL,h,1,hit,r,3) && !writes && !hit[0]);
+    h[0].usage_page=0xFF90;
+    CHECK(octans_misiom_poll_all(NULL,h,1,hit,r,3)==1 && hit[0]);
+    CHECK(writes==1 && reads==4 && r[0].battery_percent==67 && !strcmp(first,r[0].stable_id));
+    echo=1;
+    memset(hit,0,sizeof(hit));
+    CHECK(!octans_misiom_poll_all(NULL,h,1,hit,r,3) && writes==2 && reads==8);
+    hid_only=0;single=1;reverse=0;
+    memset(hit,0,sizeof(hit));
+    CHECK(octans_misiom_poll_all(NULL,h,1,hit,r,3)==1 && writes==2 && r[0].battery_percent==83);
+    CHECK(!strcmp(first,r[0].stable_id));
+    hid_only=1;
+    h[0].vid=0x3A95;h[0].pid=0x3EE3;
+    h[0].feature_len=64;h[0].num_feature_value_caps=1;
+    wcscpy(h[0].path,L"bbbb-hid");
+    memset(hit,0,sizeof(hit));
+    CHECK(octans_misiom_poll_all(NULL,h,1,hit,r,3)==1 && writes==2 && r[0].battery_percent==52);
+    CHECK(!wcscmp(r[0].name,L"Misiom Scorpio Base") && hit[0]);
+    CHECK(opens==closes);
     printf("Misiom I/O: %d checks passed\n", checks);
     return 0;
 }
