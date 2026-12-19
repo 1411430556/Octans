@@ -4702,6 +4702,12 @@ static void test_v1215_rapoo_nl_scyrox_flydigi_v1_aula_w8k(void) {
     beat[13]=0;
     ASSERT_TRUE(octans_proto_parse_flydigi_v1(beat, sizeof(beat), &r));
     ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, r.conn);
+    beat[1]=0xFE; beat[2]=0x77; /* operator packet with accidental EC */
+    ASSERT_TRUE(!octans_proto_parse_flydigi_v1(beat, sizeof(beat), &r));
+    beat[1]=0xFF; beat[2]=0xF0; beat[11]=0x1F;
+    ASSERT_TRUE(octans_proto_parse_flydigi_v1(beat, sizeof(beat), &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    ASSERT_EQ_INT(-1, r.battery_percent);
     beat[0]=5;
     ASSERT_TRUE(!octans_proto_parse_flydigi_v1(beat, sizeof(beat), &r));
     uint8_t fd1_req[12];

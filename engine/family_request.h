@@ -546,6 +546,7 @@ int octans_proto_should_mute_failed_wired_258a(const octans_hid_info_t *info,
                                                size_t iface_count);
 int octans_proto_is_barracuda_dongle(const octans_hid_info_t *info);
 void octans_proto_classify_fa09(const octans_hid_info_t *ifaces, size_t count, uint8_t *policy);
+int octans_proto_is_k98_pro(const octans_hid_info_t *info);
 int octans_proto_is_cx_fa09_receiver(const octans_hid_info_t *info);
 int octans_proto_cx_fa09_uses_interrupt_write(const octans_hid_info_t *info);
 

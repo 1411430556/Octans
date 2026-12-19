@@ -1798,19 +1798,6 @@ void ActionSetDemoHooks(const DemoMenuHooks *hooks) {
     }
 }
 
-static void ResolveDefaultAnchor(int *ax, int *ay) {
-    if (*ax >= 0 && *ay >= 0) return;
-    POINT pt = {};
-    if (g_state.display_mode == DISPLAY_MODE_TASKBAR_ONLY && TaskbarGetAnchorPoint(&pt)) {
-        *ax = pt.x;
-        *ay = pt.y;
-        return;
-    }
-    TrayGetTaskbarAnchorPoint(&pt);
-    *ax = pt.x;
-    *ay = pt.y;
-}
-
 static void MaybeAutoRefreshEmptyPanelOnShow(bool was_visible) {
     if (!was_visible && PanelIsVisible() &&
         g_state.device_count == 0 &&
@@ -2067,8 +2054,7 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             bool was_vis = PanelIsVisible();
             int ax = static_cast<int>(static_cast<intptr_t>(wp));
             int ay = static_cast<int>(static_cast<intptr_t>(lp));
-            ResolveDefaultAnchor(&ax, &ay);
-            PanelShow(ax, ay, true);
+            PanelShowDefault(ax, ay);
             MaybeAutoRefreshEmptyPanelOnShow(was_vis);
             return 0;
         }
@@ -2108,6 +2094,7 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_APP_TASKBAR_STATE_CHANGED:
             TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count, g_state.tray_style, g_state.tray_scale);
+            PanelOnTaskbarAvailable();
             return 0;
 
         case WM_APP_TASKBAR_PROBE_DONE:
@@ -2347,8 +2334,7 @@ extern "C" void octans_ui_show_panel(int anchor_x, int anchor_y) {
 
     if (GetCurrentThreadId() == st.ui_thread_id) {
         bool was_vis = PanelIsVisible();
-        ResolveDefaultAnchor(&anchor_x, &anchor_y);
-        PanelShow(anchor_x, anchor_y, true);
+        PanelShowDefault(anchor_x, anchor_y);
         MaybeAutoRefreshEmptyPanelOnShow(was_vis);
     } else if (st.host_hwnd) {
         PostMessageW(

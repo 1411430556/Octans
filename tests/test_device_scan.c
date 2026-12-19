@@ -56,9 +56,93 @@ size_t __wrap_octans_hid_enumerate_checked(octans_hid_info_t *out, size_t cap, i
     return present;
 }
 
+/* Exercise the actual request loops for #208 and #180. Only their
+ * transports are mocked. A scan must not touch the host's real HID bus. */
+static int replay, opens, closes, identities, heartbeats, queues, packets, command;
+enum { K98_PRO, OTHER_MODEL, BAD_SUM, BAD_LENGTH, NO_REPLY };
+static int scenario;
+
+int __wrap_octans_hid_open(const wchar_t *path, int wr, int rd, octans_hid_dev_t *dev) {
+    memset(dev, 0, sizeof(*dev));
+    if (!replay || (!wr && !rd)) return -1; /* No standard battery feature in this fixture. */
+    size_t i = 0;
+    while (i < present && wcscmp(path, devices[i].path)) ++i;
+    if (i == present) { CHECK(0); return -1; }
+    CHECK(wr && rd && (!wcscmp(path, L"k98") || !wcscmp(path, L"dw3")));
+    *dev = (octans_hid_dev_t){.can_read=1, .can_write=1, .input_len=devices[i].input_len,
+                              .output_len=devices[i].output_len};
+    ++opens;
+    return 0;
+}
+void __wrap_octans_hid_set_input_buffers(octans_hid_dev_t *dev, unsigned count) {
+    CHECK(dev->can_read && dev->input_len == 32 && count == 64);
+    ++queues;
+}
+void __wrap_octans_hid_close(octans_hid_dev_t *dev) {
+    if (dev->can_read) ++closes;
+    memset(dev, 0, sizeof(*dev));
+}
+void __wrap_octans_hid_drain(octans_hid_dev_t *dev, int count) { (void)dev; (void)count; }
+
+int __wrap_octans_hid_write_output_intr(octans_hid_dev_t *dev, const uint8_t *b, size_t len) {
+    CHECK(dev->output_len == 20 && len == 20 && b[0] == 0x13 && b[1] == 0x4A);
+    command = b[1];
+    return 0;
+}
+int __wrap_octans_hid_write_output_intr_timed(octans_hid_dev_t *dev, const uint8_t *b, size_t len, uint32_t ms) {
+    const uint8_t expected[20] = {0x13, 5, 1, 0, 6, [19]=0x1F};
+    CHECK(dev->output_len == 20 && len == 20 && !memcmp(expected, b, len) && ms && ms <= 100);
+    ++identities;
+    packets = 0;
+    command = b[1];
+    return 0;
+}
+int __wrap_octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_t *b, size_t len) {
+    const uint8_t expected[32] = {5, 0xEC};
+    CHECK(dev->output_len == 32 && len == 32 && !memcmp(expected, b, len));
+    CHECK(queues == heartbeats + 1);
+    ++heartbeats;
+    packets = 0;
+    command = b[1];
+    return 0;
+}
+
+int __wrap_octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *b, size_t cap, uint32_t ms) {
+    if (cap < dev->input_len || !ms || ms > 500) return -1;
+    if (command == 0x4A) {
+        const uint8_t power[20] = {0x13,0x4A,1,0,2,98,[19]=0xC2}; /* #208 capture */
+        memcpy(b, power, sizeof(power));
+        return 20;
+    }
+    if (command == 5) {
+        if (scenario == NO_REPLY || ++packets > 2) return 0;
+        uint8_t model[20] = {0x13,0x85,1,0,6,0x0A,[10]=2,[19]=0xAB};
+        if (packets == 1) model[1] = 0x0A; /* unrelated event */
+        if (scenario == OTHER_MODEL) { model[10] = 0x2D; model[19] += 0x2B; }
+        if (scenario == BAD_SUM) model[19]++;
+        if (scenario == BAD_LENGTH) { model[4]--; model[19]--; }
+        memcpy(b, model, sizeof(model));
+        return 20;
+    }
+    if (command != 0xEC) return -1;
+    if (++packets <= 240) {
+        const uint8_t stream[32] = {4,0xFE,0x66,[13]=1,[16]=1,127,0,127,0,127,127,[29]=2};
+        memcpy(b, stream, sizeof(stream));
+        return 32;
+    }
+    if (scenario == NO_REPLY) return 0;
+    /* Synthetic heartbeat after more than three old 64-packet windows. */
+    const uint8_t ack[32] = {4,0xFF,0xF0,0x5F,[11]=4,2,0,0,0xEC};
+    memcpy(b, ack, sizeof(ack));
+    return 32;
+}
+
+int __real_octans_proto_query_iface_ex(const proto_entry_t *, const octans_hid_info_t *,
+                                      const octans_hid_info_t *, size_t, uint32_t, int, octans_proto_reading_t *);
 int __wrap_octans_proto_query_iface_ex(const proto_entry_t *p, const octans_hid_info_t *h,
                                        const octans_hid_info_t *all, size_t n,
                                        uint32_t timeout, int debug, octans_proto_reading_t *out) {
+    if (replay) return __real_octans_proto_query_iface_ex(p, h, all, n, timeout, debug, out);
     (void)n; (void)timeout; (void)debug;
     size_t i = (size_t)(h - all);
     record("MAB"[i]);
@@ -546,6 +630,81 @@ static void test_g435(void) {
     octans_engine_destroy(eng);
 }
 
+static void test_receiver_io(void) {
+    octans_config_t cfg = {0};
+    octans_device_view_t v[2] = {0};
+    replay = 1;
+    present = 1;
+    devices[0] = (octans_hid_info_t){.vid=0x258A, .pid=0x01BB, .version=0x0112,
+        .usage_page=0xFF02, .usage=2, .interface_num=1, .input_len=20, .output_len=20,
+        .path=L"k98", .group_key="k98", .manufacturer=L"SINOWEALTH", .product=L"2.4G Wireless Receiver"};
+    for (scenario = K98_PRO; scenario <= NO_REPLY; ++scenario) {
+        octans_engine_t *eng = octans_engine_create(&cfg);
+        identities = 0;
+        for (int poll = 0; poll < 2; ++poll) {
+            CHECK(!octans_engine_poll(eng, !poll));
+            CHECK(octans_engine_get_devices(eng, v, 2) == 1);
+            CHECK(v[0].battery_percent == 98 && !strcmp(v[0].id, "dev:258a:24gwirelessreceiver"));
+            CHECK(!wcscmp(v[0].name, scenario == K98_PRO ? L"KZZI K98 Pro" : devices[0].product));
+            CHECK(identities == 1);
+        }
+        if (scenario == K98_PRO) {
+            scenario = OTHER_MODEL;
+            CHECK(!octans_engine_poll(eng, 1));
+            CHECK(octans_engine_get_devices(eng, v, 2) == 1 && identities == 2);
+            CHECK(!wcscmp(v[0].name, devices[0].product));
+            scenario = K98_PRO;
+        }
+        octans_engine_destroy(eng);
+    }
+    devices[0].version++;
+    CHECK(!octans_proto_is_k98_pro(&devices[0]));
+    devices[0].version--;
+    devices[0].is_system_exclusive = 1;
+    CHECK(!octans_proto_is_k98_pro(&devices[0]) && identities == 1);
+
+    devices[0] = (octans_hid_info_t){.vid=0x04B4, .pid=0x2412, .version=0x0100,
+        .usage_page=0xFFA0, .usage=1, .interface_num=2, .input_len=32, .output_len=32,
+        .path=L"dw3", .group_key="dw3", .manufacturer=L"Flydigi", .product=L"Flydigi Direwolf 3"};
+    CHECK(!queues);
+    const octans_hid_info_t ctl = devices[0];
+    octans_hid_info_t vendor = ctl;
+    vendor.usage_page = 0xFFEE;
+    vendor.interface_num = 3;
+    vendor.usage = 0;
+    vendor.input_len = vendor.output_len = vendor.feature_len = 64;
+    wcscpy(vendor.path, L"vendor");
+    devices[1] = ctl;
+    devices[1].interface_num = 0;
+    devices[1].usage_page = 1;
+    devices[1].usage = 5;
+    devices[1].input_len = 10;
+    devices[1].output_len = 0;
+    wcscpy(devices[1].path, L"gamepad");
+    present = 3;
+    for (int order = 0; order < 2; ++order)
+    for (int silent = 0; silent <= 1; ++silent) {
+        devices[order * 2] = ctl;
+        devices[2 - order * 2] = vendor;
+        octans_engine_t *eng = octans_engine_create(&cfg);
+        scenario = silent ? NO_REPLY : 0;
+        queues = heartbeats = 0;
+        CHECK(!octans_engine_poll(eng, 1));
+        CHECK(queues == 1 && heartbeats == 1 && packets == 241);
+        CHECK(octans_engine_get_devices(eng, v, 2) == (size_t)!silent);
+        if (!silent) CHECK(v[0].battery_percent == 80 && v[0].conn == OCTANS_CONN_DONGLE_24G);
+        octans_engine_destroy(eng);
+    }
+    present = 1;
+    devices[0] = vendor;
+    octans_engine_t *eng = octans_engine_create(&cfg);
+    queues = heartbeats = 0;
+    CHECK(!octans_engine_poll(eng, 1) && !heartbeats && !queues);
+    CHECK(opens == closes);
+    octans_engine_destroy(eng);
+    replay = 0;
+}
+
 int main(void) {
     wchar_t tmp[MAX_PATH], root[MAX_PATH], dir[MAX_PATH], ini[MAX_PATH];
     DWORD len = GetTempPathW(MAX_PATH, tmp);
@@ -565,6 +724,7 @@ int main(void) {
     test_auto(dir);
     test_g435();
     test_a7_dock();
+    test_receiver_io();
     octans_hid_set_stop_event(NULL);
     CloseHandle(stop);
     DeleteFileW(ini);

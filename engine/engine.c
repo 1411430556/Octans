@@ -90,6 +90,7 @@ struct octans_engine {
     octans_config_t cfg;
     octans_hotplug_snapshot_t hotplug;
     octans_hid_info_t ifaces[OCTANS_MAX_HID_IFACES];
+    int8_t k98_pro[OCTANS_MAX_HID_IFACES]; /* 0 unknown, 1 confirmed, -1 no match */
     uint8_t keyboard_policy[OCTANS_MAX_HID_IFACES];
     char dead_fa09_groups[OCTANS_MAX_DEVICES][64];
     uint64_t dead_fa09_next_ms[OCTANS_MAX_DEVICES];
@@ -1141,6 +1142,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
         if (eng->barracuda_receivers)
             for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) eng->barracuda_receivers[i].iface = NULL;
         int complete;
+        memset(eng->k98_pro, 0, sizeof(eng->k98_pro));
         eng->iface_count = octans_hid_enumerate_checked(eng->ifaces, OCTANS_MAX_HID_IFACES, &complete);
         eng->incomplete = !complete;
         if (scan_invalid(eng) || (!complete && !eng->iface_count)) goto interrupted;
@@ -1485,6 +1487,16 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                     if (octans_rog_omni_resolve_name(info, eng->ifaces, eng->iface_count, r.kind, omni_name)) {
                         wcsncpy(r.name, omni_name, 63);
                         r.name[63] = L'\0';
+                    }
+                }
+                /* Read the model once per enumeration, never on a sleeping keyboard. */
+                if (info->vid == 0x258Au && info->pid == 0x01BBu &&
+                    g_protocols[p].variant == VAR_KB_MCHOSE_BY && r.kind == OCTANS_DEV_KEYBOARD &&
+                    r.conn == OCTANS_CONN_DONGLE_24G && octans_reading_is_live(&r)) {
+                    if (!eng->k98_pro[i]) eng->k98_pro[i] = octans_proto_is_k98_pro(info) ? 1 : -1;
+                    if (eng->k98_pro[i] > 0) {
+                        wcscpy(r.brand, L"KZZI");
+                        wcscpy(r.name, L"KZZI K98 Pro");
                     }
                 }
                 strcpy(r.poll_group, info->group_key);

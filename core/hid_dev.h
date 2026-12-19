@@ -56,6 +56,9 @@ void octans_hid_observe_bind(octans_hid_dev_t *dev, const wchar_t *path);
  */
 int octans_hid_open(const wchar_t *path, int want_write, int want_read, octans_hid_dev_t *out);
 
+/** Best-effort, per read handle. On failure keep the Windows default. */
+void octans_hid_set_input_buffers(octans_hid_dev_t *dev, unsigned count);
+
 /** Close all handles, cancel any pending I/O, and free preparsed data. */
 void octans_hid_close(octans_hid_dev_t *dev);
 

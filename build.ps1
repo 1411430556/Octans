@@ -217,7 +217,9 @@ foreach ($src in ($coreSources + $engineSources + @("app\capture.c", "app\app_ma
 # Exercise the real worker scan with simulated hardware, isolated from the
 # parser tests and from the user's profile. Only this test binary wraps I/O.
 $scanMocks = @("hid_enumerate_checked", "hotplug_changed", "proto_query_iface_ex", "bt_enumerate", "airpods_poll",
-               "misiom_poll_all", "xinput_enumerate_except", "broad_scan_unknowns")
+               "misiom_poll_all", "xinput_enumerate_except", "broad_scan_unknowns",
+               "hid_open", "hid_close", "hid_set_input_buffers", "hid_drain", "hid_write_output_intr", "hid_write_output_intr_only",
+               "hid_write_output_intr_timed", "hid_read_input")
 $scanArgs = $cFlags + @("tests\test_device_scan.c", "-o", "build\test_device_scan.exe") +
             @($appObjs | Where-Object { $_ -ne $resObj -and $_ -notlike "*\app_main.o" }) +
             @($scanMocks | ForEach-Object { "-Wl,--wrap=octans_$_" }) + $backendLibs

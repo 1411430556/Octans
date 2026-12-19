@@ -60,6 +60,7 @@ struct PanelContext {
     char taskbar_device[64] = {};
     bool from_taskbar = false;
     bool scan_pending = false;
+    bool startup_dock = false;
     POINT dock_start = {};
     float dock_t = 1.f;
 
@@ -2009,6 +2010,7 @@ static LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                     g_panel.drag_moved = true;
                     // A new drag during a scan supersedes its pending return animation.
                     g_panel.scan_pending = false;
+                    g_panel.startup_dock = false;
                     g_panel.dock_t = 1.f;
                     g_panel.panel_t = 1.0f;
                 }
@@ -2321,6 +2323,7 @@ void PanelShow(int anchor_x, int anchor_y, bool toggle_if_visible,
         }
     }
     g_panel.dock_t = 1.f;
+    g_panel.startup_dock = false;
     g_panel.tray_uid = tray_uid;
     g_panel.from_taskbar = taskbar_device != nullptr;
     // A startup scan can predate the panel. A previous manual refresh belongs to its old anchor.
@@ -2362,6 +2365,7 @@ void PanelShow(int anchor_x, int anchor_y, bool toggle_if_visible,
 }
 
 void PanelHide(bool shared_clock) {
+    g_panel.startup_dock = false;
     if (!g_panel.hwnd) return;
     if (g_panel.dragging) {
         g_panel.dragging = false;
@@ -2397,6 +2401,13 @@ static POINT ResolvePanelTaskbarAnchor() {
         TrayGetTaskbarAnchorPoint(&anchor);
     }
     return anchor;
+}
+
+void PanelShowDefault(int anchor_x, int anchor_y) {
+    const bool use_default = anchor_x < 0 || anchor_y < 0;
+    const POINT anchor = use_default ? ResolvePanelTaskbarAnchor() : POINT{anchor_x, anchor_y};
+    PanelShow(anchor.x, anchor.y, true);
+    g_panel.startup_dock = use_default && !GetState().initial_scan_done && PanelIsVisible();
 }
 
 void PanelOnDevicesChanged(const octans_device_view_t *devices, size_t count) {
@@ -2471,6 +2482,7 @@ void PanelOnDevicesChanged(const octans_device_view_t *devices, size_t count) {
 }
 
 void PanelOnPinnedChanged() {
+    g_panel.startup_dock = false;
     if (PanelIsVisible()) {
         RenderPanel();
     }
@@ -2492,6 +2504,21 @@ void PanelOnStyleChanged() {
     }
 }
 
+// The startup panel predates the device list. Use actual capsules in pin order
+// so per-device overrides, mixed displays and tray-only pins are respected.
+static bool BindStartupCapsule() {
+    const auto &st = GetState();
+    for (size_t i = 0; i < st.pinned_count; ++i) {
+        const char *id = st.pinned_ids[i];
+        if (!TaskbarShowsDevice(id)) continue;
+        snprintf(g_panel.taskbar_device, sizeof(g_panel.taskbar_device), "%s", id);
+        g_panel.from_taskbar = true;
+        return true;
+    }
+    // With no matching pins the standalone logo uses the normal default anchor.
+    return TaskbarShowsDevice("");
+}
+
 static void DockPanelAfterScan() {
     RECT start = {}, icon = {};
     if (!GetWindowRect(g_panel.hwnd, &start)) return;
@@ -2510,9 +2537,26 @@ static void DockPanelAfterScan() {
     if (g_panel.dock_t < 1.f) QueryPerformanceCounter(&g_panel.last_qpc);
 }
 
+void PanelOnTaskbarAvailable() {
+    const auto &st = GetState();
+    if (!g_panel.startup_dock || st.scan_phase != SCAN_IDLE) return;
+    // Explorer can finish measuring the bar after the scan. Accept one late
+    // layout only during startup, while the original panel is still in use.
+    if (!PanelIsVisible() || g_panel.dragging || st.active_settings_hwnd ||
+        GetTickCount64() - st.scan_completed_ms > 5000) {
+        g_panel.startup_dock = false;
+        return;
+    }
+    if (!BindStartupCapsule()) return;
+    g_panel.startup_dock = false;
+    DockPanelAfterScan();
+    StartAnimTimer();
+}
+
 void PanelOnScanStateChanged() {
     const UiState &st = GetState();
     if (st.scan_phase == SCAN_ACTIVE) {
+        g_panel.startup_dock = false;
         g_panel.scan_pending = true;
         g_panel.scan_from_empty = st.device_count == 0;
         float cur_grid_h = g_panel.grid_hit_rc.bottom - g_panel.grid_hit_rc.top;
@@ -2542,11 +2586,13 @@ void PanelOnScanStateChanged() {
     float prev_w = g_panel.logical_w;
     float prev_h = g_panel.logical_h;
     ComputeLayoutMetrics();
-    // Only a user scan initiates docking, after the completion overlay releases the grid.
+    // Wait for the completion overlay to release the grid before docking.
     const bool finished = g_panel.scan_pending && st.scan_phase == SCAN_IDLE;
     if (finished) g_panel.scan_pending = false;
     if (PanelIsVisible()) {
         if (finished && !g_panel.dragging) {
+            if (g_panel.startup_dock)
+                g_panel.startup_dock = !BindStartupCapsule() && IsTaskbarBatteryActive();
             DockPanelAfterScan();
         } else if ((fabsf(prev_w - g_panel.logical_w) > 0.5f || fabsf(prev_h - g_panel.logical_h) > 0.5f) &&
             g_panel.has_anchor) {
@@ -2588,6 +2634,7 @@ void PanelOnUpdateStateChanged() {
 }
 
 void PanelTriggerRefreshSpin(bool manual) {
+    if (manual) g_panel.startup_dock = false;
     if (manual && g_panel.from_taskbar && PanelIsVisible()) g_panel.scan_pending = true;
     g_panel.refresh_spinning = true;
     g_panel.refresh_spin_deg = 0.0f;

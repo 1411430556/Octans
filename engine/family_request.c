@@ -2175,13 +2175,19 @@ int octans_proto_parse_flydigi_v1(const uint8_t *buf, size_t len, octans_proto_r
     const int direwolf = buf[3] == 0x19u && buf[12] == 2u;
     const int dw3 = out->vid == 0x04B4u && out->pid == 0x2412u &&
                     !_wcsicmp(out->name, L"Flydigi Direwolf 3");
-    if (dw3 && (len != 32u || buf[0] != 4u)) return 0;
+    /* Space Station 4.2 DInputProtocol routes *all* FE frames to the
+     * operator stream. Button data can also have EC at offset 15. */
+    if (dw3 && (len != 32u || buf[0] != 4u || buf[1] == 0xFEu)) return 0;
     uint8_t st = (uint8_t)((raw >> 4) & 0x0Fu);
     uint8_t step = (uint8_t)(raw & 0x0Fu);
     if (direwolf && !raw) {
         if (buf[0] != 4 || buf[1] != 0xFF || buf[2] != 0xF0 || buf[13] > 1u) return 0;
         out->battery_percent = -1;
         out->power_state = OCTANS_PWR_UNKNOWN;
+    } else if (dw3 && st == 1u && step > 5u) {
+        /* The SDK reports charging even when there is no usable level. */
+        out->battery_percent = -1;
+        out->power_state = OCTANS_PWR_CHARGING;
     } else if (st <= 2u && step <= 5u) {
         /* Official Flydigi Space Station 4.2 (HeartBeatControllerCommandDInput):
          * high nibble: 0=discharging, 1=charging, 2=full; low nibble: 0..5 (20% steps). */
@@ -7354,6 +7360,41 @@ void octans_proto_classify_fa09(const octans_hid_info_t *ifaces, size_t count, u
     }
 }
 
+/* #208. KZZI RGB Keyboard V2.6, DeviceDriver 40E210 / 4159D5.
+ * 258A:01BB is shared. Only read the model on the reported, live receiver.
+ * Dev/01C8/KB.ini identifies K98 Pro by the complete six-byte Psd. */
+int octans_proto_is_k98_pro(const octans_hid_info_t *info) {
+    static const uint8_t model[] = {0x0A, 0, 0, 0, 0, 2};
+    if (!info || info->vid != 0x258Au || info->pid != 0x01BBu || info->version != 0x0112u ||
+        info->is_bluetooth || info->is_system_exclusive || info->interface_num != 1 ||
+        info->usage_page != 0xFF02u || info->usage != 2u || info->input_len != 20u ||
+        info->output_len != 20u || info->feature_len || _wcsicmp(info->manufacturer, L"SINOWEALTH") ||
+        _wcsicmp(info->product, L"2.4G Wireless Receiver")) return 0;
+
+    octans_hid_dev_t dev;
+    if (octans_hid_open(info->path, 1, 1, &dev) < 0) return 0;
+    uint8_t b[20] = {0x13, 0x05, 1, 0, sizeof(model)};
+    b[19] = octans_crc_sum_range(b, 0, 18);
+    int match = 0;
+    if (dev.can_read && dev.can_write && dev.input_len == sizeof(b) &&
+        dev.output_len == sizeof(b) && !dev.feature_len &&
+        !octans_hid_write_output_intr_timed(&dev, b, sizeof(b), 100u)) {
+        ULONGLONG deadline = GetTickCount64() + 200u;
+        for (int i = 0; i < 8; ++i) {
+            ULONGLONG now = GetTickCount64();
+            if (now >= deadline) break;
+            int n = octans_hid_read_input(&dev, b, sizeof(b), (uint32_t)(deadline - now));
+            if (n <= 0) break;
+            if (n != 20 || b[0] != 0x13 || (b[1] & 0x7F) != 5 || (b[2] & 0x7F) != 1 ||
+                b[3] || (b[4] & 15) != sizeof(model) || b[19] != octans_crc_sum_range(b, 0, 18)) continue;
+            match = !memcmp(b + 5, model, sizeof(model));
+            break;
+        }
+    }
+    octans_hid_close(&dev);
+    return match;
+}
+
 int octans_proto_is_cx_fa09_receiver(const octans_hid_info_t *info) {
     return info && !info->is_bluetooth && info->vid == 0x3554u && info->pid == 0xFA09u &&
            _wcsicmp(info->manufacturer, L"CX") == 0 &&
@@ -9295,6 +9336,28 @@ static int mabel_query(octans_hid_dev_t *dev, uint8_t cmd, octans_proto_reading_
     return 0;
 }
 
+/* #180. The Direwolf 3 can send 1,000 operator frames per second on
+ * the command pipe. Wait for one heartbeat using the Space Station 4.2
+ * command deadline, not a packet quota or a series of short retries. */
+static int direwolf3_heartbeat(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
+    uint8_t packet[32];
+    if (!dev->can_read || dev->input_len != sizeof(packet) ||
+        dev->output_len != sizeof(packet) || dev->feature_len) return 0;
+    /* Space Station 4.2 hid_open_path sets 64 input buffers. Let the ACK
+     * survive a burst of controls while the interrupt write completes. */
+    octans_hid_set_input_buffers(dev, 64);
+    octans_proto_build_flydigi_v1(packet, sizeof(packet));
+    if (octans_hid_write_output_intr_only(dev, packet, sizeof(packet)) != 0) return 0;
+    ULONGLONG deadline = GetTickCount64() + 500u;
+    for (;;) {
+        ULONGLONG now = GetTickCount64();
+        if (now >= deadline) return 0;
+        int n = octans_hid_read_input(dev, packet, sizeof(packet), (uint32_t)(deadline - now));
+        if (n <= 0) return 0;
+        if (octans_proto_parse_flydigi_v1(packet, (size_t)n, out)) return 1;
+    }
+}
+
 static int run_feature_or_output_live(const proto_entry_t *e,
                                       const octans_hid_info_t *info,
                                       const octans_hid_info_t *all_ifaces,
@@ -10751,6 +10814,9 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             memset(req, 0, olen);
             octans_proto_build_edifier_kbm(req);
             ok = hid_query_out_parse(&dev, req, olen, 4, 200u, 9, octans_proto_parse_edifier_kbm, out);
+        } else if (e->variant == VAR_INDEP_FLYDIGI_V1 && info->vid == 0x04B4u &&
+                   info->pid == 0x2412u && !_wcsicmp(info->product, L"Flydigi Direwolf 3")) {
+            ok = direwolf3_heartbeat(&dev, out);
         } else if (e->variant == VAR_INDEP_FLYDIGI_V1 &&
                    dev.output_len >= 12u && dev.output_len <= 64u &&
                    dev.input_len >= 16u && dev.can_read) {

@@ -161,6 +161,11 @@ int octans_hid_open(const wchar_t *path, int want_write, int want_read, octans_h
     return 0;
 }
 
+void octans_hid_set_input_buffers(octans_hid_dev_t *dev, unsigned count) {
+    if (dev && dev->can_read && dev->h_read && dev->h_read != INVALID_HANDLE_VALUE)
+        (void)HidD_SetNumInputBuffers(dev->h_read, count);
+}
+
 void octans_hid_close(octans_hid_dev_t *dev) {
     if (!dev) return;
 

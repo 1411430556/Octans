@@ -620,6 +620,10 @@ static void apply_readings(octans_merge_state_t *m,
             canonical.kind = OCTANS_DEV_MOUSE;
             r = &canonical;
             strcpy(key, "dev:373b:nkmousenanodongle");
+        } else if (r->vid == 0x258Au && r->pid == 0x01BBu && r->kind == OCTANS_DEV_KEYBOARD &&
+                   r->conn == OCTANS_CONN_DONGLE_24G && !wcscmp(r->name, L"KZZI K98 Pro")) {
+            /* #208. Keep the old receiver key for aliases and tray pins. */
+            strcpy(key, "dev:258a:24gwirelessreceiver");
         } else if (r->vid == 0x046Du && r->pid == 0xB015u && r->conn == OCTANS_CONN_BLUETOOTH &&
                    !strncmp(r->stable_id, "hidpp:", 6)) {
             /* #202: Options+ model 6b015. A timeout during the three HID++
@@ -762,8 +766,11 @@ static void apply_readings(octans_merge_state_t *m,
                     : (!r->cached_reading || !s->view.updated_ms))
                 s->view.updated_ms = now_ms;
 
-            if (r->name[0] &&
-                !(s->raw_name[0] && !name_is_receiver_label(s->raw_name) && name_is_receiver_label(r->name))) {
+            /* A different 01BB can replace a K98 Pro on the same USB port. */
+            int replaced_k98 = r->vid == 0x258Au && r->pid == 0x01BBu &&
+                               !wcscmp(s->raw_name, L"KZZI K98 Pro");
+            if (r->name[0] && (replaced_k98 ||
+                !(s->raw_name[0] && !name_is_receiver_label(s->raw_name) && name_is_receiver_label(r->name)))) {
                 wcsncpy(s->raw_name, r->name, 63);
                 s->raw_name[63] = L'\0';
             }
