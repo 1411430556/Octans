@@ -1,9 +1,9 @@
 {
-  "version": "2.1.21",
-  "notes": "Octans v2.1.21 改进自动隐藏任务栏时的响应和托盘图标对比度，缩短迈从 A7 V3 Ultra+ 重连后的显示等待。修复戴记严选 GM3324D Pro 电量显示偏低的问题，改进多款鼠标、耳机和手柄的识别与充电状态显示。",
-  "sha256": "C001266C14F4553B9B8D97B38F080B8831875BADF889118B3438557BE003B126",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.21/Octans-Setup-v2.1.21.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.21/Octans-Setup-v2.1.21.exe",
+  "version": "2.1.22",
+  "notes": "Octans v2.1.22 新增攻击鲨 G3 Pro、ATK ZERO、竹林鸟 ZG4 和雷蛇梭鱼的电量读取。修复戴记严选 GM3323D 与部分 GM3324D Pro 电量显示偏低的问题，改进雷蛇巴塞利斯蛇 V3 Pro 35K 的休眠判断、充电提示和低电量通知。",
+  "sha256": "8E8CE7951B55657A2907D146C43BD0C66E09A01CD31AF6A157D39CB1DCB80188",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.22/Octans-Setup-v2.1.22.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.22/Octans-Setup-v2.1.22.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }
