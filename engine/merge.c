@@ -695,6 +695,7 @@ static void apply_readings(octans_merge_state_t *m,
         } else if (r->valid && (r->conn == OCTANS_CONN_DONGLE_24G || r->conn == OCTANS_CONN_NEARLINK)) {
             live_wireless_conn[idx] = r->conn;
             if (octans_vxe_compx_role(r->vid, r->pid) > 0 ||
+                (r->vid == 0x373Bu && r->pid == 0x1155u) ||
                 (r->vid == 0x1D57u && r->pid == 0xFA60u && !wcscmp(r->name, L"Attack Shark G3 Pro")))
                 paired_radio[idx] = r;
         }

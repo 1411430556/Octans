@@ -74,6 +74,56 @@ int octans_proto_parse_razer90(const uint8_t *buf,
     return parse_razer90_internal(buf, len, expected_cmd, 0, 0x00u, out_status, out_val);
 }
 
+/* #229 ZHub 1.0.31 app.so 1059944/1059b7a: single EE fragment,
+ * FE property read. Only request battery (07), never SET or query the dock. */
+void octans_proto_build_zg4(uint8_t seq, uint8_t req[64]) {
+    const uint8_t packet[] = {0xCD,0xEE,0x80,0,6,0,0xFF,seq,2,0xFE,7,0xAA};
+    memset(req, 0, 64);
+    memcpy(req, packet, sizeof(packet));
+}
+
+int octans_proto_parse_zg4(const uint8_t *b, size_t len, uint8_t seq, octans_proto_reading_t *out) {
+    /* #229 CE EA ... FF seq 04 07 64 00 00 AA. Reject FC ACKs, other
+     * properties, stale sequences and partial fragments. ZHub 1060c70/1060ce7. */
+    if (!b || !out || len != 64u || memcmp(b, "\xCE\xEA\x80\0\x08\0\xFF", 7) ||
+        b[7] != seq || b[8] != 4 || b[9] != 7 || b[13] != 0xAA || (b[10] & 127) > 100) return 0;
+    out->battery_percent = b[10] & 127;
+    out->power_state = b[10] & 128 ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
+    out->valid = 1;
+    return 1;
+}
+
+static int zg4_reply(const uint8_t *b, size_t len, void *ctx, octans_proto_reading_t *out) {
+    return octans_proto_parse_zg4(b, len, *(const uint8_t *)ctx, out);
+}
+
+/* #231 Synapse AudioMxicMabelT1 uses report 01 and a shorter PA
+ * header than the report 02 headsets. PI payload starts after 10 bytes. */
+void octans_proto_build_mabel(uint8_t cmd, uint8_t req[64]) {
+    memset(req, 0, 64);
+    memcpy(req, "\x01\x80\x08PA\x08\x08\x03", 8);
+    req[8] = cmd;
+}
+
+int octans_proto_parse_mabel(const uint8_t *b, size_t len, uint8_t cmd, octans_proto_reading_t *out) {
+    if (!b || !out || len != 64u || b[0] != 1 || b[2] < 14 || b[2] > 61 ||
+        b[3] != 'P' || b[4] != 'I' || b[11] != 4 || b[12] ||
+        b[13] != cmd || b[14] != 1 || b[15] != 1) return 0;
+    if (cmd == 0x21 && b[16] <= 100) {
+        out->battery_percent = (int8_t)b[16];
+        out->power_state = OCTANS_PWR_DISCHARGING;
+        out->valid = 1;
+        return 1;
+    }
+    if (cmd != 0x2A || !out->valid || b[16] > 1) return 0;
+    out->power_state = b[16] ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
+    return 1;
+}
+
+static int mabel_reply(const uint8_t *b, size_t len, void *ctx, octans_proto_reading_t *out) {
+    return octans_proto_parse_mabel(b, len, *(const uint8_t *)ctx, out);
+}
+
 void octans_proto_build_razer_pa(uint8_t cmd_id, uint8_t cmd_type, uint8_t out64[64]) {
     memset(out64, 0, 64);
     out64[0] = 0x02u;
@@ -418,9 +468,35 @@ static int parse_atk_phantom_data(const uint8_t *buf, size_t len, uint8_t cmd, u
     return 1;
 }
 
+/* #232 ATK HUB 3.2.37 BITMOUSE. 1155 is an L1 receiver, so verify
+ * the paired mouse CID/MID (1,1) before publishing the ZERO name. */
+void octans_proto_build_zero(uint8_t cmd, int wired, uint8_t req[64]) {
+    octans_proto_build_atk_phantom(cmd, req);
+    req[5] = wired ? 0 : 1;
+    if (cmd == 0x4A) {
+        req[3] = 8;
+        req[7] = 6;
+    }
+    req[1] = octans_crc_sum_range(req, 2u, 7u);
+}
+
+int octans_proto_is_zero_reply(const uint8_t *b, size_t len) {
+    uint8_t op;
+    return len == 64 && parse_atk_phantom_data(b, len, 0x4A, &op) &&
+           b[6] == 6 && !op && !memcmp(b + 8, "\1\1\0\0\0", 5);
+}
+
+static int zero_model_reply(const uint8_t *b, size_t len, void *ctx, octans_proto_reading_t *out) {
+    (void)ctx;
+    (void)out;
+    return octans_proto_is_zero_reply(b, len);
+}
+
 int octans_proto_parse_atk_phantom_battery(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
     uint8_t percent;
     if (!out || !parse_atk_phantom_data(buf, len, 0x07u, &percent) || percent > 100u) return 0;
+    /* The idle receiver answered zero while the mouse was on USB. */
+    if (!percent && out->vid == 0x373Bu && out->pid == 0x1155u) return 0;
     out->battery_percent = (int8_t)percent;
     out->power_state = OCTANS_PWR_DISCHARGING;
     out->valid = 1;
@@ -430,6 +506,7 @@ int octans_proto_parse_atk_phantom_battery(const uint8_t *buf, size_t len, octan
 int octans_proto_parse_atk_phantom_charging(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
     uint8_t charging;
     if (!out || !parse_atk_phantom_data(buf, len, 0x0Fu, &charging)) return 0;
+    if (out->vid == 0x373Bu && (out->pid == 0x1154u || out->pid == 0x1155u) && charging > 1u) return 0;
     out->power_state = charging ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
     return 1;
 }
@@ -6660,6 +6737,21 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     uint16_t u   = octans_dec16(e->usage, 4u);
     if (vid != 0xFFFFu && vid != info->vid) return 0;
     if (pid != 0xFFFFu && pid != info->pid) return 0;
+    if (info->vid == 0x3654u && info->pid == 0x5055u)
+        return e->variant == VAR_INDEP_ZG4 && info->interface_num == 4 &&
+               !info->is_bluetooth && !info->is_system_exclusive && !info->feature_len &&
+               info->input_len == 64 && info->output_len == 64 &&
+               info->usage_page == 0xFF05 && info->usage == 1 && !_wcsicmp(info->product, L"ZhuAudio ZG4");
+    if (info->vid == 0x1532u && info->pid == 0x053Cu)
+        return e->variant == VAR_RAZER_MABEL && info->interface_num == 3 &&
+               !info->is_bluetooth && !info->is_system_exclusive && !info->feature_len &&
+               info->input_len == 64 && info->output_len == 64 &&
+               info->usage_page == 0xFF00 && !info->usage;
+    if (info->vid == 0x373Bu && (info->pid == 0x1154u || info->pid == 0x1155u))
+        return e->variant == VAR_ATK_PHANTOM_8K && pid == info->pid && info->interface_num == 3 &&
+               !info->is_bluetooth && !info->is_system_exclusive && !info->feature_len &&
+               info->input_len == 64 && info->output_len == 64 &&
+               info->usage_page == 0xFF05 && info->usage == 1;
     if (info->vid == 0x373Eu && (info->pid == 0x0085u || info->pid == 0x0086u) &&
         e->variant != VAR_SINO_OYREIN_PONG_ZERO) return 0;
     if (pid == 0xFFFFu && !info->is_bluetooth && octans_proto_skip_generic_iface(info)) return 0;
@@ -9173,6 +9265,19 @@ static int run_feature_or_output_live(const proto_entry_t *e,
         } else if (e->variant == VAR_RAZER_KITTY_V3 &&
                    dev.input_len == 64u && dev.output_len == 64u && dev.feature_len == 9u && dev.can_read) {
             ok = query_razer_kitty_v3(&dev, out);
+        } else if (var == VAR_RAZER_MABEL && dev.can_read) {
+            octans_proto_build_razer_race(0x0E, 8, razer_race_remote, req);
+            if (!octans_hid_write_output_intr_timed(&dev, req, 64, 80)) {
+                Sleep(15);
+                octans_proto_build_mabel(0x21, req);
+                ok = hid_query_tx_ctx(&dev, 3, req, 64, 5, 180, -17, mabel_reply, req + 8, out);
+                if (ok) {
+                    octans_proto_build_mabel(0x2A, req);
+                    (void)hid_query_tx_ctx(&dev, 3, req, 64, 4, 140, -17, mabel_reply, req + 8, out);
+                }
+                octans_proto_build_razer_race(0x0E, 8, razer_race_local, req);
+                (void)octans_hid_write_output_intr_timed(&dev, req, 64, 80);
+            }
         } else if (e->variant == VAR_RAZER_PA_HEADSET) {
             octans_proto_build_razer_pa(0xE1u, 0x02u, req); /* wake remote mode */
             octans_hid_write_output(&dev, req, 64u);
@@ -9197,6 +9302,9 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                 }
             }
         }
+    } else if (var == VAR_INDEP_ZG4 && dev.can_read) {
+        octans_proto_build_zg4((uint8_t)(GetTickCount64() % 255u + 1u), req);
+        ok = hid_query_tx_ctx(&dev, 3, req, 64, 8, 200, -14, zg4_reply, req + 7, out);
     } else if (e->variant == VAR_SINO_OYREIN_PONG_ZERO) {
         if (dev.feature_len == 65u) {
             octans_proto_build_oyrein(e->flags & PROTO_F_WIRED, req);
@@ -9242,10 +9350,20 @@ static int run_feature_or_output_live(const proto_entry_t *e,
         }
     } else if (e->family == FAM_ATK_NORDIC) {
         if (e->variant == VAR_ATK_PHANTOM_8K && dev.input_len == 64u && dev.output_len == 64u && dev.can_read) {
-            octans_proto_build_atk_phantom(0x07u, req);
-            ok = hid_query_out_parse(&dev, req, 64u, 6, 150u, 8, octans_proto_parse_atk_phantom_battery, out);
+            int zero = info->pid == 0x1154u || info->pid == 0x1155u;
+            int wired = (e->flags & PROTO_F_WIRED) != 0;
+            int matched = 1;
+            if (zero && !wired) {
+                octans_proto_build_zero(0x4A, 0, req);
+                matched = hid_query_tx_ctx(&dev, 3, req, 64, 6, 150, -13, zero_model_reply, NULL, out);
+            }
+            if (zero) octans_proto_build_zero(7, wired, req);
+            else octans_proto_build_atk_phantom(0x07u, req);
+            ok = matched && hid_query_out_parse(&dev, req, 64u, 6, 150u, zero ? -8 : 8,
+                                                 octans_proto_parse_atk_phantom_battery, out);
             if (ok) {
-                octans_proto_build_atk_phantom(0x0Fu, req);
+                if (zero) octans_proto_build_zero(0x0F, wired, req);
+                else octans_proto_build_atk_phantom(0x0Fu, req);
                 (void)hid_query_tx_ctx(&dev, 2, req, 64u, 6, 120u, -8, wrap_plain_parse,
                                        (void *)octans_proto_parse_atk_phantom_charging, out);
             }
@@ -11624,6 +11742,12 @@ int octans_proto_query_iface_ex(const proto_entry_t *e,
     if (e->variant == VAR_RAZER_BARRACUDA_X_RACE) return 0;
     if (e->variant == VAR_KB_TOGAR_T9 && !octans_proto_matches_iface(e, info)) return 0;
     if (e->variant == VAR_KB_SEMICO_AA55 && !is_semico_aa55_iface(info)) return 0;
+    /* User rules and discovery may bypass the normal table lookup. */
+    if ((e->variant == VAR_INDEP_ZG4 || e->variant == VAR_RAZER_MABEL ||
+         (info->vid == 0x3654u && info->pid == 0x5055u) ||
+         (info->vid == 0x1532u && info->pid == 0x053Cu) ||
+         (info->vid == 0x373Bu && (info->pid == 0x1154u || info->pid == 0x1155u))) &&
+        !octans_proto_matches_iface(e, info)) return 0;
     if ((e->variant == VAR_INDEP_EWEADN_S9 || e->variant == VAR_RAZER_KITTY_V3 ||
          e->variant == VAR_INDEP_CHERRY_MW5500 || e->variant == VAR_INDEP_ROG_PELTA ||
          e->variant == VAR_INDEP_XIBERIA_K03S || e->variant == VAR_INDEP_AULA_X5_ULTRA ||
@@ -11658,7 +11782,7 @@ int octans_proto_query_iface_ex(const proto_entry_t *e,
 
     int rc = 0;
     if (e->family == FAM_RAZER90 && e->variant != VAR_RAZER_BSV2_2020 &&
-        e->variant != VAR_RAZER_PA_HEADSET && e->variant != VAR_RAZER_KITTY_V3) {
+        e->variant != VAR_RAZER_PA_HEADSET && e->variant != VAR_RAZER_MABEL && e->variant != VAR_RAZER_KITTY_V3) {
         rc = run_razer90_live(e->variant, e->flags & PROTO_F_WIRED, info, out);
     } else if (e->family == FAM_COMPX && e->tx == TX_FEATURE) {
         rc = run_compx_feature_live(e, info, ifaces, iface_count, out);

@@ -32,6 +32,12 @@ int octans_proto_parse_razer90_tx(const uint8_t *buf,
                                   uint8_t expected_tx,
                                   uint8_t *out_status,
                                   uint8_t *out_val);
+void octans_proto_build_zg4(uint8_t seq, uint8_t req[64]);
+int octans_proto_parse_zg4(const uint8_t *b, size_t len, uint8_t seq, octans_proto_reading_t *out);
+void octans_proto_build_mabel(uint8_t cmd, uint8_t req[64]);
+int octans_proto_parse_mabel(const uint8_t *b, size_t len, uint8_t cmd, octans_proto_reading_t *out);
+void octans_proto_build_zero(uint8_t cmd, int wired, uint8_t req[64]);
+int octans_proto_is_zero_reply(const uint8_t *b, size_t len);
 void octans_proto_build_razer_pa(uint8_t cmd_id, uint8_t cmd_type, uint8_t out64[64]);
 int octans_proto_parse_razer_pa(const uint8_t *buf, size_t len, uint8_t cmd_id, uint8_t *out_val);
 void octans_proto_build_razer_kitty_v3(uint8_t cmd_id, int wireless, uint8_t tx, uint8_t out64[64]);

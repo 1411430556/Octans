@@ -7655,7 +7655,7 @@ static void check_mouse_pair(octans_proto_reading_t radio, octans_proto_reading_
     }
 }
 
-static const proto_entry_t *unique_mouse_entry(const octans_hid_info_t *info) {
+static const proto_entry_t *unique_protocol_entry(const octans_hid_info_t *info) {
     const proto_entry_t *found = NULL;
     for (size_t i = 0; i < g_protocols_count; ++i) {
         if (!octans_proto_matches_iface(&g_protocols[i], info)) continue;
@@ -7671,7 +7671,7 @@ static void test_g3_pro(void) {
     info.input_len = 5;
     wcscpy(info.product, L"2.4G Wireless Device");
     octans_proto_reading_t radio, cable;
-    const proto_entry_t *entry = unique_mouse_entry(&info);
+    const proto_entry_t *entry = unique_protocol_entry(&info);
     ASSERT_TRUE(entry != NULL);
     if (!entry) return;
     octans_proto_init_reading_from_entry(entry, &info, &radio);
@@ -7681,7 +7681,7 @@ static void test_g3_pro(void) {
     ASSERT_EQ_INT(0, wcscmp(radio.name, L"Attack Shark G3 Pro"));
     info.pid = 0x212C;
     wcscpy(info.product, L"G3PRO Mouse");
-    entry = unique_mouse_entry(&info);
+    entry = unique_protocol_entry(&info);
     ASSERT_TRUE(entry != NULL);
     if (!entry) return;
     octans_proto_init_reading_from_entry(entry, &info, &cable);
@@ -7698,9 +7698,111 @@ static void test_g3_pro(void) {
     frame[1] = 0x55;
     ASSERT_TRUE(!octans_proto_parse_beken_push(frame, 5, &cable));
     info.is_bluetooth = 1;
-    ASSERT_TRUE(!unique_mouse_entry(&info));
+    ASSERT_TRUE(!unique_protocol_entry(&info));
     info.is_bluetooth = 0; info.input_len = 8;
-    ASSERT_TRUE(!unique_mouse_entry(&info));
+    ASSERT_TRUE(!unique_protocol_entry(&info));
+}
+
+static void test_zg4_and_barracuda(void) {
+    octans_hid_info_t info = {0};
+    info.vid = 0x3654; info.pid = 0x5055; info.usage_page = 0xFF05; info.usage = 1;
+    info.interface_num = 4; info.input_len = info.output_len = 64;
+    wcscpy(info.product, L"ZhuAudio ZG4");
+    ASSERT_EQ_INT(VAR_INDEP_ZG4, first_matching_variant_info(&info));
+    info.usage_page = 0xFF02; info.usage = 2;
+    ASSERT_TRUE(!unique_protocol_entry(&info));
+    info.interface_num = 3;
+    ASSERT_TRUE(!unique_protocol_entry(&info));
+    uint8_t req[64];
+    octans_proto_build_zg4(8, req);
+    const uint8_t get7[64] = {0xCD,0xEE,128,0,6,0,255,8,2,254,7,170};
+    ASSERT_TRUE(!memcmp(req, get7, 64));
+    octans_proto_reading_t r = {0};
+    uint8_t zg[64] = {0xCE,0xEA,128,0,8,0,255,8,4,7,100,0,0,170};
+    ASSERT_TRUE(octans_proto_parse_zg4(zg, 64, 8, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    zg[10] = 0x80 | 73;
+    ASSERT_TRUE(octans_proto_parse_zg4(zg, 64, 8, &r));
+    ASSERT_EQ_INT(73, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    ASSERT_TRUE(!octans_proto_parse_zg4(zg, 64, 9, &r));
+    ASSERT_TRUE(!octans_proto_parse_zg4(zg, 13, 8, &r));
+    zg[10] = 0xFF;
+    ASSERT_TRUE(!octans_proto_parse_zg4(zg, 64, 8, &r));
+    zg[10] = 50; zg[9] = 0xFC;
+    ASSERT_TRUE(!octans_proto_parse_zg4(zg, 64, 8, &r));
+    zg[9] = 7; zg[13] = 0;
+    ASSERT_TRUE(!octans_proto_parse_zg4(zg, 64, 8, &r));
+
+    info.vid = 0x1532; info.pid = 0x053C; info.usage_page = 0xFF00; info.usage = 0;
+    wcscpy(info.product, L"Razer Barracuda 2.4");
+    ASSERT_EQ_INT(VAR_RAZER_MABEL, first_matching_variant_info(&info));
+    info.is_system_exclusive = 1;
+    ASSERT_TRUE(!unique_protocol_entry(&info));
+    info.is_system_exclusive = 0; info.usage = 1;
+    ASSERT_TRUE(!unique_protocol_entry(&info));
+    octans_proto_build_mabel(33, req);
+    const uint8_t battery[64] = {1,128,8,'P','A',8,8,3,33};
+    ASSERT_TRUE(!memcmp(req, battery, 64));
+    uint8_t pi[64] = {1,128,14,'P','I',8,8,0,0,0,0,4,0,33,1,1,63};
+    ASSERT_TRUE(octans_proto_parse_mabel(pi, 64, 33, &r));
+    ASSERT_EQ_INT(63, r.battery_percent);
+    ASSERT_TRUE(!octans_proto_parse_mabel(pi, 64, 42, &r));
+    ASSERT_TRUE(!octans_proto_parse_mabel(pi, 16, 33, &r));
+    pi[16] = 101;
+    ASSERT_TRUE(!octans_proto_parse_mabel(pi, 64, 33, &r));
+    pi[13] = 42; pi[16] = 1;
+    ASSERT_TRUE(octans_proto_parse_mabel(pi, 64, 42, &r));
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    ASSERT_EQ_INT(63, r.battery_percent);
+    pi[11] = 3;
+    ASSERT_TRUE(!octans_proto_parse_mabel(pi, 64, 42, &r));
+    pi[11] = 4; pi[0] = 2;
+    ASSERT_TRUE(!octans_proto_parse_mabel(pi, 64, 42, &r));
+}
+
+static void test_zero(void) {
+    octans_hid_info_t info = {0};
+    info.vid = 0x373B; info.pid = 0x1155; info.usage_page = 0xFF05; info.usage = 1;
+    info.interface_num = 3; info.input_len = info.output_len = 64;
+    const proto_entry_t *entry = unique_protocol_entry(&info);
+    ASSERT_TRUE(entry != NULL);
+    if (!entry) return;
+    octans_proto_reading_t radio, wired;
+    octans_proto_init_reading_from_entry(entry, &info, &radio);
+    uint8_t req[64];
+    octans_proto_build_zero(0x4A, 0, req);
+    const uint8_t identify[64] = {8,0xCB,0x72,8,0,1,0x4A,6};
+    ASSERT_TRUE(!memcmp(req, identify, 64));
+    uint8_t model[64] = {8,0x72,0,8,0,0x4A,6,0,1,1};
+    ASSERT_TRUE(octans_proto_is_zero_reply(model, 64));
+    model[9] = 8;
+    ASSERT_TRUE(!octans_proto_is_zero_reply(model, 64));
+    model[9] = 1; model[2] = 2;
+    ASSERT_TRUE(!octans_proto_is_zero_reply(model, 64));
+    uint8_t batt[64] = {8,0x72,0,3,0,7,1,0};
+    ASSERT_TRUE(!octans_proto_parse_atk_phantom_battery(batt, 64, &radio));
+    batt[7] = 87;
+    ASSERT_TRUE(octans_proto_parse_atk_phantom_battery(batt, 64, &radio));
+    ASSERT_EQ_INT(87, radio.battery_percent);
+    info.pid = 0x1154;
+    entry = unique_protocol_entry(&info);
+    ASSERT_TRUE(entry != NULL);
+    if (!entry) return;
+    octans_proto_init_reading_from_entry(entry, &info, &wired);
+    octans_proto_build_zero(7, 1, req);
+    ASSERT_EQ_INT(0, req[5]);
+    ASSERT_EQ_INT(0x7C, req[1]);
+    batt[3] = 0x3A; batt[7] = 100;
+    ASSERT_TRUE(octans_proto_parse_atk_phantom_battery(batt, 64, &wired));
+    batt[5] = 15; batt[7] = 1;
+    ASSERT_TRUE(octans_proto_parse_atk_phantom_charging(batt, 64, &wired));
+    check_mouse_pair(radio, wired, 100);
+    info.interface_num = 2;
+    ASSERT_TRUE(!unique_protocol_entry(&info));
+    info.interface_num = 3; info.is_bluetooth = 1;
+    ASSERT_TRUE(!unique_protocol_entry(&info));
 }
 
 static void test_atk_phantom_8k(void) {
@@ -13760,6 +13862,8 @@ int main(void) {
     test_hp_e1lv_24g();
     test_sony_h9();
     test_g3_pro();
+    test_zg4_and_barracuda();
+    test_zero();
     test_atk_phantom_8k();
     test_aula_kunlun_x5_ultra();
     test_cherry_mw5500();
