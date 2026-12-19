@@ -1,9 +1,9 @@
 {
-  "version": "2.1.22",
-  "notes": "Octans v2.1.22 新增攻击鲨 G3 Pro、ATK ZERO、竹林鸟 ZG4 和雷蛇梭鱼的电量读取。修复戴记严选 GM3323D 与部分 GM3324D Pro 电量显示偏低的问题，改进雷蛇巴塞利斯蛇 V3 Pro 35K 的休眠判断、充电提示和低电量通知。",
-  "sha256": "8E8CE7951B55657A2907D146C43BD0C66E09A01CD31AF6A157D39CB1DCB80188",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.22/Octans-Setup-v2.1.22.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.22/Octans-Setup-v2.1.22.exe",
+  "version": "2.1.23",
+  "notes": "Octans v2.1.23 修复更新后首次扫描时面板没有对齐任务栏图标的问题，改进低电量提醒和双模设备显示。新增雷柏、LunaFury、赛洛斯及 ATK 部分鼠标的电量读取，优化觅声耳机、珂芝 K98 Pro 和飞智冰原狼 3 的识别。部分型号仍待真机验证。",
+  "sha256": "BBD61700E282C94E52D862CF64CA16BF0C713641E7847D6B3D108E9D3EFBF78D",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.23/Octans-Setup-v2.1.23.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.23/Octans-Setup-v2.1.23.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }
