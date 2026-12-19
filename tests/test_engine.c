@@ -2392,6 +2392,32 @@ static void test_new_vendor_protocols(void) {
     ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
     ASSERT_EQ_INT(0, r.is_estimated);
 
+    /* #236 / #226 both captured 03 00 40 01 0A at 100%. */
+    static const struct {
+        const wchar_t *product;
+        uint8_t model, header, value, expected;
+    } gm_cases[] = {
+        { L"GM3323D",     0, 0x40, 10, 100 },
+        { L"GM3324D Pro", 0, 0x40, 10, 100 },
+        { L"GM3323D",     0, 0x40,  1,  10 },
+        { L"GM3324D Pro", 0, 0x40,  9,  90 },
+        { L"GM3323D",     1, 0x40,  9,   9 },
+        { L"GM3323D",     0, 0x41,  9,   9 },
+        { L"GM3323D",     0, 0x40, 11,  11 },
+        { L"GM3323D Pro", 0, 0x40,  9,   9 },
+        { L"2.4G Wireless Device", 0, 0x40, 9, 9 },
+    };
+    for (size_t i = 0; i < sizeof(gm_cases) / sizeof(gm_cases[0]); ++i) {
+        const uint8_t frame[] = { 3, gm_cases[i].model, gm_cases[i].header, 1, gm_cases[i].value };
+        octans_reading_init(&r);
+        r.vid = 0x1D57u; r.pid = 0xFA60u; r.conn = OCTANS_CONN_DONGLE_24G;
+        wcscpy(r.name, gm_cases[i].product);
+        ASSERT_TRUE(octans_proto_parse_beken_push(frame, sizeof(frame), &r));
+        ASSERT_EQ_INT(gm_cases[i].expected, r.battery_percent);
+        ASSERT_EQ_INT(gm_cases[i].expected != gm_cases[i].value, r.is_estimated);
+        ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    }
+
     /* Keep direct-percent decoding for other unknown Beken model IDs. */
     const uint8_t other_9[5] = {0x03, 0x77, 0x40, 0x01, 0x09};
     octans_reading_init(&r);
@@ -3924,6 +3950,21 @@ static void test_tier2_70plus_brands(void) {
     gs_n2l[19] = 73; /* #224 baseline, independent poll. */
     ASSERT_EQ_INT(1, octans_proto_parse_gamesir_n2l(gs_n2l, sizeof(gs_n2l), &r));
     ASSERT_TRUE(r.valid && r.battery_percent == 73 && r.power_state != OCTANS_PWR_CHARGING);
+    /* #224 follow-up: three independent charger-only samples, then unplugged.
+     * No stale charge flag or spurious sleep between polls. */
+    const uint8_t cycle[] = {58, 255, 255, 255, 63};
+    for (size_t i = 0; i < sizeof(cycle); ++i) {
+        octans_proto_reading_t sample = prior;
+        sample.valid = 0;
+        sample.battery_percent = -1;
+        gs_n2l[19] = cycle[i];
+        int charging = cycle[i] == 255;
+        ASSERT_EQ_INT(charging ? 2 : 1, octans_proto_parse_gamesir_n2l(gs_n2l, 65, &sample));
+        octans_merge_apply(&nova, &sample, 1, 46000ULL + i * 15000ULL);
+        ASSERT_EQ_INT(1, octans_merge_export(&nova, pad, 2));
+        ASSERT_EQ_INT(charging ? OCTANS_PWR_CHARGING : OCTANS_PWR_UNKNOWN, pad[0].power_state);
+        ASSERT_EQ_INT(charging ? -1 : cycle[i], pad[0].battery_percent);
+    }
     octans_reading_init(&r);
     gs_n2l[19] = 101;
     ASSERT_TRUE(!octans_proto_parse_gamesir_n2l(gs_n2l, 65, &r));
@@ -7745,21 +7786,43 @@ static void test_zg4_and_barracuda(void) {
     octans_proto_build_mabel(33, req);
     const uint8_t battery[64] = {1,128,8,'P','A',8,8,3,33};
     ASSERT_TRUE(!memcmp(req, battery, 64));
-    uint8_t pi[64] = {1,128,14,'P','I',8,8,0,0,0,0,4,0,33,1,1,63};
+    /* #231: final polling sequence at 141000..141063 ms, including the
+     * interleaved remote-select ACK. Earlier polls reported 97%. */
+    uint8_t link[64] = {1,128,14,'P','I',8,0xD3,0x20,0x85,0,0,4,0,32,1,1,1};
+    uint8_t charge[64] = {1,128,14,'P','I',8,0xD4,0x3C,0x85,0,0,4,0,42,1,1,0};
+    uint8_t pi[64] = {1,128,14,'P','I',8,0xD5,0x58,0x85,0,0,4,0,33,1,1,98};
+    const uint8_t ack[64] = {1,128,13,'P','I',1,192,0xB1,0x74,1,0,3,0,14,136,0};
+    octans_reading_init(&r);
+    ASSERT_TRUE(octans_proto_parse_mabel(link, 64, 32, &r));
+    ASSERT_TRUE(r.link_online && !r.offline && !r.valid);
+    ASSERT_TRUE(!octans_proto_parse_mabel(ack, 64, 42, &r));
+    ASSERT_TRUE(octans_proto_parse_mabel(charge, 64, 42, &r));
+    ASSERT_TRUE(!r.valid);
     ASSERT_TRUE(octans_proto_parse_mabel(pi, 64, 33, &r));
-    ASSERT_EQ_INT(63, r.battery_percent);
+    ASSERT_EQ_INT(98, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    charge[14] = 2; charge[16] = 1;
+    ASSERT_TRUE(!octans_proto_parse_mabel(charge, 64, 42, &r));
+    charge[14] = 1;
+    ASSERT_TRUE(octans_proto_parse_mabel(charge, 64, 42, &r));
+    pi[16] = 97;
+    ASSERT_TRUE(octans_proto_parse_mabel(pi, 64, 33, &r));
+    ASSERT_EQ_INT(97, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
     ASSERT_TRUE(!octans_proto_parse_mabel(pi, 64, 42, &r));
     ASSERT_TRUE(!octans_proto_parse_mabel(pi, 16, 33, &r));
     pi[16] = 101;
     ASSERT_TRUE(!octans_proto_parse_mabel(pi, 64, 33, &r));
-    pi[13] = 42; pi[16] = 1;
-    ASSERT_TRUE(octans_proto_parse_mabel(pi, 64, 42, &r));
-    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
-    ASSERT_EQ_INT(63, r.battery_percent);
-    pi[11] = 3;
-    ASSERT_TRUE(!octans_proto_parse_mabel(pi, 64, 42, &r));
+    pi[16] = 97; pi[11] = 3;
+    ASSERT_TRUE(!octans_proto_parse_mabel(pi, 64, 33, &r));
     pi[11] = 4; pi[0] = 2;
-    ASSERT_TRUE(!octans_proto_parse_mabel(pi, 64, 42, &r));
+    ASSERT_TRUE(!octans_proto_parse_mabel(pi, 64, 33, &r));
+    link[16] = 0;
+    ASSERT_TRUE(octans_proto_parse_mabel(link, 64, 32, &r));
+    ASSERT_TRUE(r.offline && !r.valid && !r.link_online);
+    ASSERT_EQ_INT(OCTANS_PWR_OFFLINE, r.power_state);
+    pi[0] = 1;
+    ASSERT_TRUE(!octans_proto_parse_mabel(pi, 64, 33, &r));
 }
 
 static void test_zero(void) {
@@ -7776,11 +7839,18 @@ static void test_zero(void) {
     const uint8_t identify[64] = {8,0xCB,0x72,8,0,1,0x4A,6};
     ASSERT_TRUE(!memcmp(req, identify, 64));
     uint8_t model[64] = {8,0x72,0,8,0,0x4A,6,0,1,1};
-    ASSERT_TRUE(octans_proto_is_zero_reply(model, 64));
+    ASSERT_TRUE(!wcscmp(radio.name, L"ATK 8K L1"));
+    int zero = 0;
     model[9] = 8;
-    ASSERT_TRUE(!octans_proto_is_zero_reply(model, 64));
+    ASSERT_TRUE(octans_proto_parse_atk_l1_model(model, 64, &zero));
+    ASSERT_TRUE(!zero);
     model[9] = 1; model[2] = 2;
-    ASSERT_TRUE(!octans_proto_is_zero_reply(model, 64));
+    ASSERT_TRUE(!octans_proto_parse_atk_l1_model(model, 64, &zero));
+    ASSERT_TRUE(!zero);
+    model[2] = 0;
+    ASSERT_TRUE(octans_proto_parse_atk_l1_model(model, 64, &zero));
+    ASSERT_TRUE(zero);
+    wcscpy(radio.name, L"ATK ZERO");
     uint8_t batt[64] = {8,0x72,0,3,0,7,1,0};
     ASSERT_TRUE(!octans_proto_parse_atk_phantom_battery(batt, 64, &radio));
     batt[7] = 87;
@@ -8846,6 +8916,41 @@ static void test_razer_sleep_debounce(void) {
     octans_merge_apply(&m, &offline, 1u, 175000ULL);
     ASSERT_EQ_INT(1, (int)octans_merge_export(&m, views, OCTANS_MAX_DEVICES));
     ASSERT_EQ_INT(OCTANS_PWR_OFFLINE, views[0].power_state);
+
+    /* #107: two inconclusive polls at 30s, then a fresh reading or a third miss.
+     * Never advance the timestamp on a miss or hide an explicit disconnect. */
+    active.battery_percent = 48;
+    octans_merge_apply(&m, &active, 1u, 300000ULL);
+    octans_merge_apply(&m, &asleep, 1u, 330000ULL);
+    octans_merge_apply(&m, NULL, 0u, 361000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, views, OCTANS_MAX_DEVICES));
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, views[0].power_state);
+    ASSERT_EQ_INT(48, views[0].battery_percent);
+    ASSERT_TRUE(views[0].updated_ms == 300000ULL);
+    active.battery_percent = 47;
+    octans_merge_apply(&m, &active, 1u, 390000ULL);
+    octans_merge_apply(&m, NULL, 0u, 420000ULL);
+    octans_merge_apply(&m, &asleep, 1u, 450000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, views, OCTANS_MAX_DEVICES));
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, views[0].power_state);
+    ASSERT_EQ_INT(47, views[0].battery_percent);
+    octans_merge_apply(&m, NULL, 0u, 480000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, views, OCTANS_MAX_DEVICES));
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, views[0].power_state);
+    octans_merge_apply(&m, &active, 1u, 510000ULL);
+    octans_merge_apply(&m, &asleep, 1u, 540000ULL);
+    octans_merge_apply(&m, &offline, 1u, 570000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, views, OCTANS_MAX_DEVICES));
+    ASSERT_EQ_INT(OCTANS_PWR_OFFLINE, views[0].power_state);
+
+    /* Other receivers retain the existing 45s limit. */
+    octans_merge_init(&m);
+    active.pid = 0x00ABu;
+    octans_merge_apply(&m, &active, 1u, 600000ULL);
+    octans_merge_apply(&m, NULL, 0u, 630000ULL);
+    octans_merge_apply(&m, NULL, 0u, 660000ULL);
+    ASSERT_EQ_INT(1, octans_merge_export(&m, views, OCTANS_MAX_DEVICES));
+    ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, views[0].power_state);
 }
 
 static void test_duplicate_same_model_dongles_merge(void) {

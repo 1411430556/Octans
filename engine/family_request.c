@@ -106,22 +106,30 @@ void octans_proto_build_mabel(uint8_t cmd, uint8_t req[64]) {
 }
 
 int octans_proto_parse_mabel(const uint8_t *b, size_t len, uint8_t cmd, octans_proto_reading_t *out) {
-    if (!b || !out || len != 64u || b[0] != 1 || b[2] < 14 || b[2] > 61 ||
-        b[3] != 'P' || b[4] != 'I' || b[11] != 4 || b[12] ||
-        b[13] != cmd || b[14] != 1 || b[15] != 1) return 0;
-    if (cmd == 0x21 && b[16] <= 100) {
-        out->battery_percent = (int8_t)b[16];
-        out->power_state = OCTANS_PWR_DISCHARGING;
-        out->valid = 1;
+    /* 01 80 0E PI 08 ... 04 00 <cmd> 01 01 <value>. Ignore the
+     * interleaved 0E 88 ACK and unsolicited 02 events in #231. */
+    if (!b || !out || len != 64u || memcmp(b, "\x01\x80\x0EPI\x08", 6) ||
+        b[11] != 4 || b[12] || b[13] != cmd || b[14] != 1 || b[15] != 1) return 0;
+    const uint8_t value = b[16];
+    if (cmd == 0x20 && value <= 1) {
+        out->link_online = value;
+        out->offline = !value;
+        if (!value) {
+            out->valid = 0;
+            out->battery_percent = -1;
+            out->power_state = OCTANS_PWR_OFFLINE;
+        }
         return 1;
     }
-    if (cmd != 0x2A || !out->valid || b[16] > 1) return 0;
-    out->power_state = b[16] ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
+    if (cmd == 0x2A && value <= 1) {
+        out->power_state = value ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
+        return 1;
+    }
+    if (cmd != 0x21 || value > 100 || out->offline) return 0;
+    out->battery_percent = (int8_t)value;
+    if (out->power_state != OCTANS_PWR_CHARGING) out->power_state = OCTANS_PWR_DISCHARGING;
+    out->valid = 1;
     return 1;
-}
-
-static int mabel_reply(const uint8_t *b, size_t len, void *ctx, octans_proto_reading_t *out) {
-    return octans_proto_parse_mabel(b, len, *(const uint8_t *)ctx, out);
 }
 
 void octans_proto_build_razer_pa(uint8_t cmd_id, uint8_t cmd_type, uint8_t out64[64]) {
@@ -480,16 +488,12 @@ void octans_proto_build_zero(uint8_t cmd, int wired, uint8_t req[64]) {
     req[1] = octans_crc_sum_range(req, 2u, 7u);
 }
 
-int octans_proto_is_zero_reply(const uint8_t *b, size_t len) {
+int octans_proto_parse_atk_l1_model(const uint8_t *b, size_t len, int *zero) {
     uint8_t op;
-    return len == 64 && parse_atk_phantom_data(b, len, 0x4A, &op) &&
-           b[6] == 6 && !op && !memcmp(b + 8, "\1\1\0\0\0", 5);
-}
-
-static int zero_model_reply(const uint8_t *b, size_t len, void *ctx, octans_proto_reading_t *out) {
-    (void)ctx;
-    (void)out;
-    return octans_proto_is_zero_reply(b, len);
+    if (!zero || !b || len != 64 || b[0] != 8 || !parse_atk_phantom_data(b, len, 0x4A, &op) ||
+        b[6] != 6 || op) return 0;
+    *zero = !memcmp(b + 8, "\1\1\0\0\0", 5);
+    return 1;
 }
 
 int octans_proto_parse_atk_phantom_battery(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
@@ -3421,12 +3425,12 @@ int octans_proto_parse_beken_push(const uint8_t *buf, size_t len, octans_proto_r
         chg = 1;
         is_full = 1;
     } else if (raw > 0u && raw <= 100u) {
-        /* #213/#214: GM3324D.exe 0x413999 / 0x414878 converts steps 1..10.
-         * FA60 and the model byte are both shared. Require the HID product,
-         * never a user alias or a generic Beken name. */
-        if (dev_id == 0x01u && raw <= 10u && len == 5u && buf[2] == 0x40u &&
+        /* GM3323D.exe 0x416cc8 and GM3324D.exe 0x414878 scale ten steps.
+         * FA60 is shared. #226 and #236 report model byte 00; #213 uses 01. */
+        if (raw <= 10u && len == 5u && buf[2] == 0x40u &&
             out->vid == 0x1D57u && out->pid == 0xFA60u && out->conn == OCTANS_CONN_DONGLE_24G &&
-            _wcsicmp(out->name, L"GM3324D Pro") == 0) {
+            ((dev_id <= 0x01u && _wcsicmp(out->name, L"GM3324D Pro") == 0) ||
+             (dev_id == 0x00u && _wcsicmp(out->name, L"GM3323D") == 0))) {
             pct = (uint8_t)(raw * 10u);
             out->is_estimated = 1;
         } else {
@@ -8101,6 +8105,13 @@ static int hid_query_tx_ctx(octans_hid_dev_t *dev,
     return rc == 0 && hid_read_matching_response(dev, tries, tms, min_len, parse, ctx, out);
 }
 
+static int atk_l1_identity(const uint8_t *b, size_t len, void *ctx, octans_proto_reading_t *out) {
+    int *zero = (int *)ctx;
+    if (!octans_proto_parse_atk_l1_model(b, len, zero)) return 0;
+    if (*zero) wcscpy(out->name, L"ATK ZERO");
+    return 1;
+}
+
 static int parse_atk_link(const uint8_t *buf, size_t len, void *ctx, octans_proto_reading_t *out) {
     (void)ctx;
     int online = 0;
@@ -9222,6 +9233,27 @@ static int hecate_send_g5_max_wake(const octans_hid_info_t *info,
     return 0;
 }
 
+/* Synapse AudioMxicDevice.sendCommand selects the headset before EACH
+ * command, waits 10ms and then sends the PA packet. The receiver's own
+ * answers use a different header. Bound the entire read, including noise. */
+static int mabel_query(octans_hid_dev_t *dev, uint8_t cmd, octans_proto_reading_t *out) {
+    uint8_t packet[64];
+    octans_proto_build_razer_race(0x0E, 8, razer_race_remote, packet);
+    if (octans_hid_write_output_intr_timed(dev, packet, 64, 80)) return 0;
+    Sleep(10);
+    octans_proto_build_mabel(cmd, packet);
+    if (octans_hid_write_output_intr_timed(dev, packet, 64, 80)) return 0;
+    uint64_t deadline = GetTickCount64() + 220;
+    for (int i = 0; i < 14; ++i) {
+        uint64_t now = GetTickCount64();
+        if (now >= deadline) break;
+        int n = octans_hid_read_input(dev, packet, sizeof(packet), (uint32_t)(deadline - now));
+        if (n <= 0) break;
+        if (octans_proto_parse_mabel(packet, (size_t)n, cmd, out)) return 1;
+    }
+    return 0;
+}
+
 static int run_feature_or_output_live(const proto_entry_t *e,
                                       const octans_hid_info_t *info,
                                       const octans_hid_info_t *all_ifaces,
@@ -9266,17 +9298,13 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                    dev.input_len == 64u && dev.output_len == 64u && dev.feature_len == 9u && dev.can_read) {
             ok = query_razer_kitty_v3(&dev, out);
         } else if (var == VAR_RAZER_MABEL && dev.can_read) {
-            octans_proto_build_razer_race(0x0E, 8, razer_race_remote, req);
-            if (!octans_hid_write_output_intr_timed(&dev, req, 64, 80)) {
-                Sleep(15);
-                octans_proto_build_mabel(0x21, req);
-                ok = hid_query_tx_ctx(&dev, 3, req, 64, 5, 180, -17, mabel_reply, req + 8, out);
-                if (ok) {
-                    octans_proto_build_mabel(0x2A, req);
-                    (void)hid_query_tx_ctx(&dev, 3, req, 64, 4, 140, -17, mabel_reply, req + 8, out);
+            if (mabel_query(&dev, 0x20, out)) {
+                if (out->offline) {
+                    ok = 1;
+                } else {
+                    (void)mabel_query(&dev, 0x2A, out);
+                    ok = mabel_query(&dev, 0x21, out);
                 }
-                octans_proto_build_razer_race(0x0E, 8, razer_race_local, req);
-                (void)octans_hid_write_output_intr_timed(&dev, req, 64, 80);
             }
         } else if (e->variant == VAR_RAZER_PA_HEADSET) {
             octans_proto_build_razer_pa(0xE1u, 0x02u, req); /* wake remote mode */
@@ -9350,19 +9378,21 @@ static int run_feature_or_output_live(const proto_entry_t *e,
         }
     } else if (e->family == FAM_ATK_NORDIC) {
         if (e->variant == VAR_ATK_PHANTOM_8K && dev.input_len == 64u && dev.output_len == 64u && dev.can_read) {
-            int zero = info->pid == 0x1154u || info->pid == 0x1155u;
-            int wired = (e->flags & PROTO_F_WIRED) != 0;
-            int matched = 1;
-            if (zero && !wired) {
+            int l1 = info->pid == 0x1155u;
+            int wired = info->pid == 0x1154u;
+            int zero = 0;
+            if (l1) {
                 octans_proto_build_zero(0x4A, 0, req);
-                matched = hid_query_tx_ctx(&dev, 3, req, 64, 6, 150, -13, zero_model_reply, NULL, out);
+                (void)hid_query_tx_ctx(&dev, 3, req, 64, 6, 150, -13, atk_l1_identity, &zero, out);
             }
-            if (zero) octans_proto_build_zero(7, wired, req);
-            else octans_proto_build_atk_phantom(0x07u, req);
-            ok = matched && hid_query_out_parse(&dev, req, 64u, 6, 150u, zero ? -8 : 8,
-                                                 octans_proto_parse_atk_phantom_battery, out);
-            if (ok) {
-                if (zero) octans_proto_build_zero(0x0F, wired, req);
+            /* L1 is shared. Keep the existing read-only 07 query and generic
+             * product name for other pairings or a missing identity response. */
+            if (wired) octans_proto_build_zero(7, 1, req);
+            else octans_proto_build_atk_phantom(7, req);
+            ok = hid_query_out_parse(&dev, req, 64u, 6, 150u, l1 || wired ? -8 : 8,
+                                     octans_proto_parse_atk_phantom_battery, out);
+            if (ok && (!l1 || zero)) {
+                if (wired) octans_proto_build_zero(0x0F, 1, req);
                 else octans_proto_build_atk_phantom(0x0Fu, req);
                 (void)hid_query_tx_ctx(&dev, 2, req, 64u, 6, 120u, -8, wrap_plain_parse,
                                        (void *)octans_proto_parse_atk_phantom_charging, out);

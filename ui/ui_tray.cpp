@@ -895,14 +895,14 @@ static void FormatSingleDeviceLine(const octans_device_view_t &d, wchar_t *line,
     const wchar_t *nm = d.name[0] ? d.name : L"Device";
     if (d.power_state == OCTANS_PWR_OFFLINE) {
         _snwprintf(line, cap - 1, L"%ls%ls: %ls", nl, nm, Tr(STR_PWR_OFFLINE));
-    } else if (d.power_state == OCTANS_PWR_SLEEPING) {
+    } else if (d.power_state == OCTANS_PWR_SLEEPING || d.power_state == OCTANS_PWR_CHARGING) {
+        // #224: a controller may report charging without a numeric reading.
+        const wchar_t *status = Tr(d.power_state == OCTANS_PWR_CHARGING ? STR_PWR_CHARGING : STR_PWR_SLEEPING);
         if (d.battery_percent >= 0) {
-            _snwprintf(line, cap - 1, L"%ls%ls: %d%% (%ls)", nl, nm, static_cast<int>(d.battery_percent), Tr(STR_PWR_SLEEPING));
+            _snwprintf(line, cap - 1, L"%ls%ls: %d%% (%ls)", nl, nm, static_cast<int>(d.battery_percent), status);
         } else {
-            _snwprintf(line, cap - 1, L"%ls%ls: %ls", nl, nm, Tr(STR_PWR_SLEEPING));
+            _snwprintf(line, cap - 1, L"%ls%ls: %ls", nl, nm, status);
         }
-    } else if (d.power_state == OCTANS_PWR_CHARGING) {
-        _snwprintf(line, cap - 1, L"%ls%ls: %d%% (%ls)", nl, nm, static_cast<int>(d.battery_percent), Tr(STR_PWR_CHARGING));
     } else if (d.battery_percent >= 0) {
         _snwprintf(line, cap - 1, L"%ls%ls: %d%%", nl, nm, static_cast<int>(d.battery_percent));
     } else {

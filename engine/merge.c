@@ -534,17 +534,17 @@ static octans_conn_kind_t vgn_f1_v2_se_conn(const octans_proto_reading_t *r) {
     return OCTANS_CONN_UNKNOWN;
 }
 
-/* #107. With 60/120s polling, a single timeout already exceeds 45s.
- * Keep the existing time limit for other models. Never mask an explicit
- * disconnect or extend the lifetime of a stale slot. */
+/* #107: at 30s the second missed poll already exceeds the usual 45s.
+ * Bound the extra grace by both misses and elapsed time. No extra HID I/O. */
 static int debounce_razer(octans_device_slot_t *s, uint64_t now) {
     if (s->view.vid != 0x1532u || !s->last_valid_ms ||
         s->view.power_state == OCTANS_PWR_SLEEPING || s->view.power_state == OCTANS_PWR_OFFLINE)
         return 0;
     uint64_t age = now - s->last_valid_ms;
-    if (s->view.pid == 0x00D7u && s->view.conn == OCTANS_CONN_DONGLE_24G && !s->missed_basilisk) {
-        s->missed_basilisk = 1;
-        if (age < OCTANS_ASLEEP_KEEP_MS) return 1;
+    if (s->view.pid == 0x00D7u && s->view.conn == OCTANS_CONN_DONGLE_24G) {
+        if (s->missed_basilisk < 3) ++s->missed_basilisk;
+        if (s->missed_basilisk == 1 && age < OCTANS_ASLEEP_KEEP_MS) return 1;
+        if (s->missed_basilisk == 2 && age < 90000ULL) return 1;
     }
     return age < 45000ULL;
 }
