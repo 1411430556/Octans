@@ -39,8 +39,9 @@ void TrayReleaseRenderCache();
 // Tray icons and taskbar surfaces are drawn on the same UI thread.
 HRESULT CreateTrayRenderTarget(const D2D1_RENDER_TARGET_PROPERTIES &props, ID2D1DCRenderTarget **out);
 
-/* Show a Windows native system warning notification (prefers device's pinned tray slot, else Slot 0). */
-void TrayShowWarningBalloon(const char *preferred_device_id, const wchar_t *title, const wchar_t *body);
+/* Each notification has its own callback identity, even with the tray hidden. */
+bool TrayShowWarningBalloon(UINT uid, const wchar_t *title, const wchar_t *body);
+void TrayRemoveWarningBalloon(UINT uid);
 
 } /* namespace octans_ui */
 

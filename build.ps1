@@ -167,6 +167,11 @@ if ($LASTEXITCODE -ne 0) { throw "Updater test compilation failed" }
 & .\build\test_updater.exe
 if ($LASTEXITCODE -ne 0) { throw "Updater tests failed" }
 
+& clang++ @uiFlags -nostdlib++ tests\test_alert.cpp -o build\test_alert.exe
+if ($LASTEXITCODE -ne 0) { throw "Alert test compilation failed" }
+& .\build\test_alert.exe
+if ($LASTEXITCODE -ne 0) { throw "Alert tests failed" }
+
 $uiObjs = @()
 foreach ($src in $uiSources) {
     $name = [System.IO.Path]::GetFileNameWithoutExtension($src)

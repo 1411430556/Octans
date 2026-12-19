@@ -17,6 +17,7 @@
 #define _WIN32_WINNT 0x0A00
 #endif
 
+#include "ui_alert.h"
 #include <windows.h>
 #include <dwmapi.h>
 #include <shellapi.h>
@@ -36,6 +37,7 @@ namespace octans_ui {
 static constexpr size_t MAX_DEVICES = 16;
 
 /* Internal Win32 messages marshaled to the UI thread. */
+static constexpr UINT WM_APP_ALERT_CALLBACK   = WM_APP + 22;
 static constexpr UINT WM_APP_TRAY_CALLBACK    = WM_APP + 10;
 static constexpr UINT WM_APP_DEVICES_UPDATED  = WM_APP + 11;
 static constexpr UINT WM_APP_SHOW_PANEL       = WM_APP + 12;
@@ -458,7 +460,7 @@ struct UiState : DisplayPrefs {
     /* Per-device in-memory low-battery alert latch (prevents repeated popups until recharged). */
     struct DeviceAlertLatch {
         char id[64];
-        bool alerted;
+        AlertDelivery delivery;
     };
     DeviceAlertLatch alert_latches[MAX_DEVICES] = {};
     size_t alert_latch_count = 0;

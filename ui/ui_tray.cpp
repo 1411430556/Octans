@@ -1542,44 +1542,36 @@ void TrayReleaseRenderCache() {
     g_tray.d2d_factory.Reset();
 }
 
-void TrayShowWarningBalloon(const char *preferred_device_id, const wchar_t *title, const wchar_t *body) {
-    if (!g_tray.host_hwnd || !title || !body || !body[0]) return;
-
-    int slot_idx = -1;
-    if (preferred_device_id && preferred_device_id[0]) {
-        for (size_t i = 0; i < MAX_DEVICES; ++i) {
-            if (g_tray.slots[i].active && strcmp(g_tray.slots[i].device_id, preferred_device_id) == 0) {
-                slot_idx = static_cast<int>(i);
-                break;
-            }
-        }
-    }
-    if (slot_idx < 0) {
-        for (size_t i = 0; i < MAX_DEVICES; ++i) {
-            if (g_tray.slots[i].active) {
-                slot_idx = static_cast<int>(i);
-                break;
-            }
-        }
-    }
-    if (slot_idx < 0) return;
-
-    const TraySlot &slot = g_tray.slots[slot_idx];
+void TrayRemoveWarningBalloon(UINT uid) {
+    if (!uid || !g_tray.host_hwnd) return;
     NOTIFYICONDATAW nid = {};
     nid.cbSize = sizeof(nid);
     nid.hWnd = g_tray.host_hwnd;
-    nid.uID = slot.uid;
+    nid.uID = uid;
+    Shell_NotifyIconW(NIM_DELETE, &nid);
+}
+
+bool TrayShowWarningBalloon(UINT uid, const wchar_t *title, const wchar_t *body) {
+    if (!g_tray.host_hwnd || !title || !body || !body[0]) return false;
+
+    /* The legacy callback carries the full request UID in wParam. Never
+     * reuse a pinned slot that can be reassigned while a balloon is queued. */
+    NOTIFYICONDATAW nid = {};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = g_tray.host_hwnd;
+    nid.uID = uid;
+    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_STATE;
+    nid.uCallbackMessage = WM_APP_ALERT_CALLBACK;
+    nid.dwStateMask = nid.dwState = NIS_HIDDEN;
+    nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    if (!Shell_NotifyIconW(NIM_ADD, &nid)) return false;
     nid.uFlags = NIF_INFO;
-    if (slot.use_guid) {
-        nid.uFlags |= NIF_GUID;
-        nid.guidItem = slot.guid;
-    }
     nid.dwInfoFlags = NIIF_WARNING | NIIF_RESPECT_QUIET_TIME;
     wcsncpy(nid.szInfoTitle, title, 63);
     nid.szInfoTitle[63] = L'\0';
     wcsncpy(nid.szInfo, body, 255);
     nid.szInfo[255] = L'\0';
-    Shell_NotifyIconW(NIM_MODIFY, &nid);
+    return Shell_NotifyIconW(NIM_MODIFY, &nid) != FALSE;
 }
 
 } /* namespace octans_ui */

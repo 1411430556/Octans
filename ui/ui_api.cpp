@@ -703,18 +703,50 @@ static UiState::DeviceAlertLatch *FindOrCreateAlertLatch(const char *device_id) 
     if (g_state.alert_latch_count < MAX_DEVICES) {
         slot = g_state.alert_latch_count++;
     } else {
+        /* Replace only departed devices. A new device must not evict
+         * another member of the batch being assembled. */
         for (size_t i = 0; i < MAX_DEVICES; ++i) {
-            if (!g_state.alert_latches[i].alerted) { slot = i; break; }
+            size_t d = 0;
+            while (d < g_state.device_count &&
+                   strcmp(g_state.alert_latches[i].id, g_state.devices[d].id)) ++d;
+            if (d == g_state.device_count) { slot = i; break; }
         }
-        if (slot == MAX_DEVICES) slot = 0;
+        if (slot == MAX_DEVICES) return nullptr;
     }
     strncpy(g_state.alert_latches[slot].id, device_id, 63);
     g_state.alert_latches[slot].id[63] = '\0';
-    g_state.alert_latches[slot].alerted = false;
+    g_state.alert_latches[slot].delivery = {};
     return &g_state.alert_latches[slot];
 }
 
+static UINT alert_uid;
+static uint64_t alert_expires;
+
+static void EndAlert() {
+    UINT uid = alert_uid;
+    alert_uid = 0;
+    TrayRemoveWarningBalloon(uid);
+}
+
+static void SubmitAlert(const size_t *indices, size_t count, uint64_t now,
+                        const wchar_t *title, const wchar_t *body) {
+    static UINT next_uid = 0x4000u;
+    if (!count || alert_uid) return;
+    if (++next_uid > 0xFFFFu) next_uid = 0x4000u;
+    const UINT uid = next_uid;
+    alert_uid = uid;
+    alert_expires = now + 45000u;
+    /* Shell can call back during NIM_MODIFY. Publish the batch first. */
+    for (size_t i = 0; i < count; ++i) {
+        auto *latch = FindOrCreateAlertLatch(g_state.devices[indices[i]].id);
+        if (latch) latch->delivery.Submit(uid, now);
+    }
+    if (!TrayShowWarningBalloon(uid, title, body) && uid == alert_uid) EndAlert();
+}
+
 static void EvaluateLowBatteryAlerts() {
+    const uint64_t now = GetTickCount64();
+    if (alert_uid && now >= alert_expires) EndAlert();
     size_t trig[MAX_DEVICES];
     size_t trig_n = 0;
 
@@ -727,7 +759,7 @@ static void EvaluateLowBatteryAlerts() {
         bool en = IsDeviceAlertEnabled(g_state, d.id);
         int thr = GetDeviceAlertThreshold(g_state, d.id);
         if (!en) {
-            latch->alerted = false;
+            latch->delivery = {};
             continue;
         }
 
@@ -737,20 +769,19 @@ static void EvaluateLowBatteryAlerts() {
         if (d.power_state == OCTANS_PWR_CHARGING ||
             d.power_state == OCTANS_PWR_FULL ||
             (d.battery_percent >= reset_pct)) {
-            latch->alerted = false;
+            latch->delivery = {};
             continue;
         }
 
         if (d.power_state == OCTANS_PWR_DISCHARGING &&
             d.battery_percent >= 0 &&
             d.battery_percent <= thr &&
-            !latch->alerted) {
-            latch->alerted = true;
+            latch->delivery.Ready(now)) {
             trig[trig_n++] = i;
         }
     }
 
-    if (trig_n == 0) return;
+    if (!trig_n || alert_uid) return;
 
     wchar_t body[256] = {};
     if (trig_n == 1) {
@@ -759,7 +790,7 @@ static void EvaluateLowBatteryAlerts() {
         _snwprintf(body, 255, Tr(STR_LOW_BAT_BODY_ONE_FMT),
                    nm, static_cast<int>(d.battery_percent));
         body[255] = L'\0';
-        TrayShowWarningBalloon(d.id, Tr(STR_LOW_BAT_TITLE), body);
+        SubmitAlert(trig, 1, now, Tr(STR_LOW_BAT_TITLE), body);
         return;
     }
 
@@ -785,7 +816,7 @@ static void EvaluateLowBatteryAlerts() {
         _snwprintf(body + pos, 255 - pos, Tr(STR_LOW_BAT_DEVS_LOW_END));
     }
     body[255] = L'\0';
-    TrayShowWarningBalloon(g_state.devices[trig[0]].id, Tr(STR_LOW_BAT_TITLE_MULTI), body);
+    SubmitAlert(trig, shown, now, Tr(STR_LOW_BAT_TITLE_MULTI), body);
 }
 
 size_t CountActivePinnedDevices(const UiState &st) {
@@ -1286,7 +1317,7 @@ void ActionSetDeviceAlert(const char *device_id, bool enabled, int threshold) {
     /* Reset latch when disabled so re-enabling behaves predictably */
     if (!enabled) {
         auto *latch = FindOrCreateAlertLatch(device_id);
-        if (latch) latch->alerted = false;
+        if (latch) latch->delivery = {};
     }
 
     if (g_state.demo_hooks.on_action == nullptr) {
@@ -1854,6 +1885,7 @@ void ActionTaskbarAvailabilityChanged() {
 
 static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (g_msg_taskbar_created != 0 && msg == g_msg_taskbar_created) {
+        EndAlert();
         TrayHandleTaskbarCreated();
         return 0;
     }
@@ -1939,6 +1971,22 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
 
+        case WM_APP_ALERT_CALLBACK: {
+            if (!alert_uid || wp != alert_uid) return 0;
+            if (lp == NIN_BALLOONSHOW || lp == NIN_BALLOONUSERCLICK) {
+                for (size_t i = 0; i < g_state.alert_latch_count; ++i)
+                    g_state.alert_latches[i].delivery.Displayed(alert_uid);
+            }
+            if (lp == NIN_BALLOONHIDE || lp == NIN_BALLOONTIMEOUT || lp == NIN_BALLOONUSERCLICK)
+                EndAlert();
+            if (lp == NIN_BALLOONUSERCLICK) {
+                bool was_vis = PanelIsVisible();
+                POINT anchor = TrayGetAnchorPoint(0);
+                PanelShow(anchor.x, anchor.y, false, 0);
+                MaybeAutoRefreshEmptyPanelOnShow(was_vis);
+            }
+            return 0;
+        }
         case WM_APP_TRAY_CALLBACK: {
             UINT ev = LOWORD(lp);
             UINT clicked_uid = HIWORD(lp);
@@ -2242,6 +2290,7 @@ extern "C" void octans_ui_shutdown(void) {
         if (msg.lParam) HeapFree(GetProcessHeap(), 0, reinterpret_cast<void *>(msg.lParam));
     }
     FeedbackShutdown();
+    EndAlert();
     TrayShutdown();
     PanelShutdown();
     FontsShutdown();
