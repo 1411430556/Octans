@@ -13,6 +13,16 @@ struct AlertDelivery {
     uint8_t attempts;
     bool alerted;
 
+    /* Recheck on existing snapshots. The recovery band keeps a pending
+     * balloon eligible for its late SHOW, without triggering a new one. */
+    bool Active(bool enabled, bool charging, bool discharging, bool cached,
+                int percent, int recovery) {
+        if (!enabled || (!cached && (charging || percent >= recovery))) {
+            *this = {};
+            return false;
+        }
+        return !cached && discharging && percent >= 0;
+    }
     bool Ready(uint64_t now) const {
         return !alerted && attempts < 3 && now >= retry_after;
     }

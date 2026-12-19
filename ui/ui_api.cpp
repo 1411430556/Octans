@@ -721,10 +721,14 @@ static UiState::DeviceAlertLatch *FindOrCreateAlertLatch(const char *device_id) 
 
 static UINT alert_uid;
 static uint64_t alert_expires;
+static size_t alert_members;
+static char alert_target[64];
 
 static void EndAlert() {
     UINT uid = alert_uid;
     alert_uid = 0;
+    alert_members = 0;
+    alert_target[0] = 0;
     TrayRemoveWarningBalloon(uid);
 }
 
@@ -735,6 +739,8 @@ static void SubmitAlert(const size_t *indices, size_t count, uint64_t now,
     if (++next_uid > 0xFFFFu) next_uid = 0x4000u;
     const UINT uid = next_uid;
     alert_uid = uid;
+    alert_members = count;
+    memcpy(alert_target, g_state.devices[indices[0]].id, sizeof(alert_target));
     alert_expires = now + 45000u;
     /* Shell can call back during NIM_MODIFY. Publish the batch first. */
     for (size_t i = 0; i < count; ++i) {
@@ -748,7 +754,7 @@ static void EvaluateLowBatteryAlerts() {
     const uint64_t now = GetTickCount64();
     if (alert_uid && now >= alert_expires) EndAlert();
     size_t trig[MAX_DEVICES];
-    size_t trig_n = 0;
+    size_t trig_n = 0, remaining = 0;
 
     for (size_t i = 0; i < g_state.device_count && i < MAX_DEVICES; ++i) {
         const octans_device_view_t &d = g_state.devices[i];
@@ -758,29 +764,17 @@ static void EvaluateLowBatteryAlerts() {
 
         bool en = IsDeviceAlertEnabled(g_state, d.id);
         int thr = GetDeviceAlertThreshold(g_state, d.id);
-        if (!en) {
-            latch->delivery = {};
-            continue;
-        }
-
-        int reset_pct = thr + kAlertHysteresisPct;
-        if (reset_pct > 100) reset_pct = 100;
-
-        if (d.power_state == OCTANS_PWR_CHARGING ||
-            d.power_state == OCTANS_PWR_FULL ||
-            (d.battery_percent >= reset_pct)) {
-            latch->delivery = {};
-            continue;
-        }
-
-        if (d.power_state == OCTANS_PWR_DISCHARGING &&
-            d.battery_percent >= 0 &&
-            d.battery_percent <= thr &&
-            latch->delivery.Ready(now)) {
-            trig[trig_n++] = i;
-        }
+        auto &delivery = latch->delivery;
+        if (!delivery.Active(en, d.power_state == OCTANS_PWR_CHARGING || d.power_state == OCTANS_PWR_FULL,
+                             d.power_state == OCTANS_PWR_DISCHARGING, d.cached_reading != 0,
+                             d.battery_percent, thr + kAlertHysteresisPct)) continue;
+        if (alert_uid && delivery.request == alert_uid) ++remaining;
+        if (d.battery_percent <= thr && delivery.Ready(now)) trig[trig_n++] = i;
     }
 
+    /* Never show a stale member of an aggregated notification. The other
+     * members retain their individual retry budgets and original deadlines. */
+    if (alert_uid && remaining != alert_members) EndAlert();
     if (!trig_n || alert_uid) return;
 
     wchar_t body[256] = {};
@@ -1287,6 +1281,8 @@ void ActionSetDeviceAlert(const char *device_id, bool enabled, int threshold) {
     if (!device_id || !device_id[0]) return;
     if (threshold < kMinAlertPct) threshold = kMinAlertPct;
     if (threshold > kMaxAlertPct) threshold = kMaxAlertPct;
+    const bool changed = enabled != IsDeviceAlertEnabled(g_state, device_id) ||
+                         threshold != GetDeviceAlertThreshold(g_state, device_id);
 
     int found = -1;
     for (size_t i = 0; i < g_state.alert_config_count && i < MAX_DEVICES; ++i) {
@@ -1314,10 +1310,13 @@ void ActionSetDeviceAlert(const char *device_id, bool enabled, int threshold) {
         g_state.alert_configs[slot].threshold = static_cast<uint8_t>(threshold);
     }
 
-    /* Reset latch when disabled so re-enabling behaves predictably */
-    if (!enabled) {
+    if (changed) {
         auto *latch = FindOrCreateAlertLatch(device_id);
-        if (latch) latch->delivery = {};
+        if (latch) {
+            const bool cancel = alert_uid && latch->delivery.request == alert_uid;
+            latch->delivery = {};
+            if (cancel) EndAlert();
+        }
     }
 
     if (g_state.demo_hooks.on_action == nullptr) {
@@ -1977,13 +1976,23 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 for (size_t i = 0; i < g_state.alert_latch_count; ++i)
                     g_state.alert_latches[i].delivery.Displayed(alert_uid);
             }
-            if (lp == NIN_BALLOONHIDE || lp == NIN_BALLOONTIMEOUT || lp == NIN_BALLOONUSERCLICK)
-                EndAlert();
             if (lp == NIN_BALLOONUSERCLICK) {
+                /* Deleting a Shell icon may reenter this window procedure. */
+                char target[64];
+                memcpy(target, alert_target, sizeof(target));
+                EndAlert();
                 bool was_vis = PanelIsVisible();
-                POINT anchor = TrayGetAnchorPoint(0);
-                PanelShow(anchor.x, anchor.y, false, 0);
+                POINT anchor = {};
+                if (TaskbarShowsDevice(target) && TaskbarGetAnchorPoint(&anchor, target)) {
+                    PanelShow(anchor.x, anchor.y, false, 0, target);
+                } else {
+                    UINT uid = TrayUidForDevice(target);
+                    anchor = TrayGetAnchorPoint(uid);
+                    PanelShow(anchor.x, anchor.y, false, uid);
+                }
                 MaybeAutoRefreshEmptyPanelOnShow(was_vis);
+            } else if (lp == NIN_BALLOONHIDE || lp == NIN_BALLOONTIMEOUT) {
+                EndAlert();
             }
             return 0;
         }

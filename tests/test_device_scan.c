@@ -76,8 +76,9 @@ int __wrap_octans_proto_query_iface_ex(const proto_entry_t *p, const octans_hid_
     return 1;
 }
 
-size_t __wrap_octans_misiom_poll_all(const octans_merge_state_t *s, octans_proto_reading_t *r, size_t n) {
-    (void)s; (void)r; (void)n; return 0;
+size_t __wrap_octans_misiom_poll_all(const octans_merge_state_t *s, const octans_hid_info_t *h,
+                                     size_t count, int *hit, octans_proto_reading_t *r, size_t n) {
+    (void)s; (void)h; (void)count; (void)hit; (void)r; (void)n; return 0;
 }
 size_t __wrap_octans_airpods_poll(octans_proto_reading_t *r, size_t n, uint64_t now) {
     (void)r; (void)n; (void)now; return 0;

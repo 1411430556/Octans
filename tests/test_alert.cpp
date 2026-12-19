@@ -36,6 +36,25 @@ int main() {
     CHECK(!batch[2].Ready(999999));
     batch[2] = {};
     CHECK(batch[2].Ready(0));
+    // A delayed Shell callback inside the recovery band belongs to this cycle.
+    AlertDelivery cycle = {};
+    cycle.Submit(71, 100);
+    CHECK(cycle.Active(true, false, true, false, 12, 15));
+    cycle.Displayed(71);
+    CHECK(!cycle.Ready(61000));
+    CHECK(!cycle.Active(true, false, true, false, 15, 15));
+    CHECK(cycle.Ready(61000));
+    cycle.Submit(72, 62000);
+    CHECK(!cycle.Active(true, false, true, true, 4, 15));
+    CHECK(!cycle.Active(true, false, false, false, -1, 15));
+    CHECK(!cycle.Active(true, true, false, true, 100, 15));
+    CHECK(cycle.attempts == 1 && cycle.request == 72);
+    CHECK(!cycle.Active(true, true, false, false, 7, 15));
+    cycle.Displayed(72);
+    CHECK(cycle.Ready(63000));
+    cycle.Submit(73, 64000);
+    CHECK(!cycle.Active(false, false, true, false, 7, 15));
+    CHECK(cycle.Ready(64001));
     printf("Low battery: %d checks passed\n", checks);
     return 0;
 }

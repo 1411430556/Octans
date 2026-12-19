@@ -289,6 +289,27 @@ static void append_group_key_tag(char *out, size_t out_cap, uint32_t usb_hash) {
     memcpy(out + cur_len, tag, tlen + 1u);
 }
 
+/* Resolve the audio control interface to the same USB parent as its HID siblings. */
+int octans_usb_interface_group(const wchar_t *path, char out[64]) {
+    static const DEVPROPKEY instance_id = {
+        {0x78c34fc8, 0x104a, 0x4aca, {0x9e, 0xa4, 0x52, 0x4d, 0x52, 0x99, 0x6e, 0x57}}, 256
+    };
+    wchar_t id[MAX_DEVICE_ID_LEN] = {0};
+    DEVPROPTYPE type = 0;
+    ULONG size = sizeof(id);
+    DEVINST node = 0;
+    int unique = 0;
+    if (!out) return 0;
+    out[0] = '\0';
+    if (get_iface_prop(path, &instance_id, &type, id, &size) || type != DEVPROP_TYPE_STRING ||
+        CM_Locate_DevNodeW(&node, id, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) return 0;
+    uint32_t hash = resolve_usb_parent_hash(node, &unique);
+    if (!hash) return 0;
+    build_group_key(path, out, 64);
+    append_group_key_tag(out, 64, hash);
+    return 1;
+}
+
 int octans_hid_is_exclusive_usage(uint16_t usage_page, uint16_t usage) {
     if (usage_page == 0x0001) {
         return usage == 0x0001 || usage == 0x0002 || usage == 0x0006 || usage == 0x0007;

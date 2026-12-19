@@ -1517,6 +1517,16 @@ bool TrayGetTaskbarAnchorPoint(POINT *out_pt) {
     return true;
 }
 
+UINT TrayUidForDevice(const char *device_id) {
+    if (!device_id || !*device_id) return 0;
+    for (size_t i = 0; i < MAX_DEVICES; ++i) {
+        const TraySlot &slot = g_tray.slots[i];
+        if (slot.active && !strcmp(slot.device_id, device_id))
+            return kSlotUidBase + static_cast<UINT>(i);
+    }
+    return 0;
+}
+
 int TrayFindDeviceIndexForUid(UINT tray_uid) {
     int slot_idx = -1;
     if (tray_uid >= kSlotUidBase && (tray_uid - kSlotUidBase) < MAX_DEVICES) {

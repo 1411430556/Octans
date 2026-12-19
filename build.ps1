@@ -149,6 +149,13 @@ if ($LASTEXITCODE -ne 0) { throw "Failed to build build\test_engine.exe." }
 & .\build\test_engine.exe
 if ($LASTEXITCODE -ne 0) { throw "Unit tests failed." }
 
+# Exercise audio-control and standard HID fallbacks without opening hardware.
+& clang -std=c11 -O1 -Wall -Wextra -Werror -Iinclude tests\test_misiom_io.c `
+    engine\merge.c engine\frame.c -lcfgmgr32 -o build\test_misiom_io.exe
+if ($LASTEXITCODE -ne 0) { throw "Misiom test compilation failed." }
+& .\build\test_misiom_io.exe
+if ($LASTEXITCODE -ne 0) { throw "Misiom tests failed." }
+
 Write-Host "`n[4/7] Building build\liboctans_ui.a (Native Direct2D/DComp UI)..."
 $uiFlags = @(
     "-std=c++17", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics",

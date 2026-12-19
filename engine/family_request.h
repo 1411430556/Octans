@@ -503,9 +503,26 @@ int octans_proto_parse_leadjoy_xeno(const uint8_t *buf, size_t len, octans_proto
 /** Check whether a proto_entry_t matches an enumerated HID interface. */
 int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *info);
 
+/* Only new A HUB models require an embedded wired PID. */
+static inline uint16_t octans_rapoo_model_pid(uint16_t pid) {
+    switch (pid) {
+    case 0x1464: case 0x4664: return 0x4664;
+    case 0x1452: case 0x4652: return 0x4652;
+    case 0x1B12: case 0x4B12: return 0x4B12;
+    case 0x1B0C: case 0x4B0C: return 0x4B0C;
+    case 0x1B0D: case 0x4B0D: return 0x4B0D;
+    case 0x1B14: case 0x4B14: return 0x4B14;
+    case 0x1B15: case 0x4B15: return 0x4B15;
+    case 0x1B10: case 0x4B10: return 0x4B10;
+    case 0x4B11: return 0x4B11;
+    default: return 0;
+    }
+}
+
 static inline int octans_rapoo_v2_push(uint16_t vid, uint16_t pid) {
     return vid == 0x24AEu && (pid == 0x145Bu || pid == 0x465Bu || pid == 0x1B11u ||
-                              pid == 0x1B0Fu || pid == 0x4B0Fu || pid == 0x1B13u || pid == 0x4B13u);
+                              pid == 0x1B0Fu || pid == 0x4B0Fu || pid == 0x1B13u || pid == 0x4B13u ||
+                              octans_rapoo_model_pid(pid));
 }
 
 int octans_parse_rapoo_v2_push(const uint8_t *buf, size_t len, octans_proto_reading_t *out);

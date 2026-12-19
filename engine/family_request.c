@@ -1335,16 +1335,19 @@ void octans_proto_build_rapoo_gen1_ba(uint8_t out33[33]) {
 /* Windows includes the report ID. A receiver and its USB cable have distinct
  * PIDs even if their status frames report identical wireless link bits. */
 static int rapoo_push_length(uint16_t pid, size_t len) {
-    if (pid == 0x1B0Fu || pid == 0x4B0Fu || pid == 0x1B13u || pid == 0x4B13u) return len == 19u;
+    if (pid == 0x1B0Fu || pid == 0x4B0Fu || pid == 0x1B13u || pid == 0x4B13u ||
+        octans_rapoo_model_pid(pid)) return len == 19u;
     return len >= 9u && len <= 128u;
 }
 
 int octans_parse_rapoo_v2_push(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
     if (!buf || !out || !rapoo_push_length(out->pid, len) ||
         buf[0] != 7u || !octans_rapoo_v2_push(out->vid, out->pid)) return 0;
+    /* A HUB u_(): payload[12:14] is usbPid. Report 07 adds a leading byte. */
+    const uint16_t model = octans_rapoo_model_pid(out->pid);
+    if (model && (len != 19u || buf[1] == 0xB0u || (buf[13] | (buf[14] << 8)) != model)) return 0;
     if (!octans_proto_parse_rapoo(buf, len, VAR_RAPOO_MOUSE_R7, out)) return 0;
-    out->conn = (out->pid == 0x465Bu || out->pid == 0x4B0Fu || out->pid == 0x4B13u)
-                ? OCTANS_CONN_WIRED : OCTANS_CONN_DONGLE_24G;
+    out->conn = out->pid >= 0x4000u ? OCTANS_CONN_WIRED : OCTANS_CONN_DONGLE_24G;
     return 1;
 }
 
@@ -6385,7 +6388,7 @@ int octans_proto_skip_generic(uint16_t vid, uint16_t pid) {
     if ((vid == 0x372Eu && pid == 0x10BBu) || (vid == 0x046Du && pid == 0x0ACBu)) return 1;
     if (vid == 0x395Au) return pid == 4u || pid == 10u || pid == 14u;
     if (vid == 0x373Bu && pid == 0x1303u) return 1;
-    if (vid == 0x373Eu && (pid == 0x0085u || pid == 0x0086u)) return 1;
+    if (vid == 0x373Eu && (pid == 0x0084u || pid == 0x0085u || pid == 0x0086u)) return 1;
     if (octans_rapoo_v2_push(vid, pid)) return 1;
     /* #169: the FF02 lighting dock also fits broad discovery templates.
      * Keep shared HX receivers and #171 on their exact queries even on timeout. */
@@ -6756,6 +6759,12 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
                !info->is_bluetooth && !info->is_system_exclusive && !info->feature_len &&
                info->input_len == 64 && info->output_len == 64 &&
                info->usage_page == 0xFF05 && info->usage == 1;
+    /* #237. The LUNA33 EVO receiver must not fall through to LAMZU. */
+    if (info->vid == 0x373Eu && info->pid == 0x0084u)
+        return e->variant == VAR_SINO_LUNAFURY && pid == info->pid &&
+               !info->is_bluetooth && !info->is_system_exclusive && info->interface_num == 2 &&
+               info->usage_page == 0xFFFFu && !info->usage && !info->input_len &&
+               !info->output_len && info->feature_len == 65u;
     if (info->vid == 0x373Eu && (info->pid == 0x0085u || info->pid == 0x0086u) &&
         e->variant != VAR_SINO_OYREIN_PONG_ZERO) return 0;
     if (pid == 0xFFFFu && !info->is_bluetooth && octans_proto_skip_generic_iface(info)) return 0;
@@ -6768,7 +6777,8 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
          info->input_len != 17u || info->output_len != 17u)) return 0;
     if (octans_rapoo_v2_push(info->vid, info->pid) &&
         (e->variant != VAR_RAPOO_MOUSE_R7 || info->is_bluetooth || info->is_system_exclusive ||
-         info->usage_page != 0xFF00u || info->usage != 2u || !rapoo_push_length(info->pid, info->input_len))) return 0;
+         info->usage_page != 0xFF00u || info->usage != 2u || !rapoo_push_length(info->pid, info->input_len) ||
+         (octans_rapoo_model_pid(info->pid) && (info->output_len != 19u || info->feature_len)))) return 0;
     if (e->variant == VAR_SCYROX_CARD || e->variant == VAR_ATK_COMPX_8K ||
         e->variant == VAR_INDEP_VGN_KC2 || (e->variant == VAR_INDEP_VGN_LDMS && pid == 0x1A29u)) {
         uint16_t size = e->variant == VAR_ATK_COMPX_8K ? 17u : 64u;
@@ -9333,11 +9343,12 @@ static int run_feature_or_output_live(const proto_entry_t *e,
     } else if (var == VAR_INDEP_ZG4 && dev.can_read) {
         octans_proto_build_zg4((uint8_t)(GetTickCount64() % 255u + 1u), req);
         ok = hid_query_tx_ctx(&dev, 3, req, 64, 8, 200, -14, zg4_reply, req + 7, out);
-    } else if (e->variant == VAR_SINO_OYREIN_PONG_ZERO) {
+    } else if (e->variant == VAR_SINO_OYREIN_PONG_ZERO || e->variant == VAR_SINO_LUNAFURY) {
         if (dev.feature_len == 65u) {
             octans_proto_build_oyrein(e->flags & PROTO_F_WIRED, req);
             int asleep = 0;
-            ok = hid_query_feat_ctx(&dev, req, 65u, 0u, 3, 100u, 64, read_oyrein_reply, &asleep, out);
+            uint32_t delay = e->variant == VAR_SINO_LUNAFURY ? 200u : 100u;
+            ok = hid_query_feat_ctx(&dev, req, 65u, 0u, 3, delay, 64, read_oyrein_reply, &asleep, out);
             if (!ok && asleep) {
                 out->asleep = 1;
                 out->power_state = OCTANS_PWR_SLEEPING;
@@ -11796,7 +11807,8 @@ int octans_proto_query_iface_ex(const proto_entry_t *e,
          e->variant == VAR_INDEP_ROSE_FIRST_ANGEL || e->variant == VAR_INDEP_VGN_ZHOU ||
          e->variant == VAR_INDEP_FLYDIGI_V1 ||
          (info->vid == 0x3151u && info->pid == 0x504Eu) ||
-         e->variant == VAR_SINO_OYREIN_PONG_ZERO || e->variant == VAR_SCYROX_CARD ||
+         e->variant == VAR_SINO_OYREIN_PONG_ZERO || e->variant == VAR_SINO_LUNAFURY ||
+         e->variant == VAR_SCYROX_CARD ||
          e->variant == VAR_ATK_COMPX_8K || (e->variant == VAR_INDEP_VGN_LDMS && info->pid == 0x1A29u) ||
          e->variant == VAR_ATK_PHANTOM_8K || e->variant == VAR_INDEP_VGN_KC2 ||
          octans_rapoo_v2_push(info->vid, info->pid) ||

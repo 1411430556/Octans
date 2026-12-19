@@ -518,6 +518,8 @@ static int alloc_slot(octans_merge_state_t *m, int is_background_reading) {
 
 static int reading_priority(const octans_proto_reading_t *r) {
     int p = 0;
+    /* Fresh mouse data beats a cached charging sample from the other bus. */
+    if (r->kind == OCTANS_DEV_MOUSE && r->cached_reading) p -= 90;
     if (r->valid) p += 100;
     if (r->vid != 0) p += 30; /* Vendor HID protocol beats generic bt_devpkey */
     if (is_exact_hidpp_unit_id(r->stable_id)) p += 10;
@@ -693,11 +695,13 @@ static void apply_readings(octans_merge_state_t *m,
         if (vgn_conn != OCTANS_CONN_UNKNOWN && vgn_radio_online) {
             live_wireless_conn[idx] = OCTANS_CONN_DONGLE_24G;
         } else if (r->valid && (r->conn == OCTANS_CONN_DONGLE_24G || r->conn == OCTANS_CONN_NEARLINK)) {
-            live_wireless_conn[idx] = r->conn;
+            if (r->kind != OCTANS_DEV_MOUSE || !r->cached_reading)
+                live_wireless_conn[idx] = r->conn;
             if (octans_vxe_compx_role(r->vid, r->pid) > 0 ||
                 (r->vid == 0x373Bu && r->pid == 0x1155u) ||
                 (r->vid == 0x1D57u && r->pid == 0xFA60u && !wcscmp(r->name, L"Attack Shark G3 Pro")))
-                paired_radio[idx] = r;
+                /* Never retain the loop-local normalized reading. */
+                paired_radio[idx] = &readings[i];
         }
 
         int prio = reading_priority(r);
@@ -708,7 +712,8 @@ static void apply_readings(octans_merge_state_t *m,
         if (r->valid) {
             updated_this_tick[idx] = 1;
             best_prio_this_tick[idx] = prio;
-            s->last_valid_ms = now_ms;
+            if (r->kind != OCTANS_DEV_MOUSE || (!r->cached_reading && r->battery_percent >= 0))
+                s->last_valid_ms = now_ms;
             s->missed_basilisk = 0;
             s->drop_when_missing = r->drop_when_missing;
             if (r->stable_id[0]) {
@@ -745,9 +750,11 @@ static void apply_readings(octans_merge_state_t *m,
                 s->view.battery_case = battery->battery_case;
                 s->view.battery_parts = battery->battery_parts;
             }
-            if (!r->cached_reading || s->view.updated_ms == 0u) {
+            s->view.cached_reading = battery ? battery->cached_reading : r->cached_reading;
+            if (r->kind == OCTANS_DEV_MOUSE
+                    ? (battery && !battery->cached_reading && battery->battery_percent >= 0)
+                    : (!r->cached_reading || !s->view.updated_ms))
                 s->view.updated_ms = now_ms;
-            }
 
             if (r->name[0] &&
                 !(s->raw_name[0] && !name_is_receiver_label(s->raw_name) && name_is_receiver_label(r->name))) {
@@ -779,9 +786,8 @@ static void apply_readings(octans_merge_state_t *m,
                 s->view.is_estimated = 0;
                 s->view.voltage_mv = 0;
                 s->last_valid_ms = now_ms;
-                if (!r->cached_reading || s->view.updated_ms == 0u) {
-                s->view.updated_ms = now_ms;
-            }
+                s->view.cached_reading = r->cached_reading;
+                if (!r->cached_reading) s->view.updated_ms = now_ms;
             } else if ((now_ms - s->last_valid_ms) > OCTANS_ASLEEP_KEEP_MS) {
                 s->view.battery_percent = -1;
                 s->view.is_low_battery = 0;
@@ -831,9 +837,10 @@ static void apply_readings(octans_merge_state_t *m,
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         if (m->slots[i].in_use && updated_this_tick[i] &&
             m->slots[i].view.conn == OCTANS_CONN_WIRED &&
-            live_wireless_conn[i] != OCTANS_CONN_UNKNOWN) {
+            (live_wireless_conn[i] != OCTANS_CONN_UNKNOWN || paired_radio[i])) {
             octans_device_slot_t *s = &m->slots[i];
-            s->view.conn = live_wireless_conn[i];
+            s->view.conn = live_wireless_conn[i] != OCTANS_CONN_UNKNOWN
+                         ? live_wireless_conn[i] : paired_radio[i]->conn;
             /* The USB battery wins, but the next scan must recognize the
              * receiver even if the cable was enumerated first and removed. */
             if (paired_radio[i]) {
@@ -841,6 +848,8 @@ static void apply_readings(octans_merge_state_t *m,
                 if (s->view.vid == 0x1D57u && s->view.pid == 0x212Cu &&
                     s->view.battery_percent < 0 && !radio->cached_reading && radio->battery_percent >= 0) {
                     s->view.battery_percent = radio->battery_percent;
+                    s->view.updated_ms = now_ms;
+                    s->view.cached_reading = 0;
                     s->view.is_low_battery = radio->battery_percent <= 10;
                 }
                 s->view.vid = paired_radio[i]->vid;

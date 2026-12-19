@@ -1307,19 +1307,10 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
 
     if (scan_invalid(eng)) goto interrupted;
     if (previewing) preview_live(eng, readings, rcount, &shown);
-    /* Misiom XMOS/JXi wireless headsets (Aries Pro / Aries Ultra / Alpha Pro / Scorpio) */
-    if (rcount < 64) {
-        size_t m_start = rcount;
-        rcount += octans_misiom_poll_all(schedule, readings + rcount, 64u - rcount);
-        for (size_t m = m_start; m < rcount; ++m) {
-            for (size_t i = 0; i < eng->iface_count; ++i) {
-                if (eng->ifaces[i].vid == readings[m].vid &&
-                    eng->ifaces[i].pid == readings[m].pid) {
-                    group_hit[i] = 1;
-                }
-            }
-        }
-    }
+    /* Misiom owns only the HID siblings of the same USB control device. */
+    if (rcount < 64)
+        rcount += octans_misiom_poll_all(schedule, eng->ifaces, eng->iface_count, group_hit,
+                                         readings + rcount, 64u - rcount);
 
     if (previewing) preview_live(eng, readings, rcount, &shown);
     /* Family 2: Logitech HID++ */

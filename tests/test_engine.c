@@ -7744,6 +7744,95 @@ static void test_g3_pro(void) {
     ASSERT_TRUE(!unique_protocol_entry(&info));
 }
 
+static void test_pr237_receivers(void) {
+    /* A HUB 2.0.0 model catalog: receiver, USB PID. The older 1B11
+     * remains allowed to omit the embedded model field. */
+    static const uint16_t ids[][2] = {
+        {0x1464,0x4664}, {0x1452,0x4652}, {0x1B12,0x4B12},
+        {0x1B0C,0x4B0C}, {0x1B0D,0x4B0D}, {0x1B14,0x4B14},
+        {0x1B15,0x4B15}, {0x1B10,0x4B10}, {0x1B11,0x4B11}
+    };
+    for (size_t i = 0; i < sizeof(ids)/sizeof(ids[0]); ++i) {
+        octans_proto_reading_t pair[2];
+        for (int wired = 0; wired < 2; ++wired) {
+            octans_hid_info_t h = {.vid=0x24AE, .pid=ids[i][wired], .usage_page=0xFF00,
+                .usage=2, .input_len=19, .output_len=19, .interface_num=1};
+            const proto_entry_t *entry = unique_protocol_entry(&h);
+            ASSERT_TRUE(entry && entry->tx == TX_LISTEN && (entry->flags & PROTO_F_PASSIVE_ONLY));
+            if (!entry) return;
+            octans_proto_init_reading_from_entry(entry, &h, &pair[wired]);
+            uint8_t p[19] = {7,0,0,0x20,3,0x20,3,1,43};
+            p[7] = wired ? 2 : 1;
+            p[8] = wired ? 86 : 43;
+            p[13] = (uint8_t)ids[i][1];
+            p[14] = (uint8_t)(ids[i][1] >> 8);
+            octans_proto_reading_t *r = pair + wired;
+            if (h.pid != 0x1B11u) {
+                ASSERT_TRUE(!octans_parse_rapoo_v2_push(p, 18, r));
+                p[13] ^= 1;
+                ASSERT_TRUE(!octans_parse_rapoo_v2_push(p, 19, r));
+                p[13] ^= 1;
+                p[1] = 0xB0;
+                ASSERT_TRUE(!octans_parse_rapoo_v2_push(p, 19, r));
+                p[1] = 0;
+                h.output_len = 0;
+                ASSERT_TRUE(!unique_protocol_entry(&h));
+                h.output_len = 19;
+            }
+            ASSERT_TRUE(octans_parse_rapoo_v2_push(p, 19, r));
+            ASSERT_EQ_INT(wired ? OCTANS_CONN_WIRED : OCTANS_CONN_DONGLE_24G, r->conn);
+            ASSERT_EQ_INT(p[8], r->battery_percent);
+            h.usage = 14;
+            ASSERT_TRUE(!unique_protocol_entry(&h));
+            h.usage = 2; h.is_system_exclusive = 1;
+            ASSERT_TRUE(!unique_protocol_entry(&h));
+        }
+        strcpy(pair[0].stable_id, "radio");
+        strcpy(pair[1].stable_id, "cable");
+        for (int reverse = 0; reverse < 2; ++reverse) {
+            octans_merge_state_t state = {0};
+            octans_device_view_t v[2];
+            octans_proto_reading_t both[] = {pair[reverse], pair[!reverse]};
+            octans_merge_apply(&state, both, 2, 1000);
+            ASSERT_EQ_INT(1, octans_merge_export(&state, v, 2));
+            ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, v[0].conn);
+            ASSERT_EQ_INT(OCTANS_PWR_CHARGING, v[0].power_state);
+            ASSERT_EQ_INT(86, v[0].battery_percent);
+            both[reverse].cached_reading = 1;
+            octans_merge_apply(&state, both, 2, 2000);
+            ASSERT_EQ_INT(1, octans_merge_export(&state, v, 2));
+            ASSERT_EQ_INT(OCTANS_CONN_WIRED, v[0].conn);
+            both[reverse].cached_reading = 0;
+            both[!reverse].cached_reading = 1;
+            octans_merge_apply(&state, both, 2, 3000);
+            ASSERT_EQ_INT(1, octans_merge_export(&state, v, 2));
+            ASSERT_EQ_INT(43, v[0].battery_percent);
+            ASSERT_TRUE(!v[0].cached_reading && v[0].updated_ms == 3000);
+        }
+    }
+    octans_hid_info_t h = {.vid=0x373E, .pid=0x0084, .usage_page=0xFFFF, .interface_num=2,
+        .feature_len=65, .manufacturer=L"Luna33", .product=L"TYPE33ES"};
+    const proto_entry_t *entry = unique_protocol_entry(&h);
+    ASSERT_TRUE(entry && entry->variant == VAR_SINO_LUNAFURY);
+    if (!entry) return;
+    octans_proto_reading_t r;
+    octans_proto_init_reading_from_entry(entry, &h, &r);
+    ASSERT_TRUE(!wcscmp(r.name, L"LUNA33 EVO"));
+    uint8_t reply[65] = {0,0xA1,0,2,2,0,0x83,0,100};
+    ASSERT_TRUE(octans_proto_parse_oyrein(reply, sizeof(reply), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    reply[3] = 0;
+    ASSERT_TRUE(!octans_proto_parse_oyrein(reply, sizeof(reply), &r));
+    h.feature_len = 64;
+    ASSERT_TRUE(!unique_protocol_entry(&h));
+    h.feature_len = 65; h.interface_num = 1;
+    ASSERT_TRUE(!unique_protocol_entry(&h));
+    h.interface_num = 2; h.is_bluetooth = 1;
+    ASSERT_TRUE(!unique_protocol_entry(&h));
+    h.is_bluetooth = 0; h.pid = 0x0086;
+    ASSERT_EQ_INT(VAR_SINO_OYREIN_PONG_ZERO, first_matching_variant_info(&h));
+}
+
 static void test_zg4_and_barracuda(void) {
     octans_hid_info_t info = {0};
     info.vid = 0x3654; info.pid = 0x5055; info.usage_page = 0xFF05; info.usage = 1;
@@ -11411,6 +11500,7 @@ static void test_v212_issues_batch(void) {
         ASSERT_EQ_INT(18, w8k_views[0].battery_percent);
         ASSERT_TRUE(w8k_views[0].updated_ms == 1000ULL);
 
+        ASSERT_TRUE(w8k_views[0].cached_reading);
         w8k_r.cached_reading = 0u;
         w8k_r.battery_percent = 17;
         octans_merge_apply(&w8k_m, &w8k_r, 1u, 325000ULL);
@@ -13967,6 +14057,7 @@ int main(void) {
     test_hp_e1lv_24g();
     test_sony_h9();
     test_g3_pro();
+    test_pr237_receivers();
     test_zg4_and_barracuda();
     test_zero();
     test_atk_phantom_8k();

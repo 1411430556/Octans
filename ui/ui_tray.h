@@ -31,6 +31,7 @@ POINT TrayGetAnchorPoint(UINT tray_uid = 0);
  * else overflow/chevron area when all icons are inside the overflow popup). */
 bool TrayGetTaskbarAnchorPoint(POINT *out_pt);
 
+UINT TrayUidForDevice(const char *device_id);
 /* Resolve which device index in UiState::devices corresponds to a clicked tray icon uID (-1 if fallback/none). */
 int TrayFindDeviceIndexForUid(UINT tray_uid);
 
