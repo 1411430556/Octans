@@ -3274,6 +3274,24 @@ int octans_proto_parse_beken_push(const uint8_t *buf, size_t len, octans_proto_r
     uint8_t sub = buf[3];
     uint8_t raw = buf[4];
 
+    /* #228: 1D57:FA60 is shared. G3 Pro reports a frozen level while
+     * charging over USB. A live receiver reading is still usable. */
+    int cable = out->vid == 0x1D57u && out->pid == 0x212Cu;
+    if (cable || (dev_id == 0x0Eu && out->vid == 0x1D57u && out->pid == 0xFA60u &&
+                  out->conn == OCTANS_CONN_DONGLE_24G &&
+                  !_wcsicmp(out->name, L"2.4G Wireless Device"))) {
+        if (len != 5u || dev_id != 0x0Eu || buf[2] != 0x40u ||
+            (cable && out->conn != OCTANS_CONN_WIRED) || sub < 1u || sub > 3u) return 0;
+        int frozen = cable && sub == 3u;
+        if (sub != 2u && (raw > 100u || (!raw && !frozen))) return 0;
+        wcscpy(out->name, L"Attack Shark G3 Pro");
+        out->battery_percent = frozen ? -1 : (sub == 2u ? 100 : (int8_t)raw);
+        out->power_state = sub == 2u ? OCTANS_PWR_FULL :
+                           sub == 3u ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
+        out->valid = 1;
+        return 1;
+    }
+
     static const struct {
         uint8_t id;
         char brand;
@@ -7069,6 +7087,10 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
         }
     }
     if (e->variant == VAR_INDEP_BEKEN_PUSH) {
+        if (info->pid == 0x212Cu)
+            return pid == info->pid && !info->is_bluetooth && !info->is_system_exclusive &&
+                   info->interface_num == 2 && info->usage == 0u && info->input_len == 5u &&
+                   !_wcsicmp(info->product, L"G3PRO Mouse");
         /* Inphic 1D57:FA65 rev 0x16 uses UP=0x000A for push and UP=0xFF00 for config write;
          * only rev 0x18 reads status push from UP=0xFF00 (verified in Inphic.exe 0x409E20/0x40A370). */
         if (up == 0xFF00u && pid == 0xFA65u && info->version != 0u && (info->version & 0xFFu) != 0x18u) {
@@ -7748,8 +7770,12 @@ static int run_passive_listen_live(const proto_entry_t *e,
     }
     /* Beken 0x1D57 passive push (Inphic IN10 / In9 Pro / Attack Shark) emits a 2.0 s heartbeat.
      * Wait out one full period + margin (returns immediately once the first valid push arrives). */
-    if (e->family == FAM_INDEP && e->variant == VAR_INDEP_BEKEN_PUSH && dur < 2300u) {
-        dur = 2300u;
+    if (e->family == FAM_INDEP && e->variant == VAR_INDEP_BEKEN_PUSH) {
+        /* G3 Pro receiver heartbeat is ~4s. Do not extend named FA60 mice. */
+        uint32_t window = info->pid == 0xFA60u && info->input_len == 5u &&
+                          info->usage == 0u && !_wcsicmp(info->product, L"2.4G Wireless Device")
+                          ? 4500u : 2300u;
+        if (dur < window) dur = window;
     }
     /* AULA G9 headset (C-Media receiver) pushes one status frame per second and ignores host
      * writes, so the listen window must span a full heartbeat period. */
@@ -7764,6 +7790,7 @@ static int run_passive_listen_live(const proto_entry_t *e,
     while (GetTickCount64() < deadline) {
         uint8_t buf[128];
         int n = octans_hid_read_input(&dev, buf, sizeof(buf), 80);
+        if (n < 0 && e->variant == VAR_INDEP_BEKEN_PUSH) break;
         if (n <= 0) continue;
         if (push_only) {
             ok = octans_parse_rapoo_v2_push(buf, (size_t)n, out);

@@ -7634,6 +7634,75 @@ static void test_sony_h9(void) {
     ASSERT_EQ_INT(-1, octans_h9_connected(link, sizeof(link)));
 }
 
+static void check_mouse_pair(octans_proto_reading_t radio, octans_proto_reading_t wired, int level) {
+    strcpy(radio.stable_id, "radio");
+    strcpy(wired.stable_id, "cable");
+    for (int reverse = 0; reverse < 2; ++reverse) {
+        octans_merge_state_t state;
+        octans_merge_init(&state);
+        octans_proto_reading_t pair[2] = {reverse ? wired : radio, reverse ? radio : wired};
+        octans_device_view_t views[2];
+        octans_merge_apply(&state, pair, 2, 1000);
+        ASSERT_EQ_INT(1, octans_merge_export(&state, views, 2));
+        ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G, views[0].conn);
+        ASSERT_EQ_INT(radio.pid, views[0].pid);
+        ASSERT_EQ_INT(OCTANS_PWR_CHARGING, views[0].power_state);
+        ASSERT_EQ_INT(level, views[0].battery_percent);
+        octans_merge_apply(&state, &wired, 1, 2000);
+        ASSERT_EQ_INT(1, octans_merge_export(&state, views, 2));
+        ASSERT_EQ_INT(OCTANS_CONN_WIRED, views[0].conn);
+        ASSERT_EQ_INT(wired.battery_percent, views[0].battery_percent);
+    }
+}
+
+static const proto_entry_t *unique_mouse_entry(const octans_hid_info_t *info) {
+    const proto_entry_t *found = NULL;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (!octans_proto_matches_iface(&g_protocols[i], info)) continue;
+        ASSERT_TRUE(!found);
+        found = &g_protocols[i];
+    }
+    return found;
+}
+
+static void test_g3_pro(void) {
+    octans_hid_info_t info = {0};
+    info.vid = 0x1D57; info.pid = 0xFA60; info.usage_page = 10; info.interface_num = 2;
+    info.input_len = 5;
+    wcscpy(info.product, L"2.4G Wireless Device");
+    octans_proto_reading_t radio, cable;
+    const proto_entry_t *entry = unique_mouse_entry(&info);
+    ASSERT_TRUE(entry != NULL);
+    if (!entry) return;
+    octans_proto_init_reading_from_entry(entry, &info, &radio);
+    uint8_t frame[] = {3, 14, 64, 1, 9};
+    ASSERT_TRUE(octans_proto_parse_beken_push(frame, 5, &radio));
+    ASSERT_EQ_INT(9, radio.battery_percent);
+    ASSERT_EQ_INT(0, wcscmp(radio.name, L"Attack Shark G3 Pro"));
+    info.pid = 0x212C;
+    wcscpy(info.product, L"G3PRO Mouse");
+    entry = unique_mouse_entry(&info);
+    ASSERT_TRUE(entry != NULL);
+    if (!entry) return;
+    octans_proto_init_reading_from_entry(entry, &info, &cable);
+    frame[3] = 3; frame[4] = 77;
+    ASSERT_TRUE(octans_proto_parse_beken_push(frame, 5, &cable));
+    ASSERT_EQ_INT(-1, cable.battery_percent);
+    check_mouse_pair(radio, cable, 9);
+    radio.cached_reading = 1;
+    check_mouse_pair(radio, cable, -1);
+    frame[3] = 2;
+    ASSERT_TRUE(octans_proto_parse_beken_push(frame, 5, &cable));
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, cable.power_state);
+    ASSERT_EQ_INT(100, cable.battery_percent);
+    frame[1] = 0x55;
+    ASSERT_TRUE(!octans_proto_parse_beken_push(frame, 5, &cable));
+    info.is_bluetooth = 1;
+    ASSERT_TRUE(!unique_mouse_entry(&info));
+    info.is_bluetooth = 0; info.input_len = 8;
+    ASSERT_TRUE(!unique_mouse_entry(&info));
+}
+
 static void test_atk_phantom_8k(void) {
     octans_hid_info_t info = {0};
     info.vid = 0x373Bu;
@@ -13690,6 +13759,7 @@ int main(void) {
     test_togar_t9_wired();
     test_hp_e1lv_24g();
     test_sony_h9();
+    test_g3_pro();
     test_atk_phantom_8k();
     test_aula_kunlun_x5_ultra();
     test_cherry_mw5500();

@@ -568,7 +568,7 @@ static void apply_readings(octans_merge_state_t *m,
     int updated_this_tick[OCTANS_MAX_DEVICES];
     int best_prio_this_tick[OCTANS_MAX_DEVICES];
     octans_conn_kind_t live_wireless_conn[OCTANS_MAX_DEVICES];
-    const octans_proto_reading_t *vxe_radio[OCTANS_MAX_DEVICES] = {0};
+    const octans_proto_reading_t *paired_radio[OCTANS_MAX_DEVICES] = {0};
     memset(updated_this_tick, 0, sizeof(updated_this_tick));
     memset(best_prio_this_tick, 0, sizeof(best_prio_this_tick));
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) live_wireless_conn[i] = OCTANS_CONN_UNKNOWN;
@@ -694,7 +694,9 @@ static void apply_readings(octans_merge_state_t *m,
             live_wireless_conn[idx] = OCTANS_CONN_DONGLE_24G;
         } else if (r->valid && (r->conn == OCTANS_CONN_DONGLE_24G || r->conn == OCTANS_CONN_NEARLINK)) {
             live_wireless_conn[idx] = r->conn;
-            if (octans_vxe_compx_role(r->vid, r->pid) > 0) vxe_radio[idx] = r;
+            if (octans_vxe_compx_role(r->vid, r->pid) > 0 ||
+                (r->vid == 0x1D57u && r->pid == 0xFA60u && !wcscmp(r->name, L"Attack Shark G3 Pro")))
+                paired_radio[idx] = r;
         }
 
         int prio = reading_priority(r);
@@ -833,10 +835,16 @@ static void apply_readings(octans_merge_state_t *m,
             s->view.conn = live_wireless_conn[i];
             /* The USB battery wins, but the next scan must recognize the
              * receiver even if the cable was enumerated first and removed. */
-            if (vxe_radio[i]) {
-                s->view.vid = vxe_radio[i]->vid;
-                s->view.pid = vxe_radio[i]->pid;
-                memcpy(s->last_stable_id, vxe_radio[i]->stable_id, sizeof(s->last_stable_id));
+            if (paired_radio[i]) {
+                const octans_proto_reading_t *radio = paired_radio[i];
+                if (s->view.vid == 0x1D57u && s->view.pid == 0x212Cu &&
+                    s->view.battery_percent < 0 && !radio->cached_reading && radio->battery_percent >= 0) {
+                    s->view.battery_percent = radio->battery_percent;
+                    s->view.is_low_battery = radio->battery_percent <= 10;
+                }
+                s->view.vid = paired_radio[i]->vid;
+                s->view.pid = paired_radio[i]->pid;
+                memcpy(s->last_stable_id, paired_radio[i]->stable_id, sizeof(s->last_stable_id));
             }
         }
     }
