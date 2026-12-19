@@ -911,6 +911,50 @@ int octans_merge_deferred(const octans_merge_state_t *m, const char *group, unsi
     return 0;
 }
 
+int octans_merge_cached_group_reading(const octans_merge_state_t *m, const char *group,
+                                      octans_proto_reading_t *out) {
+    if (!m || !group || !group[0] || !out) return 0;
+    for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
+        const octans_device_slot_t *s = &m->slots[i];
+        if (!s->in_use || s->last_valid_ms == 0u) continue;
+        /* Keep the merge key reproducible: an alias-only view would re-key the card. */
+        if (!s->raw_name[0] && !s->last_stable_id[0]) continue;
+        unsigned bus = 0;
+        if (strcmp(s->poll_group[0], group) != 0) {
+            if (!s->poll_group[1][0] || strcmp(s->poll_group[1], group) != 0) continue;
+            bus = 1;
+        }
+        octans_reading_init(out);
+        out->valid = 1;
+        out->cached_reading = 1u;
+        out->drop_when_missing = s->drop_when_missing;
+        out->vid = s->view.vid;
+        out->pid = s->view.pid;
+        out->kind = s->view.kind;
+        out->conn = s->view.conn;
+        out->power_state = s->view.power_state;
+        out->battery_percent = s->view.battery_percent;
+        out->voltage_mv = s->view.voltage_mv;
+        out->signal_percent = s->view.signal_percent;
+        out->is_estimated = s->view.is_estimated;
+        out->battery_left = s->view.battery_left;
+        out->battery_right = s->view.battery_right;
+        out->battery_case = s->view.battery_case;
+        out->battery_parts = s->view.battery_parts;
+        strncpy(out->stable_id, s->last_stable_id, sizeof(out->stable_id) - 1);
+        const wchar_t *name = s->raw_name[0] ? s->raw_name : s->view.name;
+        wcsncpy(out->name, name, 63);
+        out->name[63] = L'\0';
+        wcsncpy(out->brand, s->view.brand, 31);
+        out->brand[31] = L'\0';
+        strncpy(out->poll_group, group, sizeof(out->poll_group) - 1);
+        out->poll_channel = s->poll_channel[bus];
+        strncpy(out->source_tag, "wake_quiet", sizeof(out->source_tag) - 1);
+        return 1;
+    }
+    return 0;
+}
+
 void octans_merge_apply(octans_merge_state_t *m, const octans_proto_reading_t *readings,
                         size_t count, uint64_t now_ms) {
     apply_readings(m, readings, count, now_ms, 1);

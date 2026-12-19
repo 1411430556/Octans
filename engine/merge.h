@@ -46,6 +46,15 @@ typedef struct octans_merge_state {
 /** A nonzero channel identifies a shared receiver slot or OMNI collection. */
 int octans_merge_deferred(const octans_merge_state_t *m, const char *group, unsigned channel);
 
+/**
+ * Re-emit the last merged sample of `group` as a cached reading (`cached_reading = 1`).
+ * Used for receivers that report only through an Output write (which wakes the device),
+ * so a background tick can keep the card and its battery level alive without polling.
+ * Returns 1 when a cached sample was produced, 0 when the group has no usable sample.
+ */
+int octans_merge_cached_group_reading(const octans_merge_state_t *m, const char *group,
+                                      octans_proto_reading_t *out);
+
 /** Initialize merge state. */
 void octans_merge_init(octans_merge_state_t *m);
 

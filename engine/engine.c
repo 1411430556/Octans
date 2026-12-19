@@ -22,6 +22,7 @@
 #include "airpods.h"
 #include "../core/ble_adverts.h"
 #include "merge.h"
+#include "keyboard_activity.h"
 #include "prototable.h"
 #include "user_rules.h"
 #include "broad_scan.h"
@@ -789,9 +790,25 @@ static void read_barracuda_headless(octans_engine_t *eng) {
     }
 }
 
+/* #61: how long after the last key of a receiver we still treat it as awake. A 15 s poll
+ * keeps a receiver awake only while its own keyboard is in use, so the level stays fresh
+ * during a session and the keyboard still reaches its hardware sleep timer afterwards. */
+#define OCTANS_WAKE_QUIET_IDLE_MS 30000u
+
+static int s_kbd_listen; /* 0 = not tried, 1 = raw-input listener unavailable, 2 = listening */
+
+/* 1 while that receiver's own keyboard is being typed on: a real query then costs nothing
+ * because the keyboard is already awake. */
+static int wake_receiver_typing(const octans_hid_info_t *info, uint64_t now_ms) {
+    if (!s_kbd_listen) s_kbd_listen = octans_kbd_activity_start() ? 2 : 1;
+    return s_kbd_listen == 2 &&
+           octans_kbd_activity_recent(info->vid, info->pid, now_ms, OCTANS_WAKE_QUIET_IDLE_MS);
+}
+
 static void poll_user_rules_pass(octans_engine_t *eng,
                                  int want_auto,
                                  int is_initial_poll,
+                                 int background,
                                  int *group_hit,
                                  octans_proto_reading_t *readings,
                                  size_t *rcount) {
@@ -803,6 +820,23 @@ static void poll_user_rules_pass(octans_engine_t *eng,
             if (!octans_user_rule_matches_iface(&eng->user_rules[u], info)) continue;
             if (want_auto && !octans_broad_rule_allowed(&eng->user_rules[u], eng->ifaces,
                                                          eng->iface_count, i)) continue;
+            /* #61: the same Output-write receiver may also carry a pinned user rule; it must not
+             * be asked for a level on a background tick either, or the keyboard never sleeps. */
+            if (background && octans_proto_is_write_wake_receiver(info) &&
+                !wake_receiver_typing(info, GetTickCount64())) {
+                if (*rcount < 64 &&
+                    octans_merge_cached_group_reading(&eng->merge, info->group_key,
+                                                      &readings[*rcount])) {
+                    ++(*rcount);
+                    POLL_TRACE(info->group_key, "RULE MI=%d UP=%04X:%04X skipped=%s",
+                               info->interface_num, info->usage_page, info->usage,
+                               "wake_quiet_idle");
+                    for (size_t k = 0; k < eng->iface_count; ++k) {
+                        if (!strcmp(eng->ifaces[k].group_key, info->group_key)) group_hit[k] = 1;
+                    }
+                    break;
+                }
+            }
             const int is_barracuda = octans_proto_is_barracuda_dongle(info);
             if (is_barracuda) {
                 if (eng->barracuda_active) break;
@@ -1272,6 +1306,32 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
             }
             continue;
         }
+        /* #61: this receiver reports only through an Output write (00 AA 10 18 ...), and
+         * every such write wakes the keyboard MCU and restarts its auto-sleep timer, so a
+         * steady 15 s poll keeps the keyboard awake. Ask for real only while that keyboard
+         * is being typed on (raw-input activity, same vid:pid); otherwise re-emit the cached
+         * sample as cached_reading so the card and level stay put without a single write.
+         * A manual refresh still issues the real request. */
+        if (!manual && octans_proto_is_write_wake_receiver(info) &&
+            !wake_receiver_typing(info, poll_now_ms)) {
+            if (rcount < 64 &&
+                octans_merge_cached_group_reading(&eng->merge, info->group_key,
+                                                  &readings[rcount])) {
+                ++rcount;
+                POLL_TRACE(info->group_key, "POLL MI=%d UP=%04X:%04X skipped=%s",
+                           info->interface_num, info->usage_page, info->usage,
+                            "wake_quiet_idle");
+                for (size_t k = 0; k < eng->iface_count; ++k) {
+                    if (!strcmp(eng->ifaces[k].group_key, info->group_key)) group_hit[k] = 1;
+                }
+                continue;
+            }
+            /* A missed startup sample must not turn every idle tick into a write. */
+            if (!is_initial_poll) {
+                group_hit[i] = 1;
+                continue;
+            }
+        }
         /* #39: every Output write on this receiver can turn the keyboard lights on.
          * #132/#138: failed 3554:FA09 / wired 258A probes back off exponentially
          * (30s..5min) instead of staying muted forever; manual refresh always retries now. */
@@ -1291,7 +1351,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
 
     if (scan_invalid(eng)) goto interrupted;
     /* Priority 0: Manual user rules from devices.ini (auto rules run after built-in tables) */
-    poll_user_rules_pass(eng, 0, is_initial_poll, group_hit, readings, &rcount);
+    poll_user_rules_pass(eng, 0, is_initial_poll, manual ? 0 : 1, group_hit, readings, &rcount);
 
     /* First-generation INZONE receivers expose multiple HID collections and
        one serial battery interface. Query once, unless a user rule matched. */
@@ -1598,7 +1658,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
     }
 
     /* Auto-cached vendor rules run after built-in tables and before percentage-only std HID battery */
-    poll_user_rules_pass(eng, 1, is_initial_poll, group_hit, readings, &rcount);
+    poll_user_rules_pass(eng, 1, is_initial_poll, manual ? 0 : 1, group_hit, readings, &rcount);
 
     /* Family 1: Standard HID Battery Usage fallback for groups without vendor hit */
     for (size_t i = 0; i < eng->iface_count && rcount < 64; ++i) {

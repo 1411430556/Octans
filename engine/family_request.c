@@ -6487,6 +6487,20 @@ int octans_proto_is_aula_f87v2d_dongle(const octans_hid_info_t *info) {
             _wcsicmp(info->product, L"AULA F87ProV2D  Dongle") == 0);
 }
 
+/* #61: the COLORFUL 青羽 98 Pro receiver (05AC:024F, MI=03, 0xFF60:0x0061, 33-byte
+ * Output reports) answers only a vendor block request (00 AA 10 18 ... -> 00 55 10 18 ...
+ * with the level at offset 26), so every battery poll is an Output write. Each write
+ * wakes the keyboard MCU and restarts its hardware auto-sleep timer, which is why an
+ * always-on 15 s poll stops the keyboard from sleeping at all. The same collection is
+ * shared by the LANGTU GS3108T PRO / XINMENG M87 Pro V2 / LANGTU T88 receivers, whose
+ * polls are vendor writes as well, so they are treated the same way. */
+int octans_proto_is_write_wake_receiver(const octans_hid_info_t *info) {
+    if (!info || info->is_bluetooth || info->is_system_exclusive) return 0;
+    return info->vid == 0x05ACu && info->pid == 0x024Fu &&
+           info->usage_page == 0xFF60u && info->usage == 0x0061u &&
+           info->input_len == 33u && info->output_len == 33u && info->feature_len == 0u;
+}
+
 /* Official LEOBOG ONE & AULA F99 desktop drivers (Dev/kb/.../KB.ini) mark 258A:010C
  * wired models with ShowPower=0; sending 520B SetFeature(0x87) flashes RGB / resets power. */
 static int is_bytech_wired_no_power_010c(const octans_hid_info_t *info) {

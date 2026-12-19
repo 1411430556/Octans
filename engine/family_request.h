@@ -279,6 +279,8 @@ int octans_proto_is_incott_mouse(const octans_hid_info_t *info);
 int octans_proto_incott_listen_only(const octans_hid_info_t *info);
 void octans_proto_build_aula_f87v2d_info(unsigned block, uint8_t out33[33]);
 int octans_proto_is_aula_f87v2d_dongle(const octans_hid_info_t *info);
+int octans_proto_is_write_wake_receiver(const octans_hid_info_t *info);
+/* 1 when the receiver queued a key report since the previous call (passive typing probe). */
 int octans_proto_parse_aula_x5_ultra(const uint8_t *buf, size_t len, uint8_t cmd,
                                     octans_proto_reading_t *out);
 int octans_proto_parse_aula_sc900(const uint8_t *buf, size_t len, octans_proto_reading_t *out);

@@ -15,6 +15,7 @@
 #include "../engine/hidpp.h"
 #include "../engine/airpods.h"
 #include "../engine/merge.h"
+#include "../engine/keyboard_activity.h"
 #include "../engine/user_rules.h"
 #include "../engine/broad_scan.h"
 #include "../engine/diag.h"
@@ -1555,6 +1556,95 @@ static void test_independent_polling(void) {
     ASSERT_EQ_INT(61000, (int)m.slots[0].last_seen_ms);
     octans_merge_apply(&m, a + 1, 1, 121000);
     ASSERT_TRUE(!m.slots[0].in_use);
+}
+
+/* #61: the 05AC:024F 33-byte 0xFF60:0x0061 receiver answers only an Output write, and each
+ * write wakes the keyboard MCU, so a background tick must re-emit the cached sample. */
+static void test_write_wake_receiver_quiet(void) {
+    octans_hid_info_t info;
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x05ACu;
+    info.pid = 0x024Fu;
+    info.usage_page = 0xFF60u;
+    info.usage = 0x0061u;
+    info.interface_num = 3;
+    info.input_len = 33u;
+    info.output_len = 33u;
+    wcsncpy(info.product, L"2.4G Wireless Receiver", 63);
+    ASSERT_EQ_INT(1, octans_proto_is_write_wake_receiver(&info));
+    /* A real 65-byte VIA/QMK collection, a Feature channel or another usage is not it. */
+    info.output_len = 65u;
+    info.input_len = 65u;
+    ASSERT_EQ_INT(0, octans_proto_is_write_wake_receiver(&info));
+    info.output_len = 33u;
+    info.input_len = 33u;
+    info.feature_len = 32u;
+    ASSERT_EQ_INT(0, octans_proto_is_write_wake_receiver(&info));
+    info.feature_len = 0u;
+    info.usage = 0x0062u;
+    ASSERT_EQ_INT(0, octans_proto_is_write_wake_receiver(&info));
+    info.usage = 0x0061u;
+    info.pid = 0x024Eu;
+    ASSERT_EQ_INT(0, octans_proto_is_write_wake_receiver(&info));
+    info.pid = 0x024Fu;
+    info.is_bluetooth = 1;
+    ASSERT_EQ_INT(0, octans_proto_is_write_wake_receiver(&info));
+    info.is_bluetooth = 0;
+    ASSERT_EQ_INT(0, octans_proto_is_write_wake_receiver(NULL));
+
+    octans_merge_state_t m;
+    octans_merge_init(&m);
+    octans_proto_reading_t live;
+    octans_reading_init(&live);
+    live.valid = 1;
+    live.vid = 0x05ACu;
+    live.pid = 0x024Fu;
+    live.kind = OCTANS_DEV_KEYBOARD;
+    live.conn = OCTANS_CONN_DONGLE_24G;
+    live.power_state = OCTANS_PWR_DISCHARGING;
+    live.battery_percent = 87;
+    strcpy(live.poll_group, "dev:05ac:wireless");
+    wcscpy(live.name, L"2.4G Wireless Receiver");
+    wcscpy(live.brand, L"COLORFUL");
+    octans_merge_apply(&m, &live, 1, 1000ULL);
+
+    octans_proto_reading_t cached;
+    ASSERT_EQ_INT(1, octans_merge_cached_group_reading(&m, "dev:05ac:wireless", &cached));
+    ASSERT_EQ_INT(87, cached.battery_percent);
+    ASSERT_EQ_INT(1, (int)cached.cached_reading);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, cached.power_state);
+    ASSERT_TRUE(wcscmp(cached.name, L"2.4G Wireless Receiver") == 0);
+    ASSERT_TRUE(wcscmp(cached.brand, L"COLORFUL") == 0);
+    ASSERT_TRUE(strcmp(cached.poll_group, "dev:05ac:wireless") == 0);
+
+    /* Re-emitting keeps the card, its sample time and its level; it never re-keys it. */
+    octans_merge_apply(&m, &cached, 1, 30000ULL);
+    ASSERT_TRUE(m.slots[0].in_use);
+    ASSERT_TRUE(!m.slots[1].in_use);
+    ASSERT_EQ_INT(87, (int)m.slots[0].view.battery_percent);
+    ASSERT_EQ_INT(1000, (int)m.slots[0].view.updated_ms);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, m.slots[0].view.power_state);
+
+    /* Unknown groups stay pollable so the first reading is still a real query. */
+    ASSERT_EQ_INT(0, octans_merge_cached_group_reading(&m, "dev:05ac:other", &cached));
+}
+
+/* #61: the poll loop only asks a write-wake receiver for a real sample while its own
+ * keyboard keeps sending keys; the raw-input listener records just that. */
+static void test_keyboard_activity_window(void) {
+    ASSERT_EQ_INT(0, octans_kbd_activity_recent(0x05AC, 0x024F, 5000, 30000));
+    octans_kbd_activity_note(0x05AC, 0x024F, 1000);
+    ASSERT_EQ_INT(1, octans_kbd_activity_recent(0x05AC, 0x024F, 1000, 30000));
+    ASSERT_EQ_INT(1, octans_kbd_activity_recent(0x05AC, 0x024F, 30999, 30000));
+    ASSERT_EQ_INT(0, octans_kbd_activity_recent(0x05AC, 0x024F, 31000, 30000));
+    /* A different receiver does not borrow another keyboard's activity. */
+    ASSERT_EQ_INT(0, octans_kbd_activity_recent(0x046D, 0xC53F, 1000, 30000));
+    /* Every new key refreshes the window. */
+    octans_kbd_activity_note(0x05AC, 0x024F, 60000);
+    ASSERT_EQ_INT(1, octans_kbd_activity_recent(0x05AC, 0x024F, 89999, 30000));
+    ASSERT_EQ_INT(0, octans_kbd_activity_recent(0x05AC, 0x024F, 90000, 30000));
+    /* Zero-length windows never report activity. */
+    ASSERT_EQ_INT(0, octans_kbd_activity_recent(0x05AC, 0x024F, 60000, 0));
 }
 
 static void test_poll_interval_config(void) {
@@ -14283,6 +14373,8 @@ int main(void) {
     test_eweadn_smart875();
     test_poll_interval_config();
     test_independent_polling();
+    test_write_wake_receiver_quiet();
+    test_keyboard_activity_window();
     test_leadjoy_xeno_pro();
     test_aula_l5_receiver();
     test_xiberia_f016();
