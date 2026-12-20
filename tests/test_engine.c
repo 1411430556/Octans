@@ -13979,6 +13979,49 @@ static void test_oyrein_pong_zero(void) {
     ASSERT_TRUE(!octans_proto_parse_oyrein(sleeping, 65, &reading));
 }
 
+static void test_atk_model_identity(void) {
+    uint8_t compx[17] = {8,0x10,0,0,0,0,1,21};
+    compx[16] = octans_crc_compx(compx);
+    uint8_t nordic[64] = {8,0x72,0,8,0,0x4A,6,0,1,21};
+    octans_proto_reading_t r = {.battery_percent=72, .stable_id="original"};
+    octans_atk_apply_model(octans_atk_model_index(compx,17,0), &r);
+    ASSERT_TRUE(!wcscmp(r.name, L"ATK A9 Air"));
+    compx[0] = 9;
+    ASSERT_TRUE(octans_atk_model_index(compx,17,0) > 0);
+    compx[16] ^= 0x40;
+    ASSERT_TRUE(octans_atk_model_index(compx,17,0) < 0);
+    ASSERT_TRUE(octans_atk_model_index(nordic,63,1) < 0);
+    octans_atk_apply_model(octans_atk_model_index(nordic,64,1), &r);
+    ASSERT_TRUE(!wcscmp(r.name, L"ATK PHANTOM ULTIMATE"));
+    nordic[10] = 1;
+    ASSERT_TRUE(octans_atk_model_index(nordic,64,1) < 0);
+    nordic[10] = 0; nordic[9] = 11;
+    ASSERT_TRUE(octans_atk_model_index(nordic,64,1) < 0);
+    nordic[9] = 255;
+    octans_atk_apply_model(octans_atk_model_index(nordic,64,1), &r);
+    ASSERT_TRUE(!wcscmp(r.name,L"ATK PHANTOM ULTIMATE") && r.battery_percent == 72 &&
+                !strcmp(r.stable_id,"original"));
+    octans_hid_info_t h = {.vid=0x373B,.pid=0x1155,.usage_page=0xFF05,.usage=1,.interface_num=3,
+                            .input_len=64,.output_len=64};
+    const proto_entry_t *entry = unique_protocol_entry(&h);
+    ASSERT_TRUE(entry != NULL);
+    if (!entry) return;
+    octans_proto_reading_t pair[2];
+    memset(h.group_key,'x',62);
+    for (int i=0; i<2; ++i) {
+        h.group_key[61] = (char)('A'+i);
+        octans_proto_init_reading_from_entry(entry,&h,&pair[i]);
+        pair[i].valid = 1; pair[i].battery_percent = (int8_t)(70+i);
+        pair[i].power_state = OCTANS_PWR_DISCHARGING;
+    }
+    ASSERT_TRUE(pair[0].merge_by_stable_id && strcmp(pair[0].stable_id,pair[1].stable_id));
+    octans_merge_state_t m;
+    octans_merge_init(&m);
+    octans_merge_apply(&m,pair,2,1000);
+    octans_device_view_t views[2];
+    ASSERT_EQ_INT(2,(int)octans_merge_export(&m,views,2));
+}
+
 static void test_atk_scyrox_receivers(void) {
     octans_hid_info_t info = {.vid = 0x373B, .interface_num = 1};
     octans_proto_reading_t reading;
@@ -14474,6 +14517,7 @@ int main(void) {
     test_darmoshark_ff30();
     test_rainy75_bus_merge();
     test_oyrein_pong_zero();
+    test_atk_model_identity();
     test_atk_scyrox_receivers();
     test_falcon_3_receiver();
     test_vxe_r1_wireless_wired_and_merge();

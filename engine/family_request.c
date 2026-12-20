@@ -5,6 +5,7 @@
 
 #define OCTANS_PROTOTABLE_IMPL
 #include "family_request.h"
+#include "device_history.h"
 #include "proto_obf.h"
 #include "../core/hid_dev.h"
 #include "../core/hid_parse.h"
@@ -7440,7 +7441,8 @@ static void init_reading_from_entry(const proto_entry_t *e,
     r->conn = (e->flags & PROTO_F_WIRED) ? OCTANS_CONN_WIRED
             : (info->is_bluetooth ? OCTANS_CONN_BLUETOOTH : e->conn);
     r->merge_by_stable_id = (e->variant == VAR_INDEP_EWEADN_S9 ||
-                            (e->variant == VAR_ATK_COMPX_8K && !(e->flags & PROTO_F_WIRED))) &&
+                            ((e->variant == VAR_ATK_COMPX_8K || e->variant == VAR_ATK_PHANTOM_8K) &&
+                             !(e->flags & PROTO_F_WIRED))) &&
                             info->group_key[0];
     /* Receiver-online inference: plugging the charging cable (or powering off) makes
      * 4131:830A MI_03 disappear while only the 4131:8008 R20 receiver stays online.
@@ -7468,7 +7470,12 @@ static void init_reading_from_entry(const proto_entry_t *e,
         } else {
             copy_ascii_to_wide(r->name, 64, e->name);
         }
-        snprintf(r->stable_id, sizeof(r->stable_id), "%04x:%s", info->vid, info->group_key);
+        if (info->vid == 0x373B && r->merge_by_stable_id &&
+            strlen(info->group_key) + 5 >= sizeof(r->stable_id))
+            snprintf(r->stable_id, sizeof(r->stable_id), "atk:%016llx",
+                     (unsigned long long)octans_history_view(info->group_key));
+        else
+            snprintf(r->stable_id, sizeof(r->stable_id), "%04x:%s", info->vid, info->group_key);
     }
     /* #172 includes a working original Rainy 75 wired capture. Keep its
      * existing transport and stable ID, and pair it with the 5088 card. */
@@ -8218,10 +8225,44 @@ static int hid_query_tx_ctx(octans_hid_dev_t *dev,
     return rc == 0 && hid_read_matching_response(dev, tries, tms, min_len, parse, ctx, out);
 }
 
+#include "atk_models.inc"
+
+int16_t octans_atk_model_index(const uint8_t *b, size_t len, int nordic) {
+    uint8_t cid, mid;
+    if (nordic) {
+        int zero;
+        if (!octans_proto_parse_atk_l1_model(b, len, &zero) || b[10] || b[11] || b[12]) return -1;
+        cid = b[8]; mid = b[9];
+    } else {
+        if (!b || len != 17 || (b[0] != 8 && b[0] != 9) || b[1] != 0x10 || b[2]) return -1;
+        const uint8_t crc = octans_crc_compx(b);
+        if (b[16] != crc && !(b[0] == 9 && b[16] == (uint8_t)(crc + 1))) return -1;
+        cid = b[6]; mid = b[7];
+    }
+    for (size_t i = 0; i < sizeof(atk_models)/sizeof(*atk_models); ++i)
+        if (atk_models[i].nordic == nordic && atk_models[i].cid == cid && atk_models[i].mid == mid)
+            return (int16_t)(i + 1);
+    return -1;
+}
+
+void octans_atk_apply_model(int16_t index, octans_proto_reading_t *out) {
+    if (!out || index < 1 || (size_t)index > sizeof(atk_models)/sizeof(*atk_models)) return;
+    const char *name = atk_models[index - 1].name;
+    copy_ascii_to_wide(out->name, 64, name);
+    if (!strncmp(name, "VXE ", 4)) wcscpy(out->brand, L"VXE");
+}
+
+static int atk_model_reply(const uint8_t *b, size_t len, void *ctx, octans_proto_reading_t *out) {
+    int16_t index = octans_atk_model_index(b, len, out->pid != 0x1303);
+    if (index <= 0) return 0;
+    *(int16_t *)ctx = index;
+    return 1;
+}
+
 static int atk_l1_identity(const uint8_t *b, size_t len, void *ctx, octans_proto_reading_t *out) {
     int *zero = (int *)ctx;
     if (!octans_proto_parse_atk_l1_model(b, len, zero)) return 0;
-    if (*zero) wcscpy(out->name, L"ATK ZERO");
+    octans_atk_apply_model(octans_atk_model_index(b, len, 1), out);
     return 1;
 }
 
@@ -9393,7 +9434,7 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                                       const octans_hid_info_t *info,
                                       const octans_hid_info_t *all_ifaces,
                                       size_t all_iface_count,
-                                      int debug_log,
+                                      int debug_log, int16_t *atk_cache,
                                       octans_proto_reading_t *out) {
     if (info->is_system_exclusive) return 0;
 
@@ -11735,6 +11776,24 @@ static int run_feature_or_output_live(const proto_entry_t *e,
         }
     }
 
+    /* #244. Reuse the live handle only after a successful battery read.
+     * L1 already identifies the pairing above. No second probe on a miss. */
+    if (atk_cache && ok && out->valid && !out->asleep && !out->offline &&
+        out->battery_percent >= 0 && info->vid == 0x373B && !info->is_bluetooth &&
+        !info->open_error && !(e->flags & PROTO_F_WIRED)) {
+        int compx = var == VAR_ATK_COMPX_8K && info->pid == 0x1303 && dev.input_len == 17 &&
+                    dev.output_len == 17 && info->usage_page == 0xFF02 && info->usage == 2;
+        if (compx || (var == VAR_ATK_PHANTOM_8K && is_atk_phantom_8k_interface(info))) {
+            if (!*atk_cache) {
+                *atk_cache = -1;
+                if (compx) octans_proto_build_compx(0x10, req);
+                else octans_proto_build_zero(0x4A, 0, req);
+                (void)hid_query_tx_ctx(&dev, 3, req, compx ? 17 : 64, 2, 45,
+                                       compx ? -17 : -64, atk_model_reply, atk_cache, out);
+            }
+            octans_atk_apply_model(*atk_cache, out);
+        }
+    }
     octans_hid_close(&dev);
     return ok;
 }
@@ -11920,6 +11979,16 @@ int octans_proto_query_iface_ex(const proto_entry_t *e,
                                 uint32_t listen_ms,
                                 int debug_log,
                                 octans_proto_reading_t *out) {
+    return octans_proto_query_iface_cached(e, info, ifaces, iface_count, listen_ms, debug_log, NULL, out);
+}
+
+int octans_proto_query_iface_cached(const proto_entry_t *e,
+                                const octans_hid_info_t *info,
+                                const octans_hid_info_t *ifaces,
+                                size_t iface_count,
+                                uint32_t listen_ms,
+                                int debug_log, int16_t *atk_cache,
+                                octans_proto_reading_t *out) {
     if (!e || !info || !out) return 0;
     /* Barracuda samples are scheduled by the engine between complete scans. */
     if (e->variant == VAR_RAZER_BARRACUDA_X_RACE) return 0;
@@ -11979,7 +12048,7 @@ int octans_proto_query_iface_ex(const proto_entry_t *e,
     } else if (e->tx == TX_LISTEN || (e->flags & PROTO_F_PASSIVE_ONLY)) {
         rc = run_passive_listen_live(e, info, listen_ms, NULL, out);
     } else {
-        rc = run_feature_or_output_live(e, info, ifaces, iface_count, debug_log, out);
+        rc = run_feature_or_output_live(e, info, ifaces, iface_count, debug_log, atk_cache, out);
     }
     return rc;
 }

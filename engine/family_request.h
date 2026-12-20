@@ -578,6 +578,15 @@ int octans_proto_query_iface_ex(const proto_entry_t *e,
                                 uint32_t listen_ms,
                                 int debug_log,
                                 octans_proto_reading_t *out);
+int octans_proto_query_iface_cached(const proto_entry_t *e,
+                                const octans_hid_info_t *info,
+                                const octans_hid_info_t *ifaces,
+                                size_t iface_count,
+                                uint32_t listen_ms,
+                                int debug_log, int16_t *atk_cache,
+                                octans_proto_reading_t *out);
+int16_t octans_atk_model_index(const uint8_t *data, size_t len, int nordic);
+void octans_atk_apply_model(int16_t index, octans_proto_reading_t *out);
 void octans_proto_init_reading_from_entry(const proto_entry_t *e,
                                           const octans_hid_info_t *info,
                                           octans_proto_reading_t *out);
