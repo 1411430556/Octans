@@ -1430,6 +1430,14 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                     }
                     if (ok) r = slot->latest;
                 }
+            } else if (g_protocols[p].variant == VAR_INDEP_STEAM_2025 && info->pid == 0x1304 &&
+                       info->input_len == 54 && info->interface_num >= 2 && info->interface_num <= 5) {
+                /* Never retain the HID handle or queue high-rate stick events. */
+                octans_input_session_t *slot = find_persistent_session(eng, info->path);
+                if (slot) ok = octans_proto_poll_puck(&g_protocols[p], info, eng->cfg.passive_listen_ms,
+                                                      &slot->latest, &r);
+                else ok = octans_proto_query_iface_ex(&g_protocols[p], info, eng->ifaces, eng->iface_count,
+                                                       eng->cfg.passive_listen_ms, eng->cfg.debug_log, &r);
             } else if (is_rapoo_events) {
                 ok = poll_rapoo_events(eng, &g_protocols[p], info, &r);
             } else if (is_wob) {

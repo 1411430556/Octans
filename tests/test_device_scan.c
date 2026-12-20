@@ -64,6 +64,26 @@ static int replay, opens, closes, identities, heartbeats, queues, packets, comma
 enum { K98_PRO, OTHER_MODEL, BAD_SUM, BAD_LENGTH, NO_REPLY };
 static int scenario;
 enum { ROSE_INTR_OK, ROSE_CONTROL_OK, ROSE_BOTH_FAIL, ROSE_SILENT };
+/* #245: real Puck MI02 frames. Only 43 reports contain the percentage. */
+static const uint8_t puck_data[][54] = {
+    {0x42,0x4C,0x00,0x00,0x00,0x01,0x00,0x00,0x00,0x00,0x02,0x01,
+        0xD4,0x00,0x44,0x00,0x8B,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+        0x00,0x00,0x00,0x00,0x00,0x00,0xD5,0x94,0xDD,0x7C,0xBF,0xF3,
+        0xF8,0x06,0x1A,0x3E,0x02,0x00,0x15,0x00,0x14,0x00,0x87,0x60,
+        0x33,0xFD,0x21,0x0E,0xCF,0x52},
+    {0x7B,0xF7,0x01,0x83,0x00,0x00,0x00,0x05,0x00,0xDA,0x00,0x06,
+        0x02,0x00,0xB6,0x00,0x2E,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+        0x00,0x00,0x00,0x00,0x00,0x00,0xD5,0x94,0xDD,0x7C,0xBF,0xF3,
+        0xF8,0x06,0x1A,0x3E,0x02,0x00,0x15,0x00,0x14,0x00,0x87,0x60,
+        0x33,0xFD,0x21,0x0E,0xCF,0x52},
+    {0x43,0x01,0x5F,0x12,0x10,0x64,0x0F,0x00,0x00,0x00,0x00,0x00,
+        0x00,0x9F,0x7E,0x00,0x5D,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+        0x00,0x00,0x00,0x00,0x00,0x00,0xD5,0x94,0xDD,0x7C,0xBF,0xF3,
+        0xF8,0x06,0x1A,0x3E,0x02,0x00,0x15,0x00,0x14,0x00,0x87,0x60,
+        0x33,0xFD,0x21,0x0E,0xCF,0x52}
+};
+static int puck_packet, puck_index;
+
 static int rose_writes, rose_controls, rose_reads;
 static uint8_t rose_query[64];
 
@@ -73,7 +93,7 @@ int __wrap_octans_hid_open(const wchar_t *path, int wr, int rd, octans_hid_dev_t
     size_t i = 0;
     while (i < present && wcscmp(path, devices[i].path)) ++i;
     if (i == present) { CHECK(0); return -1; }
-    if (!wcscmp(path, L"vt7s")) {
+    if (!wcscmp(path, L"vt7s") || !wcscmp(path, L"puck")) {
         CHECK(!wr && rd);
         dev->can_read = 1;
         dev->input_len = devices[i].input_len;
@@ -131,6 +151,14 @@ int __wrap_octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_
 }
 
 int __wrap_octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *b, size_t cap, uint32_t ms) {
+    if (dev->input_len == 54) {
+        if (cap < 54 || !ms) return -1;
+        if (puck_packet < 0 || puck_index > (puck_packet == 3 ? 2 : 0)) return -1;
+        int frame = puck_packet == 3 ? puck_index : puck_packet;
+        ++puck_index;
+        memcpy(b, puck_data[frame], 54);
+        return 54;
+    }
     if (dev->input_len == 19) {
         CHECK(cap >= 19 && ms == (packets ? 2u : 800u));
         /* The first scan was silent. A status event arrived between polls. */
@@ -784,6 +812,44 @@ static void test_vt7s_delayed_status(void) {
     devices[0] = original;
 }
 
+static void test_puck_activity(void) {
+    octans_hid_info_t old = devices[0];
+    present = replay = 1;
+    devices[0] = (octans_hid_info_t){.vid=0x28DE,.pid=0x1304,.interface_num=2,
+        .usage_page=0xFF00,.usage=1,.input_len=54,.output_len=64,.feature_len=64,
+        .group_key="puck",.path=L"puck",.product=L"Steam Controller Puck"};
+    octans_engine_t *eng = octans_engine_create(NULL);
+    octans_device_view_t v;
+    opens = closes = puck_index = puck_packet = 0;
+    CHECK(!octans_engine_poll(eng,1) && !octans_engine_get_devices(eng,&v,1));
+    puck_packet=3; puck_index=0;
+    CHECK(!octans_engine_poll(eng,1) && puck_index==3);
+    CHECK(octans_engine_get_devices(eng,&v,1)==1 && v.battery_percent==95 && !v.cached_reading);
+    uint64_t stamp=v.updated_ms;
+    puck_packet=0; puck_index=0;
+    CHECK(!octans_engine_poll_background(eng,1));
+    CHECK(octans_engine_get_devices(eng,&v,1)==1 && v.battery_percent==95 &&
+          v.power_state==OCTANS_PWR_DISCHARGING && v.cached_reading && v.updated_ms==stamp);
+    puck_packet=1; puck_index=0;
+    CHECK(!octans_engine_poll_background(eng,1));
+    CHECK(octans_engine_get_devices(eng,&v,1)==1 && v.power_state==OCTANS_PWR_SLEEPING);
+    puck_packet=0; puck_index=0;
+    CHECK(!octans_engine_poll_background(eng,1));
+    CHECK(octans_engine_get_devices(eng,&v,1)==1 && v.cached_reading &&
+          v.power_state==OCTANS_PWR_DISCHARGING && v.updated_ms==stamp);
+    puck_packet=2; puck_index=0;
+    CHECK(!octans_engine_poll_background(eng,1));
+    CHECK(octans_engine_get_devices(eng,&v,1)==1 && !v.cached_reading && v.battery_percent==95);
+    present=0;
+    CHECK(!octans_engine_poll_background(eng,1));
+    present=1; puck_packet=puck_index=0;
+    CHECK(!octans_engine_poll_background(eng,1));
+    CHECK(!octans_engine_get_devices(eng,&v,1) || v.power_state==OCTANS_PWR_SLEEPING);
+    octans_engine_destroy(eng);
+    CHECK(opens==closes);
+    devices[0]=old; replay=0;
+}
+
 static void test_rose_output(void) {
     /* #120, 38FF:0001. Same descriptor as the user's 68 s capture. */
     present = 1;
@@ -871,6 +937,7 @@ int main(void) {
     test_a7_dock();
     test_receiver_io();
     test_qingyu_idle();
+    test_puck_activity();
     test_rose_output();
     test_vt7s_delayed_status();
     octans_hid_set_stop_event(NULL);

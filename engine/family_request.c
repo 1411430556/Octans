@@ -7902,6 +7902,7 @@ int octans_razer_query_peer(const octans_hid_info_t *info, octans_proto_reading_
 static int run_passive_listen_live(const proto_entry_t *e,
                                    const octans_hid_info_t *info,
                                    uint32_t listen_ms,
+                                   const octans_proto_reading_t *puck_cache,
                                    octans_proto_reading_t *out) {
     if (info->is_system_exclusive || info->input_len == 0) return 0;
     octans_hid_dev_t dev;
@@ -7976,12 +7977,16 @@ static int run_passive_listen_live(const proto_entry_t *e,
     if (e->family == FAM_INDEP && e->variant == VAR_INDEP_MSI_GM41 && dur < 2000u) {
         dur = 2000u;
     }
+    int active_input = 0;
     ULONGLONG deadline = GetTickCount64() + (ULONGLONG)dur;
     while (GetTickCount64() < deadline) {
         uint8_t buf[128];
         int n = octans_hid_read_input(&dev, buf, sizeof(buf), 80);
-        if (n < 0 && e->variant == VAR_INDEP_BEKEN_PUSH) break;
+        if (n < 0 && (e->variant == VAR_INDEP_BEKEN_PUSH || puck_cache)) break;
         if (n <= 0) continue;
+        /* #245: an input frame proves activity, not charge. Still give a
+         * later battery frame the entire existing window to supersede it. */
+        if (puck_cache && n == 54 && buf[0] == 0x42) active_input = 1;
         if (push_only) {
             ok = octans_parse_rapoo_v2_push(buf, (size_t)n, out);
             if (ok) break;
@@ -8002,7 +8007,21 @@ static int run_passive_listen_live(const proto_entry_t *e,
     }
 
     octans_hid_close(&dev);
+    if (!ok && active_input && puck_cache && puck_cache->valid) {
+        *out = *puck_cache;
+        out->cached_reading = 1;
+        return 1;
+    }
     return ok;
+}
+
+int octans_proto_poll_puck(const proto_entry_t *e, const octans_hid_info_t *info,
+                           uint32_t listen_ms, octans_proto_reading_t *latest,
+                           octans_proto_reading_t *out) {
+    init_reading_from_entry(e, info, out);
+    if (!run_passive_listen_live(e, info, listen_ms, latest, out)) return 0;
+    if (!out->cached_reading) *latest = *out;
+    return 1;
 }
 
 typedef int (*octans_parse_fn_t)(const uint8_t *buf, size_t len, void *ctx, octans_proto_reading_t *out);
@@ -11958,7 +11977,7 @@ int octans_proto_query_iface_ex(const proto_entry_t *e,
     } else if (e->variant == VAR_KB_RONGYUAN_FB || e->variant == VAR_KB_ROYUAN_FB) {
         rc = run_rongyuan_fb_live(e, info, out);
     } else if (e->tx == TX_LISTEN || (e->flags & PROTO_F_PASSIVE_ONLY)) {
-        rc = run_passive_listen_live(e, info, listen_ms, out);
+        rc = run_passive_listen_live(e, info, listen_ms, NULL, out);
     } else {
         rc = run_feature_or_output_live(e, info, ifaces, iface_count, debug_log, out);
     }
