@@ -10,6 +10,7 @@
 #include "../engine/family_request.h"
 #include "../engine/broad_scan.h"
 #include "../engine/merge.h"
+#include "../engine/keyboard_activity.h"
 #include "../core/bluetooth.h"
 #include "../core/xinput.h"
 #include "../core/hotplug.h"
@@ -58,6 +59,7 @@ size_t __wrap_octans_hid_enumerate_checked(octans_hid_info_t *out, size_t cap, i
 
 /* Exercise the actual request loops for #208 and #180. Only their
  * transports are mocked. A scan must not touch the host's real HID bus. */
+static int qy_level, qy_queries;
 static int replay, opens, closes, identities, heartbeats, queues, packets, command;
 enum { K98_PRO, OTHER_MODEL, BAD_SUM, BAD_LENGTH, NO_REPLY };
 static int scenario;
@@ -186,6 +188,21 @@ size_t __wrap_octans_broad_scan_unknowns(const octans_hid_info_t *h, size_t n, i
                                         octans_broad_cache_t *cache, octans_broad_pending_t *path, int debug,
                                         octans_proto_reading_t *out, size_t cap) {
     (void)h; (void)n; (void)hit; (void)cache; (void)path; (void)debug; (void)out; (void)cap;
+    if (qy_level && n == 3 && !hit[0] && cap) {
+        ++qy_queries;
+        if (qy_level < 0) return 0;
+        octans_reading_init(out);
+        out->valid = 1;
+        out->vid = h[0].vid;
+        out->pid = h[0].pid;
+        out->kind = OCTANS_DEV_KEYBOARD;
+        out->conn = OCTANS_CONN_DONGLE_24G;
+        out->battery_percent = (int8_t)qy_level;
+        out->power_state = OCTANS_PWR_DISCHARGING;
+        strcpy(out->poll_group, h[0].group_key);
+        wcscpy(out->name, h[0].product);
+        return 1;
+    }
     record('D');
     return 0;
 }
@@ -705,6 +722,46 @@ static void test_receiver_io(void) {
     replay = 0;
 }
 
+static void test_qingyu_idle(void) {
+    octans_hid_info_t original[3];
+    memcpy(original, devices, sizeof(devices));
+    devices[0] = (octans_hid_info_t){.vid=0x05AC,.pid=0x024F,.interface_num=3,
+        .usage_page=0xFF60,.usage=0x61,.input_len=33,.output_len=33,.path=L"qy",
+        .group_key="qingyu",.product=L"2.4G Wireless Receiver"};
+    devices[1] = (octans_hid_info_t){.vid=0x05AC,.pid=0x024F,.usage_page=1,.usage=6,
+        .path=L"keys",.group_key="qingyu",.is_system_exclusive=1};
+    devices[2] = (octans_hid_info_t){.vid=0x05AC,.pid=0x024F,.usage_page=0xFF59,.usage=0x61,
+        .interface_num=4,.input_len=65,.output_len=65,.path=L"aux",.group_key="qingyu"};
+    present = 3;
+    replay = 0;
+    mouse = first = second = -1;
+    octans_engine_t *eng = octans_engine_create(NULL);
+    octans_device_view_t v;
+    qy_level = -1;
+    CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 1);
+    qy_level = 51;
+    CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 1);
+    CHECK(!octans_engine_poll(eng, 1) && qy_queries == 2);
+    CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && v.battery_percent == 51);
+    uint64_t stamp = v.updated_ms;
+    qy_level = 42;
+    CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 2);
+    CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && v.cached_reading &&
+          v.updated_ms == stamp && v.battery_percent == 51);
+    octans_kbd_activity_note(octans_hotplug_path_key(L"keys"), GetTickCount64());
+    CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 3);
+    CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && !v.cached_reading && v.battery_percent == 42);
+    present = 0;
+    CHECK(!octans_engine_poll_background(eng, 1));
+    present = 3;
+    CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 4);
+    CHECK(!octans_engine_poll_background(eng, 1) && qy_queries == 4);
+    octans_engine_destroy(eng);
+    octans_kbd_activity_sync(NULL, 0, NULL);
+    qy_level = 0;
+    memcpy(devices, original, sizeof(devices));
+}
+
 int main(void) {
     wchar_t tmp[MAX_PATH], root[MAX_PATH], dir[MAX_PATH], ini[MAX_PATH];
     DWORD len = GetTempPathW(MAX_PATH, tmp);
@@ -725,6 +782,7 @@ int main(void) {
     test_g435();
     test_a7_dock();
     test_receiver_io();
+    test_qingyu_idle();
     octans_hid_set_stop_event(NULL);
     CloseHandle(stop);
     DeleteFileW(ini);

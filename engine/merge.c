@@ -911,6 +911,23 @@ int octans_merge_deferred(const octans_merge_state_t *m, const char *group, unsi
     return 0;
 }
 
+/* #239. Preserve the original slot, timestamp and alias. A cached value
+ * must never refresh last_valid_ms or be promoted to a new sample. */
+int octans_merge_hold_keyboard(octans_merge_state_t *m, const char *group) {
+    if (!m || !group || !*group) return 0;
+    for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
+        octans_device_slot_t *s = &m->slots[i];
+        if (s->in_use && s->last_valid_ms && s->view.vid == 0x05AC && s->view.pid == 0x024F &&
+            s->view.conn == OCTANS_CONN_DONGLE_24G && s->view.battery_percent >= 0 &&
+            !strcmp(s->poll_group[0], group) && !s->poll_group[1][0]) {
+            s->view.cached_reading = 1;
+            s->poll_deferred = OCTANS_DEFER_QUIET;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 void octans_merge_apply(octans_merge_state_t *m, const octans_proto_reading_t *readings,
                         size_t count, uint64_t now_ms) {
     apply_readings(m, readings, count, now_ms, 1);

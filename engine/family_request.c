@@ -6487,6 +6487,16 @@ int octans_proto_is_aula_f87v2d_dongle(const octans_hid_info_t *info) {
             _wcsicmp(info->product, L"AULA F87ProV2D  Dongle") == 0);
 }
 
+/* #61/#239: scope the wake guard to the captured Qingyu receiver.
+ * Several unrelated keyboards share 05AC:024F and even FF60:0061. */
+int octans_proto_is_write_wake_receiver(const octans_hid_info_t *info) {
+    return info && info->vid == 0x05ACu && info->pid == 0x024Fu &&
+           !info->is_bluetooth && !info->is_system_exclusive && info->interface_num == 3 &&
+           info->usage_page == 0xFF60u && info->usage == 0x0061u &&
+           info->input_len == 33u && info->output_len == 33u && info->feature_len == 0u &&
+           !info->manufacturer[0] && !_wcsicmp(info->product, L"2.4G Wireless Receiver");
+}
+
 /* Official LEOBOG ONE & AULA F99 desktop drivers (Dev/kb/.../KB.ini) mark 258A:010C
  * wired models with ShowPower=0; sending 520B SetFeature(0x87) flashes RGB / resets power. */
 static int is_bytech_wired_no_power_010c(const octans_hid_info_t *info) {

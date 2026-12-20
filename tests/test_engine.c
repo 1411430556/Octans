@@ -15,6 +15,8 @@
 #include "../engine/hidpp.h"
 #include "../engine/airpods.h"
 #include "../engine/merge.h"
+#include "../engine/keyboard_activity.h"
+#include "../core/hotplug.h"
 #include "../engine/user_rules.h"
 #include "../engine/broad_scan.h"
 #include "../engine/diag.h"
@@ -1555,6 +1557,105 @@ static void test_independent_polling(void) {
     ASSERT_EQ_INT(61000, (int)m.slots[0].last_seen_ms);
     octans_merge_apply(&m, a + 1, 1, 121000);
     ASSERT_TRUE(!m.slots[0].in_use);
+}
+
+/* #61: the 05AC:024F 33-byte 0xFF60:0x0061 receiver answers only an Output write, and each
+ * write wakes the keyboard MCU, so a background tick must re-emit the cached sample. */
+static void test_write_wake_receiver_quiet(void) {
+    octans_hid_info_t info;
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x05ACu;
+    info.pid = 0x024Fu;
+    info.usage_page = 0xFF60u;
+    info.usage = 0x0061u;
+    info.interface_num = 3;
+    info.input_len = 33u;
+    info.output_len = 33u;
+    wcsncpy(info.product, L"2.4G Wireless Receiver", 63);
+    ASSERT_EQ_INT(1, octans_proto_is_write_wake_receiver(&info));
+    info.interface_num = 2;
+    ASSERT_TRUE(!octans_proto_is_write_wake_receiver(&info));
+    info.interface_num = 3;
+    info.manufacturer[0] = L'X';
+    ASSERT_TRUE(!octans_proto_is_write_wake_receiver(&info));
+    info.manufacturer[0] = 0;
+    info.is_system_exclusive = 1;
+    ASSERT_TRUE(!octans_proto_is_write_wake_receiver(&info));
+    info.is_system_exclusive = 0;
+    /* A real 65-byte VIA/QMK collection, a Feature channel or another usage is not it. */
+    info.output_len = 65u;
+    info.input_len = 65u;
+    ASSERT_EQ_INT(0, octans_proto_is_write_wake_receiver(&info));
+    info.output_len = 33u;
+    info.input_len = 33u;
+    info.feature_len = 32u;
+    ASSERT_EQ_INT(0, octans_proto_is_write_wake_receiver(&info));
+    info.feature_len = 0u;
+    info.usage = 0x0062u;
+    ASSERT_EQ_INT(0, octans_proto_is_write_wake_receiver(&info));
+    info.usage = 0x0061u;
+    info.pid = 0x024Eu;
+    ASSERT_EQ_INT(0, octans_proto_is_write_wake_receiver(&info));
+    info.pid = 0x024Fu;
+    info.is_bluetooth = 1;
+    ASSERT_EQ_INT(0, octans_proto_is_write_wake_receiver(&info));
+    info.is_bluetooth = 0;
+    ASSERT_EQ_INT(0, octans_proto_is_write_wake_receiver(NULL));
+
+    octans_merge_state_t m;
+    octans_merge_init(&m);
+    octans_proto_reading_t live;
+    octans_reading_init(&live);
+    live.valid = 1;
+    live.vid = 0x05ACu;
+    live.pid = 0x024Fu;
+    live.kind = OCTANS_DEV_KEYBOARD;
+    live.conn = OCTANS_CONN_DONGLE_24G;
+    live.power_state = OCTANS_PWR_DISCHARGING;
+    live.battery_percent = 87;
+    strcpy(live.poll_group, "dev:05ac:wireless");
+    wcscpy(live.name, L"2.4G Wireless Receiver");
+    wcscpy(live.brand, L"COLORFUL");
+    octans_merge_apply(&m, &live, 1, 1000ULL);
+
+    ASSERT_TRUE(octans_merge_hold_keyboard(&m, "dev:05ac:wireless"));
+    octans_merge_apply(&m, NULL, 0, 900000ULL);
+    ASSERT_TRUE(m.slots[0].view.cached_reading);
+    ASSERT_TRUE(m.slots[0].in_use);
+    ASSERT_TRUE(!m.slots[1].in_use);
+    ASSERT_EQ_INT(87, (int)m.slots[0].view.battery_percent);
+    ASSERT_EQ_INT(1000, (int)m.slots[0].view.updated_ms);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, m.slots[0].view.power_state);
+
+    ASSERT_EQ_INT(1000, (int)m.slots[0].last_valid_ms);
+    /* Unknown groups stay pollable so the first reading is still a real query. */
+    ASSERT_EQ_INT(0, octans_merge_hold_keyboard(&m, "dev:05ac:other"));
+}
+
+/* #239: a second receiver must not inherit activity or stale handle state. */
+static void test_keyboard_activity_window(void) {
+    octans_hid_info_t h[] = {
+        {.vid=0x05AC,.pid=0x024F,.usage_page=0xFF60,.usage=0x61,.input_len=33,.output_len=33,
+         .interface_num=3,.product=L"2.4G Wireless Receiver",.group_key="rx"},
+        {.vid=0x05AC,.pid=0x024F,.usage_page=1,.usage=6,.path=L"keyboard",.group_key="rx"},
+        {.vid=0x05AC,.pid=0x024F,.usage_page=0xFF59,.usage=0x61,.input_len=65,.output_len=65,
+         .interface_num=4,.group_key="rx"}
+    };
+    octans_kbd_activity_sync(h, 2, NULL);
+    ASSERT_TRUE(!octans_kbd_activity_quiet("rx", 5000));
+    octans_kbd_activity_sync(h, 3, NULL);
+    ASSERT_TRUE(octans_kbd_activity_quiet("rx", 5000));
+    octans_kbd_activity_note(octans_hotplug_path_key(L"another"), 5000);
+    ASSERT_TRUE(octans_kbd_activity_quiet("rx", 5000));
+    octans_kbd_activity_note(octans_hotplug_path_key(L"KEYBOARD"), 5000);
+    octans_kbd_activity_sync(h, 3, NULL);
+    ASSERT_TRUE(!octans_kbd_activity_quiet("rx", 34999));
+    ASSERT_TRUE(octans_kbd_activity_quiet("rx", 35000));
+    uint8_t added[3] = {1};
+    octans_kbd_activity_sync(h, 3, added);
+    ASSERT_TRUE(octans_kbd_activity_quiet("rx", 5100));
+    octans_kbd_activity_sync(NULL, 0, NULL);
+    ASSERT_TRUE(!octans_kbd_activity_quiet("rx", 6000));
 }
 
 static void test_poll_interval_config(void) {
@@ -14283,6 +14384,8 @@ int main(void) {
     test_eweadn_smart875();
     test_poll_interval_config();
     test_independent_polling();
+    test_write_wake_receiver_quiet();
+    test_keyboard_activity_window();
     test_leadjoy_xeno_pro();
     test_aula_l5_receiver();
     test_xiberia_f016();

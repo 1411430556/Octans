@@ -102,6 +102,7 @@ $engineSources = @(
     "engine\broad_scan.c",
     "engine\device_history.c",
     "engine\merge.c",
+    "engine\keyboard_activity.c",
     "engine\diag.c",
     "engine\engine.c"
 )
@@ -126,7 +127,7 @@ $uiSources = @(
     "ui\ui_api.cpp"
 )
 
-$backendLibs = @("-lhid", "-lsetupapi", "-lcfgmgr32", "-ladvapi32", "-lole32", "-luuid")
+$backendLibs = @("-lhid", "-lsetupapi", "-lcfgmgr32", "-ladvapi32", "-luser32", "-lole32", "-luuid")
 $uiLibs      = @("-ld2d1", "-ldwrite", "-ldwmapi", "-lshell32", "-luser32", "-lgdi32", "-lole32", "-ladvapi32", "-lwinmm", "-luuid")
 
 Write-Host "`n[1/7] Checking include/octans_ui_api.h C++ compatibility..."

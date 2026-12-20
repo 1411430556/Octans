@@ -12,6 +12,7 @@ extern "C" {
 #endif
 
 #define OCTANS_ASLEEP_KEEP_MS 300000ULL
+#define OCTANS_DEFER_QUIET 2  /* Idle receiver has consumed this polling interval. */
 
 typedef struct octans_device_slot {
     int in_use;
@@ -45,6 +46,9 @@ typedef struct octans_merge_state {
 
 /** A nonzero channel identifies a shared receiver slot or OMNI collection. */
 int octans_merge_deferred(const octans_merge_state_t *m, const char *group, unsigned channel);
+
+/* Keep the #239 keyboard slot for one idle scan without a new sample. */
+int octans_merge_hold_keyboard(octans_merge_state_t *m, const char *group);
 
 /** Initialize merge state. */
 void octans_merge_init(octans_merge_state_t *m);

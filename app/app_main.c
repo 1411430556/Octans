@@ -24,6 +24,7 @@
 #include "octans_ui_api.h"
 #include "capture.h"
 #include "../engine/diag.h"
+#include "../engine/keyboard_activity.h"
 #include "../core/hid_dev.h"
 #include "../engine/poll_schedule.h"
 
@@ -484,7 +485,14 @@ static LRESULT CALLBACK app_ctrl_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
     }
 
     switch (msg) {
+        case WM_INPUT:
+            octans_kbd_activity_input((HRAWINPUT)lp);
+            break; /* DefWindowProc handles foreground raw-input cleanup. */
+        case WM_INPUT_DEVICE_CHANGE:
+            octans_kbd_activity_forget_handle();
+            return 0;
         case WM_DEVICECHANGE:
+            octans_kbd_activity_forget_handle();
             if (octans_hid_paused()) return TRUE;
             if (wp == DBT_DEVICEARRIVAL ||
                 wp == DBT_DEVICEREMOVECOMPLETE ||
@@ -689,6 +697,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show) {
 
     if (g_app.ctrl_hwnd) {
         disable_window_ime_c(g_app.ctrl_hwnd);
+        octans_kbd_activity_attach(g_app.ctrl_hwnd);
         GUID hid_guid;
         HidD_GetHidGuid(&hid_guid);
         DEV_BROADCAST_DEVICEINTERFACE_W dbi;
@@ -740,6 +749,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE prev, PWSTR cmdline, int show) {
         g_app.dev_notify = NULL;
     }
     if (g_app.ctrl_hwnd) {
+        if (worker_joined) octans_kbd_activity_sync(NULL, 0, NULL);
         DestroyWindow(g_app.ctrl_hwnd);
         g_app.ctrl_hwnd = NULL;
     }

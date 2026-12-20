@@ -22,6 +22,7 @@
 #include "airpods.h"
 #include "../core/ble_adverts.h"
 #include "merge.h"
+#include "keyboard_activity.h"
 #include "prototable.h"
 #include "user_rules.h"
 #include "broad_scan.h"
@@ -1160,6 +1161,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
             added[i] = !topology_contains(eng, octans_history_view(group), signatures[i]);
         }
         mark_arrivals(eng, added);
+        octans_kbd_activity_sync(eng->ifaces, eng->iface_count, added);
         for (size_t i = 0; i < eng->iface_count; ++i) {
             if (!added[i]) continue;
             const octans_hid_info_t *h = eng->ifaces+i;
@@ -1198,6 +1200,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
     octans_proto_reading_t readings[64];
     size_t rcount = 0;
 
+    uint8_t quiet[OCTANS_MAX_HID_IFACES] = {0};
     int group_hit[OCTANS_MAX_HID_IFACES];
     memset(group_hit, 0, sizeof(group_hit));
     const uint64_t poll_now_ms = GetTickCount64();
@@ -1259,6 +1262,18 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                 if (!wcscmp(eng->sc900_sessions[k].path, info->path)) eng->sc900_sessions[k].seen = 1;
                 if (!wcscmp(eng->input_sessions[k].path, info->path)) eng->input_sessions[k].seen = 1;
             }
+            continue;
+        }
+        /* #239: skip the whole physical receiver before any saved rule,
+         * built-in or broad scan. Startup, actual insertion and manual
+         * refresh still get a live query, even after a missed first read. */
+        if (!manual && !is_initial_poll && !added[i] &&
+            octans_proto_is_write_wake_receiver(info) &&
+            octans_kbd_activity_quiet(info->group_key, poll_now_ms)) {
+            for (size_t k = 0; k < eng->iface_count; ++k)
+                if (!strcmp(info->group_key, eng->ifaces[k].group_key)) group_hit[k] = 1;
+            quiet[i] = 1;
+            POLL_TRACE(info->group_key, "POLL MI=%d skipped=wake_quiet_idle", info->interface_num);
             continue;
         }
         int rainy = octans_proto_rainy75_guard(info, eng->ifaces, eng->iface_count);
@@ -1771,6 +1786,8 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
             if (k == eng->iface_count) s->drop_when_missing = 1;
         }
     }
+    for (size_t i = 0; i < eng->iface_count; ++i)
+        if (quiet[i]) octans_merge_hold_keyboard(&eng->merge, eng->ifaces[i].group_key);
     octans_merge_apply(&eng->merge, readings, rcount, now_ms);
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         octans_device_slot_t *s = &eng->merge.slots[i];
@@ -1778,7 +1795,8 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
         if (poll_session && (s->in_use || (previous_slots & (1u << i))))
             observe_cache(s, s->in_use ? "after" : "removed", now_ms);
 #endif
-        if (s->in_use && !s->poll_deferred) s->poll_due_ms = now_ms + interval_for(eng, s->view.id);
+        if (s->in_use && (!s->poll_deferred || s->poll_deferred == OCTANS_DEFER_QUIET))
+            s->poll_due_ms = now_ms + interval_for(eng, s->view.id);
         if (s->in_use && s->poll_deferred && s->poll_due_ms <= now_ms && eng->incomplete)
             s->poll_due_ms = now_ms + OCTANS_MIN_POLL_INTERVAL_MS;
         s->poll_deferred = 0;
