@@ -13979,6 +13979,49 @@ static void test_oyrein_pong_zero(void) {
     ASSERT_TRUE(!octans_proto_parse_oyrein(sleeping, 65, &reading));
 }
 
+static void test_dareu_a3(void) {
+    octans_hid_info_t h = {.vid=0x260D,.pid=0x2038,.version=0x0100,.usage_page=0x008C,.usage=1,
+        .interface_num=3,.input_len=64,.output_len=64,.product=L"DAREU-A3"};
+    const proto_entry_t *p = unique_protocol_entry(&h);
+    ASSERT_TRUE(p && p->variant == VAR_INDEP_DAREU_A3);
+    if (!p) return;
+    h.usage_page = 0xFFAB; h.usage = 0;
+    ASSERT_TRUE(!octans_proto_matches_iface(p,&h));
+    h.usage_page = 0x008C; h.usage = 1; h.is_bluetooth = 1;
+    ASSERT_TRUE(!octans_proto_matches_iface(p,&h));
+    h.is_bluetooth = 0; h.is_system_exclusive = 1;
+    ASSERT_TRUE(!octans_proto_matches_iface(p,&h));
+    h.is_system_exclusive = 0; h.pid = 0x2039;
+    ASSERT_TRUE(!octans_proto_matches_iface(p,&h));
+    h.pid = 0x2038; h.output_len = 65;
+    ASSERT_TRUE(!octans_proto_matches_iface(p,&h));
+    uint8_t req[64];
+    octans_proto_build_dareu_a3(req);
+    uint16_t crc = 0xFFFF;
+    for (int i=0; i<62; ++i) {
+        crc ^= req[i];
+        for (int j=0; j<8; ++j) crc = (uint16_t)((crc>>1) ^ ((crc&1) ? 0x8005 : 0));
+    }
+    ASSERT_TRUE(req[0]==2 && req[1]==0x12 && req[2]==1 && crc==(req[62]<<8|req[63]));
+    octans_proto_reading_t r = {0};
+    ASSERT_TRUE(!octans_proto_parse_dareu_a3(req,64,&r));
+    uint8_t b[64] = {2,0x12,1,0,75};
+    ASSERT_TRUE(octans_proto_parse_dareu_a3(b,64,&r) && r.valid && r.battery_percent == 75);
+    b[4] = 0xBC;
+    ASSERT_TRUE(octans_proto_parse_dareu_a3(b,64,&r) && r.power_state == OCTANS_PWR_CHARGING &&
+                r.battery_percent == -1);
+    b[4] = 0xFF;
+    ASSERT_TRUE(!octans_proto_parse_dareu_a3(b,64,&r));
+    b[4] = 101;
+    ASSERT_TRUE(!octans_proto_parse_dareu_a3(b,64,&r));
+    b[4] = 1; b[3] = 2;
+    ASSERT_TRUE(!octans_proto_parse_dareu_a3(b,64,&r));
+    b[3] = 0;
+    ASSERT_TRUE(!octans_proto_parse_dareu_a3(b,5,&r));
+    uint8_t dfu[64] = {0xAB,0x47,0x4D,0x8A,0x11,3,2,0x21};
+    ASSERT_TRUE(!octans_proto_parse_dareu_a3(dfu,64,&r));
+}
+
 static void test_pro_x2(void) {
     octans_hid_info_t h = {.vid=0x046D,.pid=0x0AF7,.version=0x0100,.usage_page=0xFFA0,.usage=1,
         .interface_num=3,.input_len=64,.output_len=64,.product=L"PRO X 2 LIGHTSPEED"};
@@ -14555,6 +14598,7 @@ int main(void) {
     test_darmoshark_ff30();
     test_rainy75_bus_merge();
     test_oyrein_pong_zero();
+    test_dareu_a3();
     test_pro_x2();
     test_atk_model_identity();
     test_atk_scyrox_receivers();

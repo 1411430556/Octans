@@ -270,7 +270,8 @@ typedef enum octans_proto_variant {
     VAR_INDEP_ZG4,
     VAR_RAZER_MABEL,
     VAR_SINO_LUNAFURY,
-    VAR_INDEP_LOGI_PRO_X2
+    VAR_INDEP_LOGI_PRO_X2,
+    VAR_INDEP_DAREU_A3
 } octans_proto_variant_t;
 
 enum {
@@ -3161,6 +3162,10 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("Logitech", "PRO X 2 LIGHTSPEED", 0x046D, 0x0AF7, 0xFFA0, 0x0001, 3,
      OCTANS_DEV_HEADSET, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_LOGI_PRO_X2,
      TX_OUTPUT_INTR, 0x51, 64, 0x51, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),
+    /* #241: the separate FFAB collection is for the updater. */
+    OCTANS_PROTO("DAREU", "DAREU-A3", 0x260D, 0x2038, 0x008C, 0x0001, 3,
+     OCTANS_DEV_HEADSET, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_DAREU_A3,
+     TX_OUTPUT_INTR, 0x02, 64, 0x02, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),
 };
 
 const size_t g_protocols_count = sizeof(g_protocols) / sizeof(g_protocols[0]);

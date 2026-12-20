@@ -77,6 +77,24 @@ int octans_proto_parse_razer90(const uint8_t *buf,
 
 /* #229 ZHub 1.0.31 app.so 1059944/1059b7a: single EE fragment,
  * FE property read. Only request battery (07), never SET or query the dock. */
+/* #241. DAREU-Audio 1.2.1 HeadsetController::GetBattery. The request is
+ * constant, including the big-endian checksum of the first 62 bytes. */
+void octans_proto_build_dareu_a3(uint8_t req[64]) {
+    memset(req, 0, 64);
+    req[0] = 2; req[1] = 0x12; req[2] = 1;
+    req[62] = 0x71; req[63] = 0x12;
+}
+
+int octans_proto_parse_dareu_a3(const uint8_t *b, size_t len, octans_proto_reading_t *out) {
+    if (!b || !out || len != 64 || b[0] != 2 || b[1] != 0x12 || b[2] != 1 || b[3]) return 0;
+    /* Zero is a transient empty response. FF is unknown, BC means charging only. */
+    if (!b[4] || (b[4] > 100 && b[4] != 0xBC)) return 0;
+    out->battery_percent = b[4] == 0xBC ? -1 : (int8_t)b[4];
+    out->power_state = b[4] == 0xBC ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
+    out->valid = 1;
+    return 1;
+}
+
 /* #240. On rev 0100 the feature list places 0104 (SOC) at index 4 behind
  * bridge 3. Request only GetSOC, using software ID 1 rather than G HUB's B. */
 void octans_proto_build_pro_x2(uint8_t req[64]) {
@@ -6803,6 +6821,12 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     uint16_t u   = octans_dec16(e->usage, 4u);
     if (vid != 0xFFFFu && vid != info->vid) return 0;
     if (pid != 0xFFFFu && pid != info->pid) return 0;
+    if (info->vid == 0x260D && info->pid == 0x2038)
+        return e->variant == VAR_INDEP_DAREU_A3 && info->interface_num == 3 &&
+               !info->is_system_exclusive && !info->is_bluetooth && !info->open_error &&
+               info->usage_page == 0x008C && info->usage == 1 && !info->feature_len &&
+               info->input_len == 64 && info->output_len == 64 &&
+               !_wcsicmp(info->product, L"DAREU-A3");
     if (info->vid == 0x046Du && info->pid == 0x0AF7u)
         return e->variant == VAR_INDEP_LOGI_PRO_X2 && info->version == 0x0100 &&
                info->interface_num == 3 && info->usage_page == 0xFFA0 && info->usage == 1 &&
@@ -9531,6 +9555,11 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                 }
             }
         }
+    } else if (var == VAR_INDEP_DAREU_A3 && dev.can_read &&
+               dev.input_len == 64 && dev.output_len == 64) {
+        octans_proto_build_dareu_a3(req);
+        ok = hid_query_tx_ctx(&dev, 3, req, 64, 2, 120, -64, wrap_plain_parse,
+                              (void *)octans_proto_parse_dareu_a3, out);
     } else if (var == VAR_INDEP_LOGI_PRO_X2 && dev.can_read &&
                dev.input_len == 64 && dev.output_len == 64) {
         octans_proto_build_pro_x2(req);
@@ -12025,7 +12054,8 @@ int octans_proto_query_iface_cached(const proto_entry_t *e,
     if (e->variant == VAR_KB_TOGAR_T9 && !octans_proto_matches_iface(e, info)) return 0;
     if (e->variant == VAR_KB_SEMICO_AA55 && !is_semico_aa55_iface(info)) return 0;
     /* User rules and discovery may bypass the normal table lookup. */
-    if ((e->variant == VAR_INDEP_LOGI_PRO_X2 || (info->vid == 0x046D && info->pid == 0x0AF7) ||
+    if ((e->variant == VAR_INDEP_DAREU_A3 || (info->vid == 0x260D && info->pid == 0x2038) ||
+         e->variant == VAR_INDEP_LOGI_PRO_X2 || (info->vid == 0x046D && info->pid == 0x0AF7) ||
          e->variant == VAR_INDEP_ZG4 || e->variant == VAR_RAZER_MABEL ||
          (info->vid == 0x3654u && info->pid == 0x5055u) ||
          (info->vid == 0x1532u && info->pid == 0x053Cu) ||

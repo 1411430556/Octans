@@ -32,6 +32,8 @@ int octans_proto_parse_razer90_tx(const uint8_t *buf,
                                   uint8_t expected_tx,
                                   uint8_t *out_status,
                                   uint8_t *out_val);
+void octans_proto_build_dareu_a3(uint8_t req[64]);
+int octans_proto_parse_dareu_a3(const uint8_t *b, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_pro_x2(uint8_t req[64]);
 int octans_proto_parse_pro_x2(const uint8_t *b, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_zg4(uint8_t seq, uint8_t req[64]);
