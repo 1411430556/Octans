@@ -8585,6 +8585,16 @@ static void test_eweadn_s9(void) {
 
     octans_proto_reading_t r;
     octans_reading_init(&r);
+    /* Preserve the reported 98/97/95 values on both S9 receiver paths. */
+    const uint8_t levels[] = {98, 97, 95};
+    for (size_t i = 0; i < sizeof(levels); ++i) {
+        ASSERT_TRUE(octans_proto_decode_eweadn_s9_power(levels[i], &r));
+        ASSERT_EQ_INT(levels[i], r.battery_percent);
+        uint8_t status[32] = {0x30, [13]=levels[i]};
+        octans_reading_init(&r);
+        ASSERT_TRUE(octans_proto_parse_eweadn(status, sizeof(status), &r, NULL));
+        ASSERT_EQ_INT(levels[i], r.battery_percent);
+    }
     ASSERT_EQ_INT(1, octans_proto_decode_eweadn_s9_power(64u, &r));
     ASSERT_EQ_INT(64, r.battery_percent);
     ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
