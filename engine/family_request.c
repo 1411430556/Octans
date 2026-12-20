@@ -3574,7 +3574,9 @@ static int parse_lenovo_m6x_pro(const uint8_t *buf, size_t len, int is_8k, octan
         state = buf[19];
     }
     if (pct > 100u || state > 2u) return 0;
-    out->battery_percent = (int8_t)((state == 2u) ? 100u : pct);
+    /* Legion Edge V1050 (5E23BF/4EF068) displays the Feature percentage
+     * independently of its charging icon. The 8K uses a different report. */
+    out->battery_percent = (int8_t)((is_8k && state == 2u) ? 100u : pct);
     out->power_state = (state == 2u) ? OCTANS_PWR_FULL
                      : ((state == 1u) ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING);
     out->valid = 1;

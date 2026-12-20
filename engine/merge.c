@@ -551,6 +551,13 @@ static int debounce_razer(octans_device_slot_t *s, uint64_t now) {
     return age < 45000ULL;
 }
 
+/* Allow a single missed default poll on the M6X Pro Feature receivers.
+ * An explicit loss of the radio link still takes effect immediately. */
+static int debounce_legion_feature(const octans_device_slot_t *s, uint64_t now) {
+    return s->view.vid == 0x17EFu && (s->view.pid == 0x61B7u || s->view.pid == 0x61B8u) &&
+           s->view.conn == OCTANS_CONN_DONGLE_24G && now - s->last_valid_ms < 30000ULL;
+}
+
 static int debounce_darmoshark_telink(const octans_device_slot_t *s, uint64_t now) {
     /* #188: the shared FF30 receiver can miss Feature 0x51 while active;
      * debounce single missed 15s polls without masking explicit connect==0 sleep. */
@@ -890,6 +897,7 @@ static void apply_readings(octans_merge_state_t *m,
                 if (!(m->slots[i].view.vid == 0x24AEu &&
                       (now_ms - m->slots[i].last_valid_ms) < 120000ULL) &&
                     !debounce_razer(&m->slots[i], now_ms) &&
+                    !debounce_legion_feature(&m->slots[i], now_ms) &&
                     !debounce_darmoshark_telink(&m->slots[i], now_ms)) {
                     m->slots[i].view.power_state = OCTANS_PWR_SLEEPING;
                 }

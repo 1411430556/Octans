@@ -7585,6 +7585,41 @@ static void test_r98_generic_protocol_exclusion(void) {
     ASSERT_EQ_INT(0, octans_proto_skip_generic(0x2516u, 0x0167u));
 }
 
+static void test_legion_m6x_pro_misses(void) {
+    const uint16_t ids[] = {0x61B7, 0x61B8, 0x61E0, 0x61DE};
+    for (size_t i = 0; i < sizeof(ids)/sizeof(ids[0]); ++i) {
+        octans_merge_state_t ms;
+        octans_merge_init(&ms);
+        octans_proto_reading_t r;
+        octans_reading_init(&r);
+        r.vid = 0x17EF; r.pid = ids[i];
+        r.conn = OCTANS_CONN_DONGLE_24G; r.kind = OCTANS_DEV_MOUSE;
+        strcpy(r.stable_id, "legion");
+        r.valid = 1; r.battery_percent = 88; r.power_state = OCTANS_PWR_DISCHARGING;
+        octans_device_view_t v;
+        octans_merge_apply(&ms, &r, 1, 1000);
+        octans_merge_apply(&ms, NULL, 0, 16000);
+        ASSERT_EQ_INT(1, octans_merge_export(&ms, &v, 1));
+        ASSERT_EQ_INT(i < 2 ? OCTANS_PWR_DISCHARGING : OCTANS_PWR_SLEEPING, v.power_state);
+        ASSERT_TRUE(v.updated_ms == 1000 && v.battery_percent == 88);
+        octans_merge_apply(&ms, NULL, 0, 31000);
+        ASSERT_EQ_INT(1, octans_merge_export(&ms, &v, 1));
+        ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, v.power_state);
+        r.battery_percent = 89; r.power_state = OCTANS_PWR_CHARGING;
+        octans_merge_apply(&ms, &r, 1, 46000);
+        ASSERT_EQ_INT(1, octans_merge_export(&ms, &v, 1));
+        ASSERT_TRUE(v.battery_percent == 89 && v.power_state == OCTANS_PWR_CHARGING);
+        r.valid = 0; r.asleep = 1;
+        octans_merge_apply(&ms, &r, 1, 61000);
+        ASSERT_EQ_INT(1, octans_merge_export(&ms, &v, 1));
+        ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, v.power_state);
+        r.offline = 1; r.asleep = 0;
+        octans_merge_apply(&ms, &r, 1, 62000);
+        ASSERT_EQ_INT(1, octans_merge_export(&ms, &v, 1));
+        ASSERT_EQ_INT(OCTANS_PWR_OFFLINE, v.power_state);
+    }
+}
+
 static void test_lenovo_m6x_pro_receivers(void) {
     octans_hid_info_t info = {0};
     info.vid = 0x17EFu;
@@ -7630,6 +7665,14 @@ static void test_lenovo_m6x_pro_receivers(void) {
     ASSERT_TRUE(octans_proto_parse_indep(rep, sizeof(rep), VAR_INDEP_LENOVO_M6X_PRO, &r));
     ASSERT_EQ_INT(42, r.battery_percent);
     ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    /* Legion Edge draws the full icon separately from the reported number. */
+    rep[18] = 88; rep[19] = 2;
+    ASSERT_TRUE(octans_proto_parse_indep(rep, sizeof(rep), VAR_INDEP_LENOVO_M6X_PRO, &r));
+    ASSERT_EQ_INT(88, r.battery_percent);
+    rep[18] = 100;
+    ASSERT_TRUE(octans_proto_parse_indep(rep, sizeof(rep), VAR_INDEP_LENOVO_M6X_PRO, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
     octans_reading_init(&r);
     rep[21] = 0;
     ASSERT_TRUE(octans_proto_parse_indep(rep, sizeof(rep), VAR_INDEP_LENOVO_M6X_PRO, &r));
@@ -14355,6 +14398,7 @@ int main(void) {
     test_vgn_f1_v2_se_poll_and_merge();
     test_vgn_f1_v2_se_duplicate_display_labels();
     test_r98_generic_protocol_exclusion();
+    test_legion_m6x_pro_misses();
     test_lenovo_m6x_pro_receivers();
     test_ikf_v11_pro_2_feature_battery();
     test_eweadn_s9();
