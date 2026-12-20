@@ -51,6 +51,7 @@ typedef struct {
     wchar_t path[512];
     octans_hid_dev_t dev;
     octans_proto_reading_t latest;
+    uint64_t puck_sample_ms;
     int initialized;
     int seen;
 } octans_input_session_t;
@@ -1437,7 +1438,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                 /* Never retain the HID handle or queue high-rate stick events. */
                 octans_input_session_t *slot = find_persistent_session(eng, info->path);
                 if (slot) ok = octans_proto_poll_puck(&g_protocols[p], info, eng->cfg.passive_listen_ms,
-                                                      &slot->latest, &r);
+                                                      &slot->latest, &slot->puck_sample_ms, &r);
                 else ok = octans_proto_query_iface_ex(&g_protocols[p], info, eng->ifaces, eng->iface_count,
                                                        eng->cfg.passive_listen_ms, eng->cfg.debug_log, &r);
             } else if ((g_protocols[p].variant == VAR_ATK_PHANTOM_8K ||

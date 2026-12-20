@@ -7611,6 +7611,22 @@ static void test_r98_generic_protocol_exclusion(void) {
     ASSERT_EQ_INT(0, octans_proto_skip_generic(0x2516u, 0x0167u));
 }
 
+static void test_cached_sample_age(void) {
+    octans_merge_state_t m;
+    octans_merge_init(&m);
+    octans_proto_reading_t r = {.kind=OCTANS_DEV_GAMEPAD, .conn=OCTANS_CONN_DONGLE_24G,
+        .vid=0x28DE, .pid=0x1304, .valid=1, .battery_percent=73,
+        .power_state=OCTANS_PWR_CHARGING, .stable_id="puck"};
+    octans_merge_apply(&m,&r,1,1000);
+    r.cached_reading = 1;
+    octans_merge_apply(&m,&r,1,31000);
+    octans_merge_apply(&m,&r,1,1000+OCTANS_ASLEEP_KEEP_MS);
+    ASSERT_TRUE(m.slots[0].in_use && m.slots[0].view.cached_reading);
+    ASSERT_TRUE(m.slots[0].last_valid_ms == 1000 && m.slots[0].view.updated_ms == 1000);
+    octans_merge_apply(&m,NULL,0,1001+OCTANS_ASLEEP_KEEP_MS);
+    ASSERT_TRUE(!m.slots[0].in_use);
+}
+
 static void test_legion_m6x_pro_misses(void) {
     const uint16_t ids[] = {0x61B7, 0x61B8, 0x61E0, 0x61DE};
     for (size_t i = 0; i < sizeof(ids)/sizeof(ids[0]); ++i) {
@@ -14658,6 +14674,7 @@ int main(void) {
     test_vgn_f1_v2_se_poll_and_merge();
     test_vgn_f1_v2_se_duplicate_display_labels();
     test_r98_generic_protocol_exclusion();
+    test_cached_sample_age();
     test_legion_m6x_pro_misses();
     test_lenovo_m6x_pro_receivers();
     test_ikf_v11_pro_2_feature_battery();

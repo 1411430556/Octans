@@ -734,7 +734,8 @@ static void apply_readings(octans_merge_state_t *m,
         if (r->valid) {
             updated_this_tick[idx] = 1;
             best_prio_this_tick[idx] = prio;
-            if (r->kind != OCTANS_DEV_MOUSE || (!r->cached_reading && r->battery_percent >= 0))
+            /* Cached activity can keep a card visible but cannot renew its sample. */
+            if (!r->cached_reading && (r->kind != OCTANS_DEV_MOUSE || r->battery_percent >= 0))
                 s->last_valid_ms = now_ms;
             s->missed_basilisk = 0;
             if (!r->cached_reading) s->missed_legion = 0;
@@ -811,9 +812,8 @@ static void apply_readings(octans_merge_state_t *m,
                 s->view.is_low_battery = r->battery_percent <= 10;
                 s->view.is_estimated = 0;
                 s->view.voltage_mv = 0;
-                s->last_valid_ms = now_ms;
                 s->view.cached_reading = r->cached_reading;
-                if (!r->cached_reading) s->view.updated_ms = now_ms;
+                if (!r->cached_reading) s->last_valid_ms = s->view.updated_ms = now_ms;
             } else if ((now_ms - s->last_valid_ms) > OCTANS_ASLEEP_KEEP_MS) {
                 s->view.battery_percent = -1;
                 s->view.is_low_battery = 0;

@@ -237,7 +237,7 @@ int octans_proto_poll_bytech_w8k(const proto_entry_t *e,
 int octans_proto_wob_event(const uint8_t *buf, size_t n, octans_proto_reading_t *out);
 int octans_proto_poll_puck(const proto_entry_t *e, const octans_hid_info_t *info,
                            uint32_t listen_ms, octans_proto_reading_t *latest,
-                           octans_proto_reading_t *out);
+                           uint64_t *sample_ms, octans_proto_reading_t *out);
 int octans_proto_poll_wob(const proto_entry_t *e, const octans_hid_info_t *info,
                           octans_hid_dev_t *dev, octans_proto_reading_t *out);
 int octans_proto_poll_by_fa09(const proto_entry_t *e,

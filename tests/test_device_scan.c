@@ -156,7 +156,8 @@ int __wrap_octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *b, size_t cap, 
         if (puck_packet < 0 || puck_index > (puck_packet == 3 ? 2 : 0)) return -1;
         int frame = puck_packet == 3 ? puck_index : puck_packet;
         ++puck_index;
-        memcpy(b, puck_data[frame], 54);
+        memcpy(b, puck_data[frame == 4 ? 2 : frame], 54);
+        if (frame == 4) { b[1] = 2; b[2] = 72; }
         return 54;
     }
     if (dev->input_len == 19) {
@@ -812,6 +813,45 @@ static void test_vt7s_delayed_status(void) {
     devices[0] = original;
 }
 
+/* Age the sample instead of waiting five minutes. These paths use the
+ * same real 42/43 frames and HID mocks as the full engine replay below. */
+static void test_puck_expiry(const octans_hid_info_t *info) {
+    const proto_entry_t *entry = NULL;
+    for (size_t i=0; i<g_protocols_count; ++i)
+        if (g_protocols[i].variant == VAR_INDEP_STEAM_2025 &&
+            octans_proto_matches_iface(&g_protocols[i],info)) entry = &g_protocols[i];
+    CHECK(entry != NULL);
+    if (!entry) return;
+    octans_proto_reading_t cache = {0}, out;
+    uint64_t stamp = 0;
+    puck_packet=2; puck_index=0;
+    CHECK(octans_proto_poll_puck(entry,info,250,&cache,&stamp,&out));
+    CHECK(cache.valid && out.battery_percent==95 && !out.cached_reading);
+    stamp -= 30000;
+    uint64_t sample = stamp;
+    puck_packet=puck_index=0;
+    CHECK(octans_proto_poll_puck(entry,info,250,&cache,&stamp,&out));
+    CHECK(out.cached_reading && stamp==sample && out.battery_percent==95);
+    stamp = GetTickCount64() - OCTANS_ASLEEP_KEEP_MS - 1;
+    puck_index=0;
+    CHECK(!octans_proto_poll_puck(entry,info,250,&cache,&stamp,&out));
+    CHECK(!cache.valid && !out.valid && out.battery_percent < 0);
+    /* A charging report before power-off must not leak into the next wake. */
+    puck_packet=4; puck_index=0;
+    CHECK(octans_proto_poll_puck(entry,info,250,&cache,&stamp,&out));
+    CHECK(out.power_state == OCTANS_PWR_CHARGING && out.battery_percent == 72);
+    stamp = GetTickCount64() - 7200000ULL;
+    puck_packet=1; puck_index=0;
+    CHECK(!octans_proto_poll_puck(entry,info,250,&cache,&stamp,&out));
+    puck_packet=puck_index=0;
+    CHECK(!octans_proto_poll_puck(entry,info,250,&cache,&stamp,&out));
+    CHECK(!cache.valid && !out.valid && out.battery_percent < 0 &&
+          out.power_state != OCTANS_PWR_CHARGING);
+    puck_packet=2; puck_index=0;
+    CHECK(octans_proto_poll_puck(entry,info,250,&cache,&stamp,&out));
+    CHECK(!out.cached_reading && out.battery_percent==95 && out.power_state==OCTANS_PWR_DISCHARGING);
+}
+
 static void test_puck_activity(void) {
     octans_hid_info_t old = devices[0];
     present = replay = 1;
@@ -820,6 +860,7 @@ static void test_puck_activity(void) {
         .group_key="puck",.path=L"puck",.product=L"Steam Controller Puck"};
     octans_engine_t *eng = octans_engine_create(NULL);
     octans_device_view_t v;
+    test_puck_expiry(&devices[0]);
     opens = closes = puck_index = puck_packet = 0;
     CHECK(!octans_engine_poll(eng,1) && !octans_engine_get_devices(eng,&v,1));
     puck_packet=3; puck_index=0;
