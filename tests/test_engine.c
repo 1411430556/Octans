@@ -7643,6 +7643,30 @@ static void test_legion_m6x_pro_misses(void) {
         octans_merge_apply(&ms, &r, 1, 62000);
         ASSERT_EQ_INT(1, octans_merge_export(&ms, &v, 1));
         ASSERT_EQ_INT(OCTANS_PWR_OFFLINE, v.power_state);
+        if (i >= 2) continue;
+        octans_merge_apply(&ms, NULL, 0, 92100);
+        ASSERT_EQ_INT(1, octans_merge_export(&ms, &v, 1));
+        ASSERT_EQ_INT(OCTANS_PWR_OFFLINE, v.power_state);
+        r.valid = 1; r.offline = 0;
+        octans_merge_apply(&ms, &r, 1, 100000);
+        octans_merge_apply(&ms, NULL, 0, 130100);
+        ASSERT_EQ_INT(1, octans_merge_export(&ms, &v, 1));
+        ASSERT_TRUE(v.power_state == OCTANS_PWR_CHARGING && v.updated_ms == 100000);
+        octans_merge_apply(&ms, NULL, 0, 160200);
+        ASSERT_EQ_INT(1, octans_merge_export(&ms, &v, 1));
+        ASSERT_EQ_INT(OCTANS_PWR_SLEEPING, v.power_state);
+        /* A fresh reading rearms one miss. An explicit disconnect wins immediately. */
+        octans_merge_apply(&ms, &r, 1, 190000);
+        octans_merge_apply(&ms, NULL, 0, 220100);
+        ASSERT_EQ_INT(1, octans_merge_export(&ms, &v, 1));
+        ASSERT_EQ_INT(OCTANS_PWR_CHARGING, v.power_state);
+        r.valid = 0; r.offline = 1;
+        octans_merge_apply(&ms, &r, 1, 221000);
+        octans_merge_apply(&ms, NULL, 0, 251100);
+        ASSERT_EQ_INT(1, octans_merge_export(&ms, &v, 1));
+        ASSERT_EQ_INT(OCTANS_PWR_OFFLINE, v.power_state);
+        octans_merge_apply(&ms, NULL, 0, 190001 + OCTANS_ASLEEP_KEEP_MS);
+        ASSERT_EQ_INT(0, octans_merge_export(&ms, &v, 1));
     }
 }
 

@@ -20,6 +20,7 @@ typedef struct octans_device_slot {
     int has_vendor_identity;
     int missed_basilisk;
     int poll_deferred;
+    int missed_legion;
     uint64_t poll_due_ms;
     /* A single card may represent both the receiver and charging cable. */
     char poll_group[2][64];

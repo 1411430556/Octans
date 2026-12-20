@@ -551,11 +551,15 @@ static int debounce_razer(octans_device_slot_t *s, uint64_t now) {
     return age < 45000ULL;
 }
 
-/* Allow a single missed default poll on the M6X Pro Feature receivers.
- * An explicit loss of the radio link still takes effect immediately. */
-static int debounce_legion_feature(const octans_device_slot_t *s, uint64_t now) {
-    return s->view.vid == 0x17EFu && (s->view.pid == 0x61B7u || s->view.pid == 0x61B8u) &&
-           s->view.conn == OCTANS_CONN_DONGLE_24G && now - s->last_valid_ms < 30000ULL;
+/* Tolerate one silent 15s or 30s poll, including scheduling jitter.
+ * A second miss at 15s must still take effect within the same time window. */
+static int debounce_legion_feature(octans_device_slot_t *s, uint64_t now) {
+    if (s->view.vid != 0x17EFu || (s->view.pid != 0x61B7u && s->view.pid != 0x61B8u) ||
+        s->view.conn != OCTANS_CONN_DONGLE_24G || !s->last_valid_ms) return 0;
+    if (s->view.power_state == OCTANS_PWR_OFFLINE) return 1;
+    if (s->missed_legion || now - s->last_valid_ms >= 45000ULL) return 0;
+    s->missed_legion = 1;
+    return 1;
 }
 
 static int debounce_darmoshark_telink(const octans_device_slot_t *s, uint64_t now) {
@@ -733,6 +737,7 @@ static void apply_readings(octans_merge_state_t *m,
             if (r->kind != OCTANS_DEV_MOUSE || (!r->cached_reading && r->battery_percent >= 0))
                 s->last_valid_ms = now_ms;
             s->missed_basilisk = 0;
+            if (!r->cached_reading) s->missed_legion = 0;
             s->drop_when_missing = r->drop_when_missing;
             if (r->stable_id[0]) {
                 strncpy(s->last_stable_id, r->stable_id, sizeof(s->last_stable_id) - 1);
