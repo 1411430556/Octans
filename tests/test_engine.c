@@ -13979,6 +13979,44 @@ static void test_oyrein_pong_zero(void) {
     ASSERT_TRUE(!octans_proto_parse_oyrein(sleeping, 65, &reading));
 }
 
+static void test_pro_x2(void) {
+    octans_hid_info_t h = {.vid=0x046D,.pid=0x0AF7,.version=0x0100,.usage_page=0xFFA0,.usage=1,
+        .interface_num=3,.input_len=64,.output_len=64,.product=L"PRO X 2 LIGHTSPEED"};
+    const proto_entry_t *p = unique_protocol_entry(&h);
+    ASSERT_TRUE(p && p->variant == VAR_INDEP_LOGI_PRO_X2);
+    if (!p) return;
+    h.usage_page = 0xFF13;
+    ASSERT_TRUE(!octans_proto_matches_iface(p,&h));
+    h.usage_page = 0xFFA0; h.is_system_exclusive = 1;
+    ASSERT_TRUE(!octans_proto_matches_iface(p,&h));
+    h.is_system_exclusive = 0; h.pid = 0x0ACB;
+    ASSERT_TRUE(!octans_proto_matches_iface(p,&h));
+    h.pid = 0x0AF7; h.version++;
+    ASSERT_TRUE(!octans_proto_matches_iface(p,&h));
+    uint8_t req[64], expected[64] = {0x51,8,0,3,0x11,0,3,0,4,1};
+    octans_proto_build_pro_x2(req);
+    ASSERT_TRUE(!memcmp(req,expected,64));
+    octans_proto_reading_t r = {0};
+    uint8_t b[64] = {0x51,11,0,3,0x10,0,6,0,4,11,91,91};
+    ASSERT_TRUE(octans_proto_parse_pro_x2(b,64,&r) && r.battery_percent == 91 &&
+                r.power_state == OCTANS_PWR_DISCHARGING);
+    b[9] = 0; b[10] = b[11] = 92; b[12] = 2;
+    ASSERT_TRUE(octans_proto_parse_pro_x2(b,64,&r) && r.battery_percent == 92 &&
+                r.power_state == OCTANS_PWR_CHARGING);
+    b[12] = 0;
+    ASSERT_TRUE(octans_proto_parse_pro_x2(b,64,&r) && r.power_state == OCTANS_PWR_DISCHARGING);
+    b[9] = 1;
+    ASSERT_TRUE(octans_proto_parse_pro_x2(b,64,&r));
+    ASSERT_TRUE(!octans_proto_parse_pro_x2(b,13,&r));
+    ASSERT_TRUE(!octans_proto_parse_pro_x2(req,64,&r));
+    b[10] = 255;
+    ASSERT_TRUE(!octans_proto_parse_pro_x2(b,64,&r));
+    b[10] = 92; b[8] = 5;
+    ASSERT_TRUE(!octans_proto_parse_pro_x2(b,64,&r));
+    b[8] = 4; b[12] = 4;
+    ASSERT_TRUE(!octans_proto_parse_pro_x2(b,64,&r));
+}
+
 static void test_atk_model_identity(void) {
     uint8_t compx[17] = {8,0x10,0,0,0,0,1,21};
     compx[16] = octans_crc_compx(compx);
@@ -14517,6 +14555,7 @@ int main(void) {
     test_darmoshark_ff30();
     test_rainy75_bus_merge();
     test_oyrein_pong_zero();
+    test_pro_x2();
     test_atk_model_identity();
     test_atk_scyrox_receivers();
     test_falcon_3_receiver();

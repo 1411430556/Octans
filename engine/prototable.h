@@ -269,7 +269,8 @@ typedef enum octans_proto_variant {
     VAR_INDEP_ROSE_FIRST_ANGEL,
     VAR_INDEP_ZG4,
     VAR_RAZER_MABEL,
-    VAR_SINO_LUNAFURY
+    VAR_SINO_LUNAFURY,
+    VAR_INDEP_LOGI_PRO_X2
 } octans_proto_variant_t;
 
 enum {
@@ -3156,6 +3157,10 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("Leadjoy", "Leadjoy Guangjian Plus", 0x4131, 0x3519, 0xFF80, 0x0001, 4,
      OCTANS_DEV_GAMEPAD, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_LEADJOY_XENO,
      TX_OUTPUT_INTR, 0x00, 65, 0x00, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),
+    /* #240: Centurion bridge, not the FF13 audio control collection. */
+    OCTANS_PROTO("Logitech", "PRO X 2 LIGHTSPEED", 0x046D, 0x0AF7, 0xFFA0, 0x0001, 3,
+     OCTANS_DEV_HEADSET, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_LOGI_PRO_X2,
+     TX_OUTPUT_INTR, 0x51, 64, 0x51, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),
 };
 
 const size_t g_protocols_count = sizeof(g_protocols) / sizeof(g_protocols[0]);

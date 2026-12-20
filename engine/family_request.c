@@ -77,6 +77,25 @@ int octans_proto_parse_razer90(const uint8_t *buf,
 
 /* #229 ZHub 1.0.31 app.so 1059944/1059b7a: single EE fragment,
  * FE property read. Only request battery (07), never SET or query the dock. */
+/* #240. On rev 0100 the feature list places 0104 (SOC) at index 4 behind
+ * bridge 3. Request only GetSOC, using software ID 1 rather than G HUB's B. */
+void octans_proto_build_pro_x2(uint8_t req[64]) {
+    static const uint8_t get_soc[] = {0x51,8,0,3,0x11,0,3,0,4,1};
+    memset(req, 0, 64);
+    memcpy(req, get_soc, sizeof(get_soc));
+}
+
+int octans_proto_parse_pro_x2(const uint8_t *b, size_t len, octans_proto_reading_t *out) {
+    static const uint8_t header[] = {0x51,0x0B,0,3,0x10,0,6,0,4};
+    if (!b || !out || len != 64 || memcmp(b, header, sizeof(header)) ||
+        (b[9] != 1 && b[9] != 0 && b[9] != 0x0B) || b[10] > 100 || b[12] > 3) return 0;
+    out->battery_percent = (int8_t)b[10];
+    out->power_state = b[12] == 0 ? OCTANS_PWR_DISCHARGING :
+                       b[12] == 3 ? OCTANS_PWR_FULL : OCTANS_PWR_CHARGING;
+    out->valid = 1;
+    return 1;
+}
+
 void octans_proto_build_zg4(uint8_t seq, uint8_t req[64]) {
     const uint8_t packet[] = {0xCD,0xEE,0x80,0,6,0,0xFF,seq,2,0xFE,7,0xAA};
     memset(req, 0, 64);
@@ -6784,6 +6803,12 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     uint16_t u   = octans_dec16(e->usage, 4u);
     if (vid != 0xFFFFu && vid != info->vid) return 0;
     if (pid != 0xFFFFu && pid != info->pid) return 0;
+    if (info->vid == 0x046Du && info->pid == 0x0AF7u)
+        return e->variant == VAR_INDEP_LOGI_PRO_X2 && info->version == 0x0100 &&
+               info->interface_num == 3 && info->usage_page == 0xFFA0 && info->usage == 1 &&
+               info->input_len == 64 && info->output_len == 64 && !info->feature_len &&
+               !info->is_system_exclusive && !info->is_bluetooth && !info->open_error &&
+               !_wcsicmp(info->product, L"PRO X 2 LIGHTSPEED");
     if (info->vid == 0x3654u && info->pid == 0x5055u)
         return e->variant == VAR_INDEP_ZG4 && info->interface_num == 4 &&
                !info->is_bluetooth && !info->is_system_exclusive && !info->feature_len &&
@@ -9506,6 +9531,11 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                 }
             }
         }
+    } else if (var == VAR_INDEP_LOGI_PRO_X2 && dev.can_read &&
+               dev.input_len == 64 && dev.output_len == 64) {
+        octans_proto_build_pro_x2(req);
+        ok = hid_query_tx_ctx(&dev, 3, req, 64, 4, 125, -64, wrap_plain_parse,
+                              (void *)octans_proto_parse_pro_x2, out);
     } else if (var == VAR_INDEP_ZG4 && dev.can_read) {
         octans_proto_build_zg4((uint8_t)(GetTickCount64() % 255u + 1u), req);
         ok = hid_query_tx_ctx(&dev, 3, req, 64, 8, 200, -14, zg4_reply, req + 7, out);
@@ -11995,7 +12025,8 @@ int octans_proto_query_iface_cached(const proto_entry_t *e,
     if (e->variant == VAR_KB_TOGAR_T9 && !octans_proto_matches_iface(e, info)) return 0;
     if (e->variant == VAR_KB_SEMICO_AA55 && !is_semico_aa55_iface(info)) return 0;
     /* User rules and discovery may bypass the normal table lookup. */
-    if ((e->variant == VAR_INDEP_ZG4 || e->variant == VAR_RAZER_MABEL ||
+    if ((e->variant == VAR_INDEP_LOGI_PRO_X2 || (info->vid == 0x046D && info->pid == 0x0AF7) ||
+         e->variant == VAR_INDEP_ZG4 || e->variant == VAR_RAZER_MABEL ||
          (info->vid == 0x3654u && info->pid == 0x5055u) ||
          (info->vid == 0x1532u && info->pid == 0x053Cu) ||
          (info->vid == 0x373Eu && lunafury_pid(info->pid)) ||
