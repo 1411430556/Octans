@@ -18,6 +18,9 @@ extern "C" {
 /** Check if PID/product string corresponds to a Logitech wireless receiver. */
 int octans_hidpp_is_receiver_pid(uint16_t pid, const wchar_t *product);
 
+int octans_hidpp_c54f_report_size(const octans_hid_info_t *info);
+void octans_hidpp_c54f_identity(const char *group, uint8_t slot, octans_proto_reading_t *r);
+
 /** Build a 20-byte HID++ 2.0 long report (Report ID 0x11). */
 void octans_hidpp_build_long(uint8_t slot,
                              uint8_t feat_idx,

@@ -679,6 +679,32 @@ static void test_checksums_and_curves(void) {
     ASSERT_EQ_INT(73, octans_mv_to_percent(3975, CURVE_AIROHA_BARRACUDA)); /* Razer app read 70 % here; 3960 mV knot = 70 */
 }
 
+static void test_hidpp_c54f(void) {
+    octans_hid_info_t h = {.vid=0x046D,.pid=0xC54F,.usage_page=0xFF43,.usage=0x0301,
+                            .input_len=7,.output_len=7};
+    ASSERT_EQ_INT(7, octans_hidpp_c54f_report_size(&h));
+    h.usage = 0x0302;
+    ASSERT_EQ_INT(0, octans_hidpp_c54f_report_size(&h));
+    h.input_len = h.output_len = 20;
+    ASSERT_EQ_INT(20, octans_hidpp_c54f_report_size(&h));
+    h.is_system_exclusive = 1;
+    ASSERT_EQ_INT(0, octans_hidpp_c54f_report_size(&h));
+    h.is_system_exclusive = 0; h.is_bluetooth = 1;
+    ASSERT_EQ_INT(0, octans_hidpp_c54f_report_size(&h));
+    h.is_bluetooth = 0; h.pid = 0xC54E;
+    ASSERT_EQ_INT(0, octans_hidpp_c54f_report_size(&h));
+    h.pid = 0xC54F; h.input_len = 19;
+    ASSERT_EQ_INT(0, octans_hidpp_c54f_report_size(&h));
+    octans_proto_reading_t a = {.stable_id="hidpp:046d:c54f:slot1",.name=L"Other mouse"}, b = a;
+    octans_hidpp_c54f_identity("receiver A", 1, &a);
+    octans_hidpp_c54f_identity("receiver B", 1, &b);
+    ASSERT_TRUE(a.merge_by_stable_id && strcmp(a.stable_id,b.stable_id));
+    ASSERT_TRUE(!wcscmp(a.name, L"Other mouse"));
+    strcpy(b.stable_id, "hidpp:1234abcd");
+    octans_hidpp_c54f_identity("receiver B", 1, &b);
+    ASSERT_TRUE(!strcmp(b.stable_id, "hidpp:1234abcd"));
+}
+
 static void test_hidpp(void) {
     uint8_t req20[20];
     octans_hidpp_build_long(0x01u, 0x05u, 0x01u, 0x0Au, NULL, 0, req20);
@@ -14342,6 +14368,7 @@ int main(void) {
     test_aula_kunlun_x5_ultra();
     test_cherry_mw5500();
     test_checksums_and_curves();
+    test_hidpp_c54f();
     test_hidpp();
     test_razer_and_sinowealth();
     test_razer_barracuda_x_race();

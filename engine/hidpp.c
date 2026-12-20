@@ -4,6 +4,7 @@
 #include <windows.h>
 
 #include "hidpp.h"
+#include "device_history.h"
 #include "proto_obf.h"
 #include "../core/hid_dev.h"
 
@@ -799,6 +800,24 @@ static int hidpp_query_slot(hidpp_channel_t *ch,
     return 1;
 }
 
+/* #243: only the tested C54F vendor collections. Standard HID++ takes precedence. */
+int octans_hidpp_c54f_report_size(const octans_hid_info_t *info) {
+    if (!info || info->vid != OCTANS_LOGITECH_VID || info->pid != 0xC54Fu ||
+        info->is_bluetooth || info->is_system_exclusive || info->usage_page != 0xFF43u ||
+        info->input_len != info->output_len) return 0;
+    if (info->usage == 0x0301u && info->input_len == 7u) return 7;
+    if (info->usage == 0x0302u && info->input_len == 20u) return 20;
+    return 0;
+}
+
+void octans_hidpp_c54f_identity(const char *group, uint8_t slot, octans_proto_reading_t *r) {
+    /* A receiver PID identifies neither the paired model nor its unique unit ID. */
+    if (!r || !group || !*group || !strstr(r->stable_id, ":slot")) return;
+    snprintf(r->stable_id, sizeof(r->stable_id), "c54f:%016llx:%u",
+             (unsigned long long)octans_history_view(group), (unsigned)slot);
+    r->merge_by_stable_id = 1;
+}
+
 size_t octans_hidpp_poll_all(const octans_merge_state_t *schedule,
                              const uint8_t *query,
                              const octans_hid_info_t *ifaces,
@@ -816,6 +835,7 @@ size_t octans_hidpp_poll_all(const octans_merge_state_t *schedule,
 
         const octans_hid_info_t *long_if = NULL;
         const octans_hid_info_t *short_if = NULL;
+        const octans_hid_info_t *alt_long = NULL, *alt_short = NULL;
 
         for (size_t j = i; j < iface_count; ++j) {
             if (ifaces[j].vid != OCTANS_LOGITECH_VID) continue;
@@ -830,7 +850,15 @@ size_t octans_hidpp_poll_all(const octans_merge_state_t *schedule,
                 long_if = &ifaces[j];
             } else if (ifaces[j].pid == 0x0AC4u && ifaces[j].usage_page == 0x000Cu && ifaces[j].output_len >= 20) {
                 long_if = &ifaces[j];
+            } else {
+                int size = octans_hidpp_c54f_report_size(&ifaces[j]);
+                if (size == 20) alt_long = &ifaces[j];
+                if (size == 7) alt_short = &ifaces[j];
             }
+        }
+        if (!long_if && alt_long) {
+            long_if = alt_long;
+            short_if = alt_short;
         }
 
         if (!long_if || octans_merge_deferred(schedule, long_if->group_key, 0)) continue;
@@ -855,10 +883,12 @@ size_t octans_hidpp_poll_all(const octans_merge_state_t *schedule,
         size_t added_this_group = 0;
 
         if (is_rx) {
-            for (uint8_t slot = 1; slot <= 6 && count < max_out; ++slot) {
+            const uint8_t last = long_if == alt_long ? 1u : 6u;
+            for (uint8_t slot = 1; slot <= last && count < max_out; ++slot) {
                 if (octans_merge_deferred(schedule, long_if->group_key, slot)) continue;
                 octans_proto_reading_t r;
                 if (hidpp_query_slot(&ch, long_if, slot, 1, 0, &r)) {
+                    if (long_if == alt_long) octans_hidpp_c54f_identity(long_if->group_key, slot, &r);
                     r.poll_channel = slot;
                     out[count++] = r;
                     ++added_this_group;
