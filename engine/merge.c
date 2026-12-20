@@ -715,7 +715,8 @@ static void apply_readings(octans_merge_state_t *m,
                 live_wireless_conn[idx] = r->conn;
             if (octans_vxe_compx_role(r->vid, r->pid) > 0 ||
                 (!r->cached_reading && octans_scyrox_mouse_pid(r->vid, r->pid)) ||
-                (r->vid == 0x373Bu && r->pid == 0x1155u) ||
+                (r->vid == 0x373Bu && (r->pid == 0x1155u || r->pid == 0x1303u) &&
+                 !r->cached_reading) ||
                 (r->vid == 0x1D57u && r->pid == 0xFA60u && !wcscmp(r->name, L"Attack Shark G3 Pro")))
                 /* Never retain the loop-local normalized reading. */
                 paired_radio[idx] = &readings[i];

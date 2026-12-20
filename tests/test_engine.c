@@ -14060,6 +14060,81 @@ static void test_pro_x2(void) {
     ASSERT_TRUE(!octans_proto_parse_pro_x2(b,64,&r));
 }
 
+/* #244: the receiver and USB cable have distinct physical paths.
+ * Check the transition as well as the first scan with both already present. */
+static void test_atk_dual_mode(void) {
+    for (int zero = 0; zero <= 1; ++zero) {
+        octans_hid_info_t h = {.vid=0x373B, .group_key="radio"};
+        h.usage_page = zero ? 0xFF05 : 0xFF02;
+        h.usage = zero ? 1 : 2;
+        h.input_len = h.output_len = zero ? 64 : 17;
+        h.interface_num = zero ? 3 : 1;
+        h.pid = zero ? 0x1155 : 0x1303;
+        const proto_entry_t *entry = unique_protocol_entry(&h);
+        ASSERT_TRUE(entry != NULL);
+        if (!entry) return;
+        octans_proto_reading_t radio, cable;
+        octans_proto_init_reading_from_entry(entry, &h, &radio);
+        uint8_t nordic[64] = {8,0x72,0,8,0,0x4A,6,0,1,1};
+        uint8_t compx[17] = {8,0x10,0,0,0,0,1,90};
+        compx[16] = octans_crc_compx(compx);
+        octans_atk_apply_model(zero ? octans_atk_model_index(nordic,64,1)
+                                    : octans_atk_model_index(compx,17,0), &radio);
+        h.pid = zero ? 0x1154 : 0x132A;
+        strcpy(h.group_key, "cable");
+        wcscpy(h.product, zero ? L"ATK ZERO" : L"ATK F1 V3 PIKACHU Edition");
+        entry = unique_protocol_entry(&h);
+        ASSERT_TRUE(entry != NULL);
+        if (!entry) return;
+        octans_proto_init_reading_from_entry(entry, &h, &cable);
+        ASSERT_TRUE(!wcscmp(radio.name,h.product) && !wcscmp(cable.name,h.product));
+        ASSERT_TRUE(radio.merge_by_stable_id && !cable.merge_by_stable_id &&
+                    strcmp(radio.stable_id,cable.stable_id));
+        radio.valid = cable.valid = 1;
+        radio.battery_percent = 67; radio.power_state = OCTANS_PWR_DISCHARGING;
+        cable.battery_percent = 72; cable.power_state = OCTANS_PWR_CHARGING;
+        for (int wired_first = 0; wired_first <= 1; ++wired_first) {
+            octans_proto_reading_t pair[2];
+            pair[wired_first] = radio; pair[!wired_first] = cable;
+            for (int staged = 0; staged <= 1; ++staged) {
+                octans_merge_state_t m;
+                octans_device_view_t views[3] = {0};
+                octans_merge_init(&m);
+                if (staged) octans_merge_apply(&m,pair,1,1000);
+                octans_merge_apply(&m,pair,2,2000);
+                ASSERT_EQ_INT(1,(int)octans_merge_export(&m,views,3));
+                ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G,views[0].conn);
+                ASSERT_EQ_INT(radio.pid,views[0].pid);
+                ASSERT_EQ_INT(OCTANS_PWR_CHARGING,views[0].power_state);
+                ASSERT_EQ_INT(72,views[0].battery_percent);
+                char id[64];
+                strcpy(id,views[0].id);
+                octans_merge_apply(&m,pair,2,2500);
+                ASSERT_EQ_INT(1,(int)octans_merge_export(&m,views,3));
+                ASSERT_TRUE(!strcmp(views[0].id,id) && views[0].conn == OCTANS_CONN_DONGLE_24G &&
+                            views[0].pid == radio.pid && views[0].power_state == OCTANS_PWR_CHARGING);
+                octans_merge_apply(&m,&radio,1,3000);
+                ASSERT_EQ_INT(1,(int)octans_merge_export(&m,views,3));
+                ASSERT_TRUE(!strcmp(views[0].id,id) && views[0].conn == OCTANS_CONN_DONGLE_24G &&
+                            views[0].pid == radio.pid && views[0].power_state == OCTANS_PWR_DISCHARGING &&
+                            views[0].battery_percent == 67);
+            }
+        }
+        if (zero) {
+            /* ZERO + uses 129E, not 1154. Keep the two models separate. */
+            nordic[9] = 8;
+            octans_atk_apply_model(octans_atk_model_index(nordic,64,1), &radio);
+            ASSERT_TRUE(!wcscmp(radio.name,L"ATK ZERO +"));
+            octans_merge_state_t m;
+            octans_merge_init(&m);
+            octans_proto_reading_t pair[] = {radio,cable};
+            octans_device_view_t views[2];
+            octans_merge_apply(&m,pair,2,1000);
+            ASSERT_EQ_INT(2,(int)octans_merge_export(&m,views,2));
+        }
+    }
+}
+
 static void test_atk_model_identity(void) {
     uint8_t compx[17] = {8,0x10,0,0,0,0,1,21};
     compx[16] = octans_crc_compx(compx);
@@ -14600,6 +14675,7 @@ int main(void) {
     test_oyrein_pong_zero();
     test_dareu_a3();
     test_pro_x2();
+    test_atk_dual_mode();
     test_atk_model_identity();
     test_atk_scyrox_receivers();
     test_falcon_3_receiver();
