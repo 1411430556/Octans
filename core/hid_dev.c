@@ -261,7 +261,8 @@ int octans_hid_set_feature(octans_hid_dev_t *dev, const uint8_t *buf, size_t len
     return 0;
 }
 
-static int hid_write_overlapped(octans_hid_dev_t *dev, const uint8_t *buf, size_t len, uint32_t timeout_ms) {
+static int hid_send_overlapped(octans_hid_dev_t *dev, const uint8_t *buf, size_t len,
+                               uint32_t timeout_ms, int control) {
     if (!dev || dev->h_out == INVALID_HANDLE_VALUE || !dev->h_out_event || !buf || len == 0) {
         return -1;
     }
@@ -272,7 +273,12 @@ static int hid_write_overlapped(octans_hid_dev_t *dev, const uint8_t *buf, size_
     ov.hEvent = dev->h_out_event;
 
     DWORD written = 0;
-    if (WriteFile(dev->h_out, buf, (DWORD)len, &written, &ov)) {
+    /* HidD_SetOutputReport uses the same IOCTL but does not expose a deadline. */
+    BOOL ok = control
+        ? DeviceIoControl(dev->h_out, IOCTL_HID_SET_OUTPUT_REPORT, (void *)buf, (DWORD)len,
+                          NULL, 0, &written, &ov)
+        : WriteFile(dev->h_out, buf, (DWORD)len, &written, &ov);
+    if (ok) {
         return 0;
     }
     DWORD err = GetLastError();
@@ -294,6 +300,15 @@ static int hid_write_overlapped(octans_hid_dev_t *dev, const uint8_t *buf, size_
     }
     dev->last_error = ERROR_TIMEOUT;
     return -1;
+}
+
+static int hid_write_overlapped(octans_hid_dev_t *dev, const uint8_t *buf, size_t len, uint32_t timeout_ms) {
+    return hid_send_overlapped(dev, buf, len, timeout_ms, 0);
+}
+
+int octans_hid_set_output_timed(octans_hid_dev_t *dev, const uint8_t *buf, size_t len, uint32_t timeout_ms) {
+    if (!dev || !dev->can_write || len != dev->output_len || !timeout_ms) return -1;
+    return hid_send_overlapped(dev, buf, len, timeout_ms, 1);
 }
 
 static int hid_write_output_impl(octans_hid_dev_t *dev, const uint8_t *buf, size_t len, int intr_first) {

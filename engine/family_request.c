@@ -10920,7 +10920,12 @@ static int run_feature_or_output_live(const proto_entry_t *e,
         } else if (e->variant == VAR_INDEP_ROSE_FIRST_ANGEL && dev.output_len == 64u && dev.can_read) {
             static uint8_t rose_seq;
             octans_proto_build_rose_angel(rose_seq++, req);
-            ok = hid_query_tx_ctx(&dev, 3, req, 64u, 6, 60u, 64, parse_rose_angel_ctx, req + 1, out);
+            /* #120: all five attempts ended at the 250 ms interrupt write deadline.
+             * RoseLink 3.8.7 falls back to control OUT only on write failure.
+             * Split the old write budget and do not resend on a missing reply. */
+            if (octans_hid_write_output_intr_timed(&dev, req, 64u, 100u) == 0 ||
+                (!octans_hid_paused() && octans_hid_set_output_timed(&dev, req, 64u, 150u) == 0))
+                ok = hid_read_matching_response(&dev, 6, 60u, 64, parse_rose_angel_ctx, req + 1, out);
         } else if (e->variant == VAR_INDEP_BEITONG_KP40A && dev.output_len == 64u && dev.can_read) {
             octans_proto_build_beitong_kp40a(req);
             ok = hid_query_tx_ctx(&dev, 3, req, 64u, 16, 35u, 64, wrap_parse_family, (void *)e, out);

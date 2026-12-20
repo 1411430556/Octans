@@ -74,6 +74,9 @@ int octans_hid_get_input_report(octans_hid_dev_t *dev, uint8_t report_id, uint8_
 /** Send Feature report (buf[0] = report_id). Returns 0 on success or -1. */
 int octans_hid_set_feature(octans_hid_dev_t *dev, const uint8_t *buf, size_t len);
 
+/* Bounded control OUT only. Never implicitly re-send over the interrupt pipe. */
+int octans_hid_set_output_timed(octans_hid_dev_t *dev, const uint8_t *buf, size_t len, uint32_t timeout_ms);
+
 /** Send Output report via HidD_SetOutputReport (fallback WriteFile). Returns 0 or -1. */
 int octans_hid_write_output(octans_hid_dev_t *dev, const uint8_t *buf, size_t len);
 

@@ -63,6 +63,9 @@ static int qy_level, qy_queries;
 static int replay, opens, closes, identities, heartbeats, queues, packets, command;
 enum { K98_PRO, OTHER_MODEL, BAD_SUM, BAD_LENGTH, NO_REPLY };
 static int scenario;
+enum { ROSE_INTR_OK, ROSE_CONTROL_OK, ROSE_BOTH_FAIL, ROSE_SILENT };
+static int rose_writes, rose_controls, rose_reads;
+static uint8_t rose_query[64];
 
 int __wrap_octans_hid_open(const wchar_t *path, int wr, int rd, octans_hid_dev_t *dev) {
     memset(dev, 0, sizeof(*dev));
@@ -70,7 +73,7 @@ int __wrap_octans_hid_open(const wchar_t *path, int wr, int rd, octans_hid_dev_t
     size_t i = 0;
     while (i < present && wcscmp(path, devices[i].path)) ++i;
     if (i == present) { CHECK(0); return -1; }
-    CHECK(wr && rd && (!wcscmp(path, L"k98") || !wcscmp(path, L"dw3")));
+    CHECK(wr && rd && (!wcscmp(path, L"k98") || !wcscmp(path, L"dw3") || !wcscmp(path, L"rose")));
     *dev = (octans_hid_dev_t){.can_read=1, .can_write=1, .input_len=devices[i].input_len,
                               .output_len=devices[i].output_len};
     ++opens;
@@ -92,12 +95,23 @@ int __wrap_octans_hid_write_output_intr(octans_hid_dev_t *dev, const uint8_t *b,
     return 0;
 }
 int __wrap_octans_hid_write_output_intr_timed(octans_hid_dev_t *dev, const uint8_t *b, size_t len, uint32_t ms) {
+    if (dev->output_len == 64) {
+        CHECK(len == 64 && ms == 100 && b[0] == 0xFF && b[2] == 2 && b[3] == 0xFA && b[4] == 12);
+        memcpy(rose_query, b, 64);
+        ++rose_writes;
+        return scenario == ROSE_CONTROL_OK || scenario == ROSE_BOTH_FAIL ? -1 : 0;
+    }
     const uint8_t expected[20] = {0x13, 5, 1, 0, 6, [19]=0x1F};
     CHECK(dev->output_len == 20 && len == 20 && !memcmp(expected, b, len) && ms && ms <= 100);
     ++identities;
     packets = 0;
     command = b[1];
     return 0;
+}
+int __wrap_octans_hid_set_output_timed(octans_hid_dev_t *dev, const uint8_t *b, size_t len, uint32_t ms) {
+    CHECK(dev->output_len == 64 && len == 64 && ms == 150 && !memcmp(b, rose_query, 64));
+    ++rose_controls;
+    return scenario == ROSE_CONTROL_OK ? 0 : -1;
 }
 int __wrap_octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_t *b, size_t len) {
     const uint8_t expected[32] = {5, 0xEC};
@@ -111,6 +125,17 @@ int __wrap_octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_
 
 int __wrap_octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *b, size_t cap, uint32_t ms) {
     if (cap < dev->input_len || !ms || ms > 500) return -1;
+    if (dev->input_len == 64) {
+        if (!rose_writes) return 0;
+        ++rose_reads;
+        if (scenario == ROSE_SILENT) return 0;
+        /* Reject a stale sequence before the synthetic matching battery reply. */
+        const uint8_t frame[64] = {0xDD, (uint8_t)(rose_query[1] + (rose_reads == 1)),
+                                   4, 0x0C, 80, 75, 90, 0, 0xAA};
+        memcpy(b, frame, 64);
+        b[7] = octans_crc_sum_range(b, 0, 6);
+        return 64;
+    }
     if (command == 0x4A) {
         const uint8_t power[20] = {0x13,0x4A,1,0,2,98,[19]=0xC2}; /* #208 capture */
         memcpy(b, power, sizeof(power));
@@ -722,6 +747,32 @@ static void test_receiver_io(void) {
     replay = 0;
 }
 
+static void test_rose_output(void) {
+    /* #120, 38FF:0001. Same descriptor as the user's 68 s capture. */
+    present = 1;
+    replay = 1;
+    devices[0] = (octans_hid_info_t){.vid=0x38FF,.pid=1,.interface_num=3,
+        .usage_page=0xFF66,.usage=1,.input_len=64,.output_len=64,.path=L"rose",
+        .group_key="rose",.product=L"ROSE FIRST ANGEL"};
+    for (scenario = ROSE_INTR_OK; scenario <= ROSE_SILENT; ++scenario) {
+        rose_writes = rose_controls = rose_reads = opens = closes = 0;
+        octans_engine_t *eng = octans_engine_create(NULL);
+        CHECK(!octans_engine_poll(eng, 1));
+        CHECK(opens == 1 && closes == 1 && rose_writes == 1);
+        CHECK(rose_controls == (scenario == ROSE_CONTROL_OK || scenario == ROSE_BOTH_FAIL));
+        octans_device_view_t v = {0};
+        if (scenario <= ROSE_CONTROL_OK) {
+            CHECK(rose_reads == 2 && octans_engine_get_devices(eng, &v, 1) == 1);
+            CHECK(v.battery_percent == 75 && v.battery_left == 80 && v.battery_case == 90);
+        } else {
+            CHECK(!octans_engine_get_devices(eng, &v, 1));
+            CHECK(rose_reads == (scenario == ROSE_SILENT ? 6 : 0));
+        }
+        octans_engine_destroy(eng);
+    }
+    replay = 0;
+}
+
 static void test_qingyu_idle(void) {
     octans_hid_info_t original[3];
     memcpy(original, devices, sizeof(devices));
@@ -783,6 +834,7 @@ int main(void) {
     test_a7_dock();
     test_receiver_io();
     test_qingyu_idle();
+    test_rose_output();
     octans_hid_set_stop_event(NULL);
     CloseHandle(stop);
     DeleteFileW(ini);
