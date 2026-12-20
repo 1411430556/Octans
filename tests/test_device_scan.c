@@ -73,6 +73,13 @@ int __wrap_octans_hid_open(const wchar_t *path, int wr, int rd, octans_hid_dev_t
     size_t i = 0;
     while (i < present && wcscmp(path, devices[i].path)) ++i;
     if (i == present) { CHECK(0); return -1; }
+    if (!wcscmp(path, L"vt7s")) {
+        CHECK(!wr && rd);
+        dev->can_read = 1;
+        dev->input_len = devices[i].input_len;
+        ++opens;
+        return 0;
+    }
     CHECK(wr && rd && (!wcscmp(path, L"k98") || !wcscmp(path, L"dw3") || !wcscmp(path, L"rose")));
     *dev = (octans_hid_dev_t){.can_read=1, .can_write=1, .input_len=devices[i].input_len,
                               .output_len=devices[i].output_len};
@@ -124,6 +131,14 @@ int __wrap_octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_
 }
 
 int __wrap_octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *b, size_t cap, uint32_t ms) {
+    if (dev->input_len == 19) {
+        CHECK(cap >= 19 && ms == (packets ? 2u : 800u));
+        /* The first scan was silent. A status event arrived between polls. */
+        if (++packets != 2) return 0;
+        const uint8_t frame[19] = {7,0,0,0x20,3,0x20,3,1,80,[13]=0x59,0x46};
+        memcpy(b, frame, sizeof(frame));
+        return 19;
+    }
     if (cap < dev->input_len || !ms || ms > 500) return -1;
     if (dev->input_len == 64) {
         if (!rose_writes) return 0;
@@ -747,6 +762,28 @@ static void test_receiver_io(void) {
     replay = 0;
 }
 
+static void test_vt7s_delayed_status(void) {
+    const octans_hid_info_t original = devices[0];
+    present = replay = 1;
+    devices[0] = (octans_hid_info_t){.vid=0x24AE,.pid=0x1459,.usage_page=0xFF00,.usage=2,
+        .input_len=19,.output_len=19,.path=L"vt7s",.group_key="vt7s",.product=L"Vt7s V2"};
+    opens = closes = packets = 0;
+    octans_engine_t *eng = octans_engine_create(NULL);
+    octans_device_view_t v;
+    CHECK(!octans_engine_poll(eng, 1));
+    CHECK(octans_engine_get_devices(eng, &v, 1) == 0 && opens == 1 && !closes);
+    CHECK(!octans_engine_poll_background(eng, 0) && packets == 1 && !closes);
+    CHECK(!octans_engine_poll_background(eng, 1));
+    CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && v.battery_percent == 80);
+    CHECK(!octans_engine_poll_background(eng, 1));
+    CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && v.power_state == OCTANS_PWR_DISCHARGING);
+    CHECK(opens == 1 && !closes && packets == 4);
+    octans_engine_destroy(eng);
+    CHECK(closes == 1);
+    replay = 0;
+    devices[0] = original;
+}
+
 static void test_rose_output(void) {
     /* #120, 38FF:0001. Same descriptor as the user's 68 s capture. */
     present = 1;
@@ -835,6 +872,7 @@ int main(void) {
     test_receiver_io();
     test_qingyu_idle();
     test_rose_output();
+    test_vt7s_delayed_status();
     octans_hid_set_stop_event(NULL);
     CloseHandle(stop);
     DeleteFileW(ini);

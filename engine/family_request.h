@@ -508,6 +508,7 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
 /* Only new A HUB models require an embedded wired PID. */
 static inline uint16_t octans_rapoo_model_pid(uint16_t pid) {
     switch (pid) {
+    case 0x1459: case 0x4659: return 0x4659;
     case 0x1464: case 0x4664: return 0x4664;
     case 0x1452: case 0x4652: return 0x4652;
     case 0x1B12: case 0x4B12: return 0x4B12;
