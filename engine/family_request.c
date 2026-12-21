@@ -6860,6 +6860,32 @@ int octans_proto_should_mute_failed_wired_258a(const octans_hid_info_t *info,
     return 1;
 }
 
+static int ml7_collection(const octans_hid_info_t *info) {
+    return info && info->vid == 0x1A2C && info->pid == 0x8FFF &&
+           info->interface_num == 0 && info->usage_page == 0xFF02 && info->usage == 2 &&
+           info->input_len == 65 && info->output_len == 65 && !info->feature_len &&
+           !info->is_bluetooth && !info->is_system_exclusive && !info->open_error &&
+           (!_wcsicmp(info->product,L"USB Composite Device") ||
+            !_wcsicmp(info->product,L"ML7") || !_wcsicmp(info->product,L"ML7 Driver 2.4G"));
+}
+
+/* #255. Shared 1A2C:8FFF. A macro mouse interface on a keyboard is
+ * insufficient evidence. Preserve the keyboard path on mixed receivers. */
+int octans_ml7_route(const octans_hid_info_t *info, const octans_hid_info_t *all, size_t count) {
+    if (!ml7_collection(info) || !all || !info->group_key[0]) return 0;
+    int named = _wcsicmp(info->product,L"USB Composite Device") != 0;
+    int mouse = 0, keyboard = 0, boot_keyboard = 0, primary_mouse = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const octans_hid_info_t *h = all+i;
+        if (h->vid != info->vid || h->pid != info->pid || h->is_bluetooth ||
+            h->usage_page != 1 || strcmp(h->group_key,info->group_key)) continue;
+        if (h->usage == 2) { mouse = 1; primary_mouse |= h->interface_num == 0; }
+        if (h->usage == 6) { keyboard = 1; boot_keyboard |= h->interface_num == 0; }
+    }
+    if (!mouse || (!named && boot_keyboard && !primary_mouse)) return 0;
+    return named || !keyboard ? 1 : 2;
+}
+
 static int is_semico_aa55_iface(const octans_hid_info_t *info) {
     return info && !info->is_bluetooth && !info->is_system_exclusive && info->feature_len == 0u &&
            (info->input_len == 64u || info->input_len == 65u) &&
@@ -6904,12 +6930,7 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     uint16_t u   = octans_dec16(e->usage, 4u);
     if (vid != 0xFFFFu && vid != info->vid) return 0;
     if (pid != 0xFFFFu && pid != info->pid) return 0;
-    if (e->variant == VAR_INDEP_SHINETEK_AA55CC33)
-        return info->interface_num == 0 && info->usage_page == 0xFF02 && info->usage == 2 &&
-               info->input_len == 65 && info->output_len == 65 && !info->feature_len &&
-               !info->is_bluetooth && !info->is_system_exclusive && !info->open_error &&
-               (!_wcsicmp(info->product, L"USB Composite Device") ||
-                !_wcsicmp(info->product, L"ML7") || !_wcsicmp(info->product, L"ML7 Driver 2.4G"));
+    if (e->variant == VAR_INDEP_SHINETEK_AA55CC33) return ml7_collection(info);
     if (info->vid == 0x260D && info->pid == 0x2038)
         return e->variant == VAR_INDEP_DAREU_A3 && info->interface_num == 3 &&
                !info->is_system_exclusive && !info->is_bluetooth && !info->open_error &&
@@ -12208,18 +12229,11 @@ int octans_proto_query_iface_cached(const proto_entry_t *e,
     if (e->variant == VAR_RAZER_BARRACUDA_X_RACE) return 0;
     if (e->variant == VAR_KB_TOGAR_T9 && !octans_proto_matches_iface(e, info)) return 0;
     if (e->variant == VAR_KB_SEMICO_AA55 && !is_semico_aa55_iface(info)) return 0;
-    /* #255 shares its IDs and report size with AK820 keyboards. A generic
-     * label alone is insufficient. Require a mouse in this physical group. */
-    if (e->variant == VAR_INDEP_SHINETEK_AA55CC33) {
-        if (!octans_proto_matches_iface(e, info) || !ifaces || !info->group_key[0]) return 0;
-        size_t i = 0;
-        for (; i < iface_count; ++i) {
-            const octans_hid_info_t *h = &ifaces[i];
-            if (h->vid == info->vid && h->pid == info->pid && !h->is_bluetooth &&
-                h->usage_page == 1 && h->usage == 2 && !strcmp(h->group_key, info->group_key)) break;
-        }
-        if (i == iface_count) return 0;
-    }
+    if (e->variant == VAR_INDEP_SHINETEK_AA55CC33 &&
+        (!octans_proto_matches_iface(e,info) || !octans_ml7_route(info,ifaces,iface_count))) return 0;
+    /* Skip the unrelated 6 x 600 ms keyboard exchange on a mouse-only group. */
+    if (e->variant == VAR_KB_SEMICO_AA55 && info->vid == 0x1A2C && info->pid == 0x8FFF &&
+        octans_ml7_route(info,ifaces,iface_count) == 1) return 0;
     /* User rules and discovery may bypass the normal table lookup. */
     if ((e->variant == VAR_INDEP_XIAOMI_X1 || e->variant == VAR_INDEP_DAREU_A3 || (info->vid == 0x260D && info->pid == 0x2038) ||
          e->variant == VAR_INDEP_LOGI_PRO_X2 || (info->vid == 0x046D && info->pid == 0x0AF7) ||

@@ -14153,6 +14153,18 @@ static void test_receiver_guards_2125(void) {
     if (!ml7) return;
     octans_proto_reading_t r;
     ASSERT_TRUE(!octans_proto_query_iface_ex(ml7,&h,&h,1,1,0,&r));
+    octans_hid_info_t siblings[2] = {h,h};
+    siblings[0].usage_page = siblings[1].usage_page = 1;
+    siblings[0].usage = 2;
+    siblings[1].usage = 6;
+    ASSERT_EQ_INT(1,octans_ml7_route(&h,siblings,1));
+    ASSERT_EQ_INT(2,octans_ml7_route(&h,siblings,2));
+    ASSERT_EQ_INT(0,octans_ml7_route(&h,siblings+1,1));
+    siblings[0].interface_num = 1;
+    ASSERT_EQ_INT(0,octans_ml7_route(&h,siblings,2));
+    siblings[0].interface_num = 0;
+    strcpy(siblings[0].group_key,"other");
+    ASSERT_EQ_INT(0,octans_ml7_route(&h,siblings,2));
     h.interface_num=1;
     ASSERT_TRUE(!octans_proto_matches_iface(ml7,&h));
     h.interface_num=0; wcscpy(h.product,L"AJAZZ AK820");
