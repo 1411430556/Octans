@@ -217,7 +217,7 @@ foreach ($src in ($coreSources + $engineSources + @("app\capture.c", "app\app_ma
 
 # Exercise the real worker scan with simulated hardware, isolated from the
 # parser tests and from the user's profile. Only this test binary wraps I/O.
-$scanMocks = @("hid_enumerate_checked", "hotplug_changed", "proto_query_iface_ex", "bt_enumerate", "airpods_poll",
+$scanMocks = @("usb_battery", "hid_enumerate_checked", "hotplug_changed", "proto_query_iface_ex", "bt_enumerate", "airpods_poll",
                "misiom_poll_all", "xinput_enumerate_except", "broad_scan_unknowns",
                "hid_open", "hid_close", "hid_set_input_buffers", "hid_drain", "hid_write_output_intr", "hid_write_output_intr_only",
                "hid_write_output_intr_timed", "hid_set_output_timed", "hid_read_input")

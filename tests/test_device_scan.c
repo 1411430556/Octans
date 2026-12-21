@@ -905,6 +905,44 @@ static void test_puck_activity(void) {
     devices[0]=old; replay=0;
 }
 
+static int property_reads, property_pct;
+int __wrap_octans_usb_battery(const octans_hid_info_t *info) {
+    CHECK(info->vid == 0x1EA7 || info->vid == 0x0D8C);
+    ++property_reads;
+    return property_pct;
+}
+
+static void test_windows_battery(void) {
+    octans_hid_info_t original = devices[0];
+    int old_mouse = mouse;
+    mouse = -1;
+    present = 1;
+    for (int headset=0; headset<2; ++headset) {
+        devices[0] = headset ? (octans_hid_info_t){.vid=0x0D8C,.pid=0x0334,.version=0x0100,
+            .interface_num=3,.usage_page=0xFF02,.usage=2,.input_len=64,.output_len=64,
+            .group_key="v11",.path=L"headset",.product=L"iKF-V11 Max"} :
+            (octans_hid_info_t){.vid=0x1EA7,.pid=0x0907,.version=0x0300,.interface_num=1,
+            .usage_page=0xFF00,.usage=0x50,.input_len=65,.output_len=65,.group_key="gk",
+            .path=L"keyboard",.manufacturer=L"SEMITE",.product=L"USB-HID Gaming Keyboar"};
+        octans_engine_t *eng=octans_engine_create(NULL);
+        octans_device_view_t v;
+        property_reads=0;
+        property_pct=-1;
+        CHECK(!octans_engine_poll(eng,1) && !octans_engine_get_devices(eng,&v,1));
+        property_pct=255;
+        CHECK(!octans_engine_poll(eng,1) && !octans_engine_get_devices(eng,&v,1));
+        property_pct=62;
+        CHECK(!octans_engine_poll(eng,1) && octans_engine_get_devices(eng,&v,1)==1);
+        CHECK(v.battery_percent==62 && v.kind==(headset ? OCTANS_DEV_HEADSET : OCTANS_DEV_KEYBOARD));
+        devices[0].interface_num++;
+        CHECK(!octans_engine_poll(eng,1) && !octans_engine_get_devices(eng,&v,1));
+        CHECK(property_reads==3);
+        octans_engine_destroy(eng);
+    }
+    devices[0]=original;
+    mouse=old_mouse;
+}
+
 static void test_rose_output(const wchar_t *ini) {
     /* #120, 38FF:0001. Same descriptor as the user's 68 s capture. */
     present = 1;
@@ -1020,6 +1058,7 @@ int main(void) {
     test_receiver_io();
     test_qingyu_idle();
     test_puck_activity();
+    test_windows_battery();
     test_rose_output(ini);
     check_delayed_status(0x1459,ini);
     check_delayed_status(0x1462,ini);

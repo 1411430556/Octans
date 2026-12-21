@@ -289,20 +289,57 @@ static void append_group_key_tag(char *out, size_t out_cap, uint32_t usb_hash) {
     memcpy(out + cur_len, tag, tlen + 1u);
 }
 
-/* Resolve the audio control interface to the same USB parent as its HID siblings. */
-int octans_usb_interface_group(const wchar_t *path, char out[64]) {
+/* System.Devices.BatteryLife, VT_UI1. Ignore unavailable and sentinel values. */
+int octans_node_battery(uint32_t node) {
+    static const DEVPROPKEY key = {
+        {0x49CD1F76,0x5626,0x4B17,{0xA4,0xE8,0x18,0xB4,0xAA,0x1A,0x22,0x13}},10
+    };
+    BYTE pct = 0;
+    ULONG size = sizeof(pct);
+    DEVPROPTYPE type = 0;
+    return node && CM_Get_DevNode_PropertyW(node,&key,&type,&pct,&size,0) == CR_SUCCESS &&
+           type == DEVPROP_TYPE_BYTE && size == 1 && pct > 0 && pct <= 100 ? (int)pct : -1;
+}
+
+static DEVINST interface_node(const wchar_t *path) {
     static const DEVPROPKEY instance_id = {
         {0x78c34fc8, 0x104a, 0x4aca, {0x9e, 0xa4, 0x52, 0x4d, 0x52, 0x99, 0x6e, 0x57}}, 256
     };
-    wchar_t id[MAX_DEVICE_ID_LEN] = {0};
+    wchar_t id[256] = {0};
     DEVPROPTYPE type = 0;
     ULONG size = sizeof(id);
     DEVINST node = 0;
+    if (get_iface_prop(path, &instance_id, &type, id, &size) || type != DEVPROP_TYPE_STRING ||
+        CM_Locate_DevNodeW(&node, id, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) return 0;
+    return node;
+}
+
+/* Only ascend through nodes that still identify this USB device. Stop before the hub. */
+int octans_usb_battery(const octans_hid_info_t *info) {
+    if (!info || info->is_bluetooth || !info->vid || !info->pid) return -1;
+    DEVINST node = interface_node(info->path);
+    wchar_t prefix[32] = {0};
+    _snwprintf(prefix, 31, L"USB\\VID_%04X&PID_%04X", info->vid, info->pid);
+    for (unsigned i = 0; node && i < 4; ++i) {
+        int pct = octans_node_battery(node);
+        if (pct > 0) return pct;
+        DEVINST parent = 0;
+        wchar_t id[256] = {0};
+        if (CM_Get_Parent(&parent,node,0) != CR_SUCCESS ||
+            CM_Get_Device_IDW(parent,id,256,0) != CR_SUCCESS ||
+            _wcsnicmp(id,prefix,wcslen(prefix))) break;
+        node = parent;
+    }
+    return -1;
+}
+
+/* Resolve the audio control interface to the same USB parent as its HID siblings. */
+int octans_usb_interface_group(const wchar_t *path, char out[64]) {
     int unique = 0;
     if (!out) return 0;
     out[0] = '\0';
-    if (get_iface_prop(path, &instance_id, &type, id, &size) || type != DEVPROP_TYPE_STRING ||
-        CM_Locate_DevNodeW(&node, id, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) return 0;
+    DEVINST node = interface_node(path);
+    if (!node) return 0;
     uint32_t hash = resolve_usb_parent_hash(node, &unique);
     if (!hash) return 0;
     build_group_key(path, out, 64);

@@ -4259,6 +4259,13 @@ static void test_tier2_70plus_brands(void) {
 }
 
 static void test_v1210_bt_live_and_kind(void) {
+    const wchar_t *classic_mouse = L"BTHENUM\\DEV_112233AABBCC\\7&2&0";
+    ASSERT_TRUE(octans_bt_mouse_property(classic_mouse,"112233aabbcc",72));
+    ASSERT_TRUE(!octans_bt_mouse_property(classic_mouse,"112233aabbcd",72));
+    ASSERT_TRUE(!octans_bt_mouse_property(classic_mouse,"112233aabbcc",0));
+    ASSERT_TRUE(!octans_bt_mouse_property(classic_mouse,"112233aabbcc",255));
+    ASSERT_TRUE(!octans_bt_mouse_property(L"BTHLE\\DEV_112233AABBCC","112233aabbcc",72));
+
     /* 1. Disconnected BLE Xbox controller with stale Windows-cached 100% must be hidden */
     ASSERT_EQ_INT(0, octans_bt_is_live_connected(0, -1, 0, 100));
     ASSERT_EQ_INT(0, octans_bt_is_live_connected(-1, -1, 0, 100));

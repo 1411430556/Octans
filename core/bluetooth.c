@@ -3,12 +3,14 @@
 #endif
 #include <windows.h>
 #include <setupapi.h>
+#include <cfgmgr32.h>
 #include <devpropdef.h>
 #include <objbase.h>
 #include <bluetoothapis.h>
 #include <windows.devices.bluetooth.h>
 
 #include "bluetooth.h"
+#include "hid_enum.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -414,6 +416,14 @@ int octans_bt_extract_mac(const wchar_t *inst_id, char out_mac[16]) {
     return 0;
 }
 
+/* Reject removed/reused nodes, even if a different device has the same friendly name. */
+int octans_bt_mouse_property(const wchar_t *instance, const char *mac, int pct) {
+    char found[16];
+    return instance && mac && pct > 0 && pct <= 100 &&
+           !_wcsnicmp(instance,L"BTHENUM\\DEV_",12) &&
+           octans_bt_extract_mac(instance,found) && !strcmp(found,mac);
+}
+
 int octans_bt_is_live_connected(int winrt_conn,
                                 int classic_conn,
                                 int pnp_conn,
@@ -547,6 +557,7 @@ typedef struct bt_pnp_group {
     wchar_t batt_inst_id[256];
     int has_battery;
     int battery_val;
+    DEVINST classic_mouse_node;
     int has_pnp_conn;
     int pnp_connected;
     int is_ble;
@@ -758,6 +769,8 @@ size_t octans_bt_diagnose(octans_bt_battery_t *out, size_t max_count, octans_bt_
                 }
             }
 
+            if (is_classic_root && g->mac[0] && !_wcsicmp(g->root_name,L"BT3.0 Mouse"))
+                g->classic_mouse_node = info.DevInst;
             if (got_bat) {
                 wchar_t bname[64];
                 read_devnode_name(hdev, &info, bname);
@@ -786,6 +799,16 @@ size_t octans_bt_diagnose(octans_bt_battery_t *out, size_t max_count, octans_bt_
     for (size_t i = 0; i < gcount && count < max_count; ++i) {
         bt_pnp_group_t *g = &groups[i];
         if (target && strcmp(target, g->mac)) continue;
+        /* #251. Only fall back on the same classic mouse node, after all four
+         * passes. Preserve Bluetooth property priority and all connection checks. */
+        if (!g->has_battery && g->classic_mouse_node) {
+            int pct = octans_node_battery(g->classic_mouse_node);
+            if (pct > 0 && CM_Get_Device_IDW(g->classic_mouse_node,g->batt_inst_id,256,0) == CR_SUCCESS &&
+                octans_bt_mouse_property(g->batt_inst_id,g->mac,pct)) {
+                g->has_battery = 1;
+                g->battery_val = pct;
+            }
+        }
         if (!evidence && (!g->has_battery || g->battery_val <= 0)) continue;
 
         int pnp_conn = g->has_pnp_conn ? (g->pnp_connected ? 1 : 0) : -1;

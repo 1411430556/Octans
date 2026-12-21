@@ -1718,14 +1718,31 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
     /* Family 1: Standard HID Battery Usage fallback for groups without vendor hit */
     for (size_t i = 0; i < eng->iface_count && rcount < 64; ++i) {
         const octans_hid_info_t *info = &eng->ifaces[i];
-        if (group_hit[i] || info->feature_len == 0 || info->vid == 0u) continue;
-
-        octans_hid_dev_t dev;
-        if (octans_hid_open(info->path, 0, 0, &dev) < 0) continue;
+        if (group_hit[i] || info->vid == 0u) continue;
+        /* #242 and #253. These exact receivers have no battery Feature on
+         * the vendor collection. Only accept a Windows-reported percentage. */
+        int system_pct = !info->feature_len && !info->is_bluetooth && !info->is_system_exclusive &&
+            !info->open_error && (
+            (info->vid == 0x1EA7 && info->pid == 0x0907 && info->version == 0x0300 &&
+             info->interface_num == 1 && info->usage_page == 0xFF00 && info->usage == 0x50 &&
+             info->input_len == 65 && info->output_len == 65 && !_wcsicmp(info->manufacturer,L"SEMITE")) ||
+            (info->vid == 0x0D8C && info->pid == 0x0334 && info->version == 0x0100 &&
+             info->interface_num == 3 && info->usage_page == 0xFF02 && info->usage == 2 &&
+             info->input_len == 64 && info->output_len == 64 && !_wcsicmp(info->product,L"iKF-V11 Max")));
+        if (!info->feature_len && !system_pct) continue;
         int pct = -1;
         int sig = -1;
         uint16_t up = 0, u = 0;
-        int std_rc = octans_hid_read_std_battery(&dev, &pct, &sig, &up, &u);
+        int std_rc;
+        if (system_pct) {
+            pct = octans_usb_battery(info);
+            std_rc = pct > 0 && pct <= 100 ? 0 : -1;
+        } else {
+            octans_hid_dev_t dev;
+            if (octans_hid_open(info->path, 0, 0, &dev) < 0) continue;
+            std_rc = octans_hid_read_std_battery(&dev, &pct, &sig, &up, &u);
+            octans_hid_close(&dev);
+        }
         POLL_TRACE(info->group_key, "STD MI=%d UP=%04X:%04X rc=%d battery_usage=%04X:%04X percent=%d signal=%d",
                    info->interface_num, info->usage_page, info->usage, std_rc, up, u, pct, sig);
         if (std_rc == 0 && pct >= 0) {
@@ -1750,14 +1767,18 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                 _snwprintf(r.name, 64, L"HID %04X:%04X", info->vid, info->pid);
             }
             snprintf(r.stable_id, sizeof(r.stable_id), "std:%04x:%s", info->vid, info->group_key);
-            snprintf(r.source_tag, sizeof(r.source_tag), "std_%04x_%04x", up, u);
+            if (system_pct) {
+                r.kind = info->vid == 0x1EA7 ? OCTANS_DEV_KEYBOARD : OCTANS_DEV_HEADSET;
+                r.drop_when_missing = 1;
+                r.power_state = OCTANS_PWR_UNKNOWN;
+                strcpy(r.source_tag, "windows_battery");
+            } else snprintf(r.source_tag, sizeof(r.source_tag), "std_%04x_%04x", up, u);
             strcpy(r.poll_group, info->group_key);
             readings[rcount++] = r;
             for (size_t k = 0; k < eng->iface_count; ++k) {
                 if (strcmp(eng->ifaces[k].group_key, info->group_key) == 0) group_hit[k] = 1;
             }
         }
-        octans_hid_close(&dev);
     }
 
     if (scan_invalid(eng)) goto interrupted;

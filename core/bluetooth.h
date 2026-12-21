@@ -28,6 +28,8 @@ typedef struct octans_bt_battery {
 /** Extract normalized 12-hex Bluetooth MAC address from a Windows PnP instance ID. */
 int octans_bt_extract_mac(const wchar_t *inst_id, char out_mac[16]);
 
+int octans_bt_mouse_property(const wchar_t *instance, const char *mac, int pct);
+
 /**
  * Pure decision helper: whether a Bluetooth battery reading belongs to a live
  * connected device (filters stale Windows-cached battery on disconnected BLE/BT devices).
