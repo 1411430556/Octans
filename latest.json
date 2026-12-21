@@ -1,9 +1,9 @@
 {
-  "version": "2.1.23",
-  "notes": "Octans v2.1.23 修复更新后首次扫描时面板没有对齐任务栏图标的问题，改进低电量提醒和双模设备显示。新增雷柏、LunaFury、赛洛斯及 ATK 部分鼠标的电量读取，优化觅声耳机、珂芝 K98 Pro 和飞智冰原狼 3 的识别。部分型号仍待真机验证。",
-  "sha256": "BBD61700E282C94E52D862CF64CA16BF0C713641E7847D6B3D108E9D3EFBF78D",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.23/Octans-Setup-v2.1.23.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.23/Octans-Setup-v2.1.23.exe",
+  "version": "2.1.24",
+  "notes": "Octans v2.1.24 改善 Steam 手柄、拯救者 M6X Pro、青羽 98 Pro、雷柏 VT7S V2 和浩天使的电量或休眠判断。新增罗技 SUPERSTRIKE、PRO X 2 和达尔优 A3 支持，改进 ATK 型号识别与多接收器显示。部分 ATK 接收器（1155、124F、12F5）升级后卡片 ID 会变化，备注名和单设备设置需重新设一次。部分型号待实测。",
+  "sha256": "04FFBDC461B1A734AC200AB4ADF14E6A088BF19BD3F072AB9AE0E9221181D646",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.24/Octans-Setup-v2.1.24.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.24/Octans-Setup-v2.1.24.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }
