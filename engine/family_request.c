@@ -7473,6 +7473,11 @@ int octans_proto_fa09_policy(const octans_hid_info_t *info, const uint8_t *featu
         /* #132: even one OUT flashes this K98 and replays held keys. The
          * captured second byte echoes the most recent Feature command. */
         if (octans_proto_is_b87_feature(feature, len)) return FA09_SKIP;
+        /* #235 i75. Same control layout as K98, different identity page.
+         * Leave the reader open for spontaneous reports, never send OUT. */
+        if (info->version == 0x0102 && feature[0] == 6 && feature[2] == 2 &&
+            feature[3] == 0 && feature[4] == 0xE2 && feature[5] == 0 &&
+            feature[6] == 0x6A && feature[7] == 0x4D) return FA09_K98;
         if (feature[0] == 6u && feature[2] == 2u && feature[3] == 0u && feature[4] == 0xE9u &&
             feature[5] == 0u && feature[6] == 0xD6u && feature[7] == 0x54u) return FA09_K98;
     } else {

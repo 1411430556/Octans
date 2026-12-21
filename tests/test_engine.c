@@ -13319,6 +13319,16 @@ static void test_power_pause_and_receiver_policy(void) {
     h->vid = 0x3554; h->pid = 0xFA09; h->usage_page = 0xFF02; h->usage = 2;
     h->interface_num = 1; h->input_len = h->output_len = 20;
     wcscpy(h->manufacturer, L"CX"); wcscpy(h->product, L"2.4G Wireless Receiver");
+    uint8_t i75[] = {6,0,2,0,0xE2,0,0x6A,0x4D};
+    ASSERT_EQ_INT(FA09_DEFAULT, octans_proto_fa09_policy(h,i75,8));
+    h->version=0x0102;
+    ASSERT_EQ_INT(FA09_K98, octans_proto_fa09_policy(h,i75,8));
+    i75[1]=0x4A;
+    ASSERT_EQ_INT(FA09_K98, octans_proto_fa09_policy(h,i75,8));
+    ASSERT_EQ_INT(FA09_DEFAULT, octans_proto_fa09_policy(h,i75,7));
+    i75[7]++;
+    ASSERT_EQ_INT(FA09_DEFAULT, octans_proto_fa09_policy(h,i75,8));
+    h->version=0;
     uint8_t kz[] = {6, 0, 2, 0, 0xE9, 0, 0xD6, 0x54};
     const uint8_t mk[] = {6, 0, 2, 100, 100, 100, 0xB5, 0x96};
     ASSERT_EQ_INT(FA09_K98, octans_proto_fa09_policy(h, kz, 8));
