@@ -387,6 +387,25 @@ static int vxe_unique_pair(int role, const octans_proto_reading_t *readings, siz
     return 1;
 }
 
+/* #244. USB reports have no receiver ID. With two live mice of the
+ * same model, keep both radio samples rather than guessing which one
+ * owns the cable or letting it join both receivers into one slot. */
+static int atk_ambiguous_cable(const octans_proto_reading_t *usb,
+                               const octans_proto_reading_t *batch, size_t count) {
+    if (count < 3 || usb->vid != 0x373Bu || usb->conn != OCTANS_CONN_WIRED ||
+        (usb->pid != 0x1154u && usb->pid != 0x132Au)) return 0;
+    const char *first = NULL;
+    for (size_t i = 0; i < count; ++i) {
+        const octans_proto_reading_t *r = &batch[i];
+        if (r->vid != usb->vid || !r->valid || r->cached_reading || !r->merge_by_stable_id ||
+            r->conn != OCTANS_CONN_DONGLE_24G || !r->stable_id[0] ||
+            _wcsicmp(r->name, usb->name)) continue;
+        if (first && strcmp(first, r->stable_id)) return 1;
+        first = r->stable_id;
+    }
+    return 0;
+}
+
 static int vxe_generic_receiver(int role, const char *core) {
     return role > 0 && (!*core || !strcmp(core, role == 1 ? "r1" : "dragonflyf1"));
 }
@@ -615,6 +634,8 @@ static void apply_readings(octans_merge_state_t *m,
             if ((role < 0 && (paired & (1u << -role))) != pass) continue;
         }
         if (!r->valid && !r->asleep && !r->offline && !r->link_online) continue;
+
+        if (atk_ambiguous_cable(r, readings, count)) continue;
 
         char key[64];
         octans_proto_reading_t canonical;

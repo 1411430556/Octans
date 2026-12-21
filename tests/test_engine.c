@@ -14160,6 +14160,36 @@ static void test_atk_dual_mode(void) {
                             views[0].battery_percent == 67);
             }
         }
+        /* Two identical mice and one cable. Neither receiver may consume
+         * the other's reading, even with USB between them in the scan. */
+        for (int usb = 0; usb < 3; ++usb) {
+            octans_proto_reading_t batch[3] = {radio, radio, radio};
+            batch[usb] = cable;
+            octans_proto_reading_t *second = &batch[usb == 2 ? 1 : 2];
+            strcpy(second->stable_id, "373b:other");
+            second->battery_percent = 38;
+            octans_merge_state_t m;
+            octans_device_view_t views[3] = {0};
+            octans_merge_init(&m);
+            octans_merge_apply(&m,batch,3,1000);
+            ASSERT_EQ_INT(2,(int)octans_merge_export(&m,views,3));
+            octans_proto_reading_t reversed[] = {*second, cable, radio};
+            octans_merge_apply(&m,reversed,3,2000);
+            ASSERT_EQ_INT(2,(int)octans_merge_export(&m,views,3));
+            for (int i=0; i<2; ++i) {
+                ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING,views[i].power_state);
+                ASSERT_TRUE(views[i].battery_percent == 67 || views[i].battery_percent == 38);
+            }
+            ASSERT_TRUE(strcmp(views[0].id,views[1].id));
+            octans_proto_reading_t unplugged[] = {radio, *second};
+            octans_merge_apply(&m,unplugged,2,3000);
+            ASSERT_EQ_INT(2,(int)octans_merge_export(&m,views,3));
+            for (int i=0; i<2; ++i) {
+                ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G,views[i].conn);
+                ASSERT_TRUE((!strcmp(views[i].id,radio.stable_id) && views[i].battery_percent == 67) ||
+                            (!strcmp(views[i].id,second->stable_id) && views[i].battery_percent == 38));
+            }
+        }
         if (zero) {
             /* ZERO + uses 129E, not 1154. Keep the two models separate. */
             nordic[9] = 8;
