@@ -2132,6 +2132,12 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("VGN", "VGN Dragonfly 3 MINI Turbo+", 0x391D, 0x1A36, 0xFFC1, 0x0001, 1,
      OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_VGN_KC2,
      TX_OUTPUT_INTR, 0xB5, 64, 0xB6, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),
+    /* 京东京造 JZ M5: the Wukong/Keychron "8k" launcher protocol, identical wire format to
+     * VGN KC2 above. Receiver 362D:D107 exposes the vendor config collection on MI_01 / 0xFFC1:
+     * [B5 03] receiver slots, [B3 06] base info with battery at payload[19] (bit7 = power state). */
+    OCTANS_PROTO("JD Jingzao", "JZ M5", 0x362D, 0xD107, 0xFFC1, 0x0001, 1,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_VGN_KC2,
+     TX_OUTPUT_INTR, 0xB5, 64, 0xB6, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),
     OCTANS_PROTO("VGN", "VGN Falcon 3 Extreme+", 0x391D, 0x1A29, 0xFFA0, 0x0002, 0,
      OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_VGN_LDMS,
      TX_OUTPUT_INTR, 0xA0, 64, 0x02, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),
