@@ -1,9 +1,9 @@
 {
-  "version": "2.1.24",
-  "notes": "Octans v2.1.24 改善 Steam 手柄、拯救者 M6X Pro、青羽 98 Pro、雷柏 VT7S V2 和浩天使的电量或休眠判断。新增罗技 SUPERSTRIKE、PRO X 2 和达尔优 A3 支持，改进 ATK 型号识别与多接收器显示。部分 ATK 接收器（1155、124F、12F5）升级后卡片 ID 会变化，备注名和单设备设置需重新设一次。部分型号待实测。",
-  "sha256": "04FFBDC461B1A734AC200AB4ADF14E6A088BF19BD3F072AB9AE0E9221181D646",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.24/Octans-Setup-v2.1.24.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.24/Octans-Setup-v2.1.24.exe",
+  "version": "2.1.25",
+  "notes": "Octans v2.1.25 新增京东京造 JZ M5、小米 X1 和雷神 ML7 电量读取，改善雷柏 VT3 系列识别与休眠判断，调整珂芝 i75 闪灯和部分鼠标电量固定为 67% 的问题。部分设备可单独设置识别后的电量读取方式，默认自动。部分型号待实测。",
+  "sha256": "1858D99B4FBE09CE6E85A8C29EFA57A4B2CC3599DC8EB2B170A58EA9EC941F99",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.25/Octans-Setup-v2.1.25.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.25/Octans-Setup-v2.1.25.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }
