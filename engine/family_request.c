@@ -76,8 +76,6 @@ int octans_proto_parse_razer90(const uint8_t *buf,
     return parse_razer90_internal(buf, len, expected_cmd, 0, 0x00u, out_status, out_val);
 }
 
-/* #229 ZHub 1.0.31 app.so 1059944/1059b7a: single EE fragment,
- * FE property read. Only request battery (07), never SET or query the dock. */
 /* #241. DAREU-Audio 1.2.1 HeadsetController::GetBattery. The request is
  * constant, including the big-endian checksum of the first 62 bytes. */
 void octans_proto_build_dareu_a3(uint8_t req[64]) {
@@ -115,6 +113,8 @@ int octans_proto_parse_pro_x2(const uint8_t *b, size_t len, octans_proto_reading
     return 1;
 }
 
+/* #229 ZHub 1.0.31 app.so 1059944/1059b7a: single EE fragment,
+ * FE property read. Only request battery (07), never SET or query the dock. */
 void octans_proto_build_zg4(uint8_t seq, uint8_t req[64]) {
     const uint8_t packet[] = {0xCD,0xEE,0x80,0,6,0,0xFF,seq,2,0xFE,7,0xAA};
     memset(req, 0, 64);
