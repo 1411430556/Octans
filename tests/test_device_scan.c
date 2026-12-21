@@ -37,6 +37,15 @@ static char events[64];
 static size_t used, final_count, preview_count;
 static HANDLE stop;
 
+/* Only the scan-test binary wraps merge time. Exercise precise debounce
+ * and retention boundaries without delaying or changing the worker clock. */
+static uint64_t merge_time;
+void __real_octans_merge_apply(octans_merge_state_t *, const octans_proto_reading_t *, size_t, uint64_t);
+void __wrap_octans_merge_apply(octans_merge_state_t *m, const octans_proto_reading_t *r,
+                               size_t count, uint64_t now) {
+    __real_octans_merge_apply(m, r, count, merge_time ? merge_time : now);
+}
+
 static void record(char event) {
     if (used + 1 < sizeof(events)) events[used++] = event;
     events[used] = 0;
@@ -815,11 +824,27 @@ static void check_delayed_status(uint16_t pid, const wchar_t *ini) {
     CHECK(v.query_selectable && MultiByteToWideChar(CP_UTF8,0,v.id,-1,key,64));
     CHECK(WritePrivateProfileStringW(L"DeviceQuery",key,L"1",ini));
     octans_engine_reload_intervals(eng,GetTickCount64());
+    uint64_t sample = v.updated_ms;
+    merge_time = sample + 119999;
     CHECK(!octans_engine_poll_background(eng,1) && packets==5);
+    CHECK(octans_engine_get_devices(eng,&v,1)==1 && v.power_state==OCTANS_PWR_DISCHARGING);
+    merge_time = sample + 120000;
+    CHECK(!octans_engine_poll_background(eng,1) && packets==6);
+    CHECK(octans_engine_get_devices(eng,&v,1)==1 && v.power_state==OCTANS_PWR_SLEEPING &&
+          v.updated_ms==sample);
     CHECK(WritePrivateProfileStringW(L"DeviceQuery",key,L"2",ini));
     octans_engine_reload_intervals(eng,GetTickCount64());
-    CHECK(!octans_engine_poll_background(eng,1) && packets==5);
+    merge_time = sample + OCTANS_ASLEEP_KEEP_MS;
+    CHECK(!octans_engine_poll_background(eng,1) && packets==6);
     CHECK(octans_engine_get_devices(eng,&v,1)==1 && v.cached_reading && v.battery_percent==80);
+    ++merge_time;
+    CHECK(!octans_engine_poll_background(eng,1) && packets==6);
+    CHECK(octans_engine_get_devices(eng,&v,1)==1 && v.power_state==OCTANS_PWR_UNKNOWN &&
+          v.battery_percent==-1 && v.updated_ms==sample && v.query_selectable);
+    present=0;
+    CHECK(!octans_engine_poll(eng,1) && !octans_engine_get_devices(eng,&v,1));
+    present=1;
+    merge_time=0;
     CHECK(WritePrivateProfileStringW(L"DeviceQuery",NULL,NULL,ini));
     octans_engine_destroy(eng);
     CHECK(closes == 1);
@@ -880,6 +905,7 @@ static void test_puck_activity(void) {
     puck_packet=3; puck_index=0;
     CHECK(!octans_engine_poll(eng,1) && puck_index==3);
     CHECK(octans_engine_get_devices(eng,&v,1)==1 && v.battery_percent==95 && !v.cached_reading);
+    CHECK(!v.query_selectable); /* Puck MI2..5 share a single receiver and channel. */
     uint64_t stamp=v.updated_ms;
     puck_packet=0; puck_index=0;
     CHECK(!octans_engine_poll_background(eng,1));
@@ -895,6 +921,7 @@ static void test_puck_activity(void) {
     puck_packet=2; puck_index=0;
     CHECK(!octans_engine_poll_background(eng,1));
     CHECK(octans_engine_get_devices(eng,&v,1)==1 && !v.cached_reading && v.battery_percent==95);
+    CHECK(!v.query_selectable);
     present=0;
     CHECK(!octans_engine_poll_background(eng,1));
     present=1; puck_packet=puck_index=0;
@@ -978,13 +1005,33 @@ static void test_rose_output(const wchar_t *ini) {
             octans_engine_reload_intervals(eng,GetTickCount64());
             CHECK(!octans_engine_poll(eng,1) && rose_writes==3);
             CHECK(octans_engine_get_devices(eng,&v,1)==1 && !v.cached_reading);
+            /* An allowed, silent route must keep its normal sleep/removal policy. */
+            int saved_scenario = scenario;
+            scenario = ROSE_SILENT;
+            CHECK(!octans_engine_poll_background(eng,1) && rose_writes==4);
+            CHECK(octans_engine_get_devices(eng,&v,1)==1 && v.power_state==OCTANS_PWR_SLEEPING);
+            present=0;
+            CHECK(!octans_engine_poll(eng,1) && octans_engine_get_devices(eng,&v,1)==1 &&
+                  v.power_state==OCTANS_PWR_SLEEPING);
+            present=1;
+            scenario=saved_scenario;
             CHECK(WritePrivateProfileStringW(L"DeviceQuery",key,L"1bad",ini));
             octans_engine_reload_intervals(eng,GetTickCount64());
-            CHECK(!octans_engine_poll(eng,1) && rose_writes==4);
+            CHECK(!octans_engine_poll(eng,1) && rose_writes==5);
+            CHECK(octans_engine_get_devices(eng,&v,1)==1 && v.battery_percent==75);
+            sample = v.updated_ms;
             CHECK(WritePrivateProfileStringW(L"DeviceQuery",key,L"1",ini));
             octans_engine_reload_intervals(eng,GetTickCount64());
+            merge_time = sample + OCTANS_ASLEEP_KEEP_MS + 1;
+            CHECK(!octans_engine_poll_background(eng,1) && rose_writes==5);
+            CHECK(octans_engine_get_devices(eng,&v,1)==1 && v.cached_reading &&
+                  v.battery_percent==-1 && !v.battery_parts && v.updated_ms==sample);
             present=0;
+            partial=1;
+            CHECK(octans_engine_poll(eng,1)==OCTANS_ERR_IO && octans_engine_get_devices(eng,&v,1)==1);
+            partial=0;
             CHECK(!octans_engine_poll(eng,1) && !octans_engine_get_devices(eng,&v,1));
+            merge_time=0;
             present=1;
             CHECK(WritePrivateProfileStringW(L"DeviceQuery",NULL,NULL,ini));
         } else {

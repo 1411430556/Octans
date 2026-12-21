@@ -731,7 +731,10 @@ static void apply_readings(octans_merge_state_t *m,
             memcpy(s->poll_group[bus], r->poll_group, sizeof(s->poll_group[bus]));
             s->poll_channel[bus] = r->poll_channel;
             s->poll_protocol[bus] = r->poll_protocol;
-            s->view.query_selectable = r->poll_protocol != 0;
+            /* One setting controls the whole card, including the other bus
+             * when it didn't report during this poll. */
+            s->view.query_selectable = (!s->poll_group[0][0] || s->poll_protocol[0]) &&
+                                       (!s->poll_group[1][0] || s->poll_protocol[1]);
         }
         s->last_seen_ms = now_ms;
 

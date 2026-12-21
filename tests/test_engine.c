@@ -14180,6 +14180,41 @@ static void test_receiver_guards_2125(void) {
     }
 }
 
+static void test_query_selectable_dual_bus(void) {
+    for (unsigned first = 0; first < 2; ++first) {
+        octans_merge_state_t m;
+        octans_merge_init(&m);
+        octans_proto_reading_t pair[2];
+        for (unsigned bus = 0; bus < 2; ++bus) {
+            octans_proto_reading_t *r = &pair[bus];
+            octans_reading_init(r);
+            r->valid = 1;
+            r->kind = OCTANS_DEV_MOUSE;
+            r->conn = bus ? OCTANS_CONN_WIRED : OCTANS_CONN_DONGLE_24G;
+            r->power_state = OCTANS_PWR_DISCHARGING;
+            r->battery_percent = 70;
+            r->vid = 0x2717;
+            r->pid = (uint16_t)(0x50A5 + bus);
+            wcscpy(r->name, L"Xiaomi Mouse X1");
+            strcpy(r->poll_group, bus ? "cable" : "receiver");
+            r->poll_protocol = bus ? 0 : 1;
+        }
+        octans_device_slot_t *slot = &m.slots[0];
+        octans_merge_apply(&m, pair + first, 1, 1000);
+        ASSERT_EQ_INT(!first, slot->view.query_selectable);
+        octans_merge_apply(&m, pair + (first ^ 1), 1, 2000);
+        ASSERT_TRUE(slot->in_use && !m.slots[1].in_use && !slot->view.query_selectable);
+        octans_merge_apply(&m, pair, 1, 3000);
+        ASSERT_TRUE(!slot->view.query_selectable && slot->poll_group[1][0]);
+        pair[1].poll_protocol = 2;
+        octans_merge_apply(&m, pair, 2, 4000);
+        ASSERT_TRUE(slot->view.query_selectable);
+        pair[0].poll_protocol = 0;
+        octans_merge_apply(&m, pair, 2, 5000);
+        ASSERT_TRUE(!slot->view.query_selectable && !m.slots[1].in_use);
+    }
+}
+
 static void test_xiaomi_mouse_x1(void) {
     for (int cable_first = 0; cable_first < 2; ++cable_first) {
         octans_merge_state_t m = {0};
@@ -15011,6 +15046,7 @@ int main(void) {
         ASSERT_TRUE(!s->view.is_low_battery && s->view.power_state==OCTANS_PWR_UNKNOWN);
         ASSERT_TRUE(s->last_valid_ms==1 && s->view.updated_ms==1);
     }
+    test_query_selectable_dual_bus();
     test_xiaomi_mouse_x1();
     test_pro_x2();
     test_atk_dual_mode();

@@ -1267,21 +1267,32 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
     const octans_merge_state_t *schedule = !full || eng->incomplete ? &eng->merge : NULL;
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         octans_device_slot_t *s = &eng->merge.slots[i];
-        s->hold_query = 0;
         int mode = s->in_use ? query_mode_for(eng, s) : QUERY_AUTO;
         if (mode) {
+            int allowed = 0, blocked = 0, known_allowed = 0, known_blocked = 0;
             for (unsigned bus = 0; bus < 2; ++bus) {
                 if (!s->poll_protocol[bus] || !s->poll_group[bus][0]) continue;
+                int permit = query_allowed(mode, &g_protocols[s->poll_protocol[bus] - 1]);
+                known_allowed |= permit;
+                known_blocked |= !permit;
                 for (size_t j = 0; j < eng->iface_count; ++j) {
                     const octans_hid_info_t *h = eng->ifaces + j;
                     unsigned channel = h->vid == 0x0B05u && h->pid == 0x1ACEu ? h->usage_page : 0;
                     if (channel != s->poll_channel[bus] || strcmp(h->group_key, s->poll_group[bus])) continue;
                     modes[j] = (uint8_t)mode;
                     routes[j] = s->poll_protocol[bus];
-                    s->hold_query = 1;
+                    allowed |= permit;
+                    blocked |= !permit;
                 }
             }
-            if (!s->hold_query && enumerate && !eng->incomplete) s->drop_when_missing = 1;
+            /* A silent allowed route still ages normally. A held card must
+             * disappear when its last receiver is confirmed unplugged. */
+            int present = allowed || blocked;
+            if (!present && enumerate && !eng->incomplete && known_blocked &&
+                (!known_allowed || s->hold_query)) s->drop_when_missing = 1;
+            s->hold_query = blocked && !allowed;
+        } else {
+            s->hold_query = 0;
         }
         s->poll_deferred = schedule && s->in_use && poll_now_ms < s->poll_due_ms &&
                            !(enumerate && affected_slot(eng, s, added));
@@ -1610,7 +1621,8 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                  * need their own controls. Do not offer an ineffective or unsafe toggle. */
                 if (!dual_razer && !is_sc900 && !is_incott_wireless_feature && !is_by_fa09 &&
                     !is_w8k && !is_barracuda && !info->is_bluetooth && info->group_key[0] &&
-                    info->vid != OCTANS_LOGITECH_VID && g_protocols[p].variant != VAR_INDEP_INCOTT_09)
+                    info->vid != OCTANS_LOGITECH_VID && g_protocols[p].variant != VAR_INDEP_INCOTT_09 &&
+                    g_protocols[p].variant != VAR_INDEP_STEAM_2025)
                     r.poll_protocol = (uint16_t)(p+1);
                 if (eng->cfg.ui_notify && pass >= 0 && eng->keyboard_policy[i] == FA09_DEFAULT &&
                     octans_reading_is_live(&r))
