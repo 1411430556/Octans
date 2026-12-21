@@ -85,7 +85,7 @@ typedef struct octans_device_view {
     uint8_t battery_parts;             /**< 1 when the component levels above are populated. */
     uint8_t startup_preview;           /**< 0 = committed, otherwise OCTANS_PREVIEW_*. */
     uint8_t cached_reading;           /**< Repeated sample, not a fresh battery event. */
-    uint8_t reserved_pad[1];
+    uint8_t query_selectable;         /**< Independently routable vendor HID polling. */
 } octans_device_view_t;
 
 #define OCTANS_DIAG_AGENT_PROBE 2

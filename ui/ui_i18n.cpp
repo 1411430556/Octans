@@ -286,6 +286,11 @@ static const wchar_t * const kStrings[STR_COUNT][UI_LANG_COUNT] = {
     { L"\u7535\u91cf\u8f6e\u8be2\u95f4\u9694", L"\u96fb\u91cf\u8f2a\u8a62\u9593\u9694", L"Battery polling interval", L"\u30d0\u30c3\u30c6\u30ea\u30fc\u306e\u8aad\u307f\u53d6\u308a\u9593\u9694", L"\ubc30\ud130\ub9ac \ud3f4\ub9c1 \uac04\uaca9", L"\u0418\u043d\u0442\u0435\u0440\u0432\u0430\u043b \u043e\u043f\u0440\u043e\u0441\u0430 \u0431\u0430\u0442\u0430\u0440\u0435\u0438" },
     /* STR_POLL_INTERVAL_FMT */
     { L"%d \u79d2", L"%d \u79d2", L"%d sec", L"%d\u79d2", L"%d\ucd08", L"%d \u0441" },
+    /* STR_QUERY_MODE, AUTO, PASSIVE, ACTIVE */
+    { L"识别后电量读取", L"識別後電量讀取", L"After detection", L"認識後の読取", L"인식 후 읽기", L"После обнаружения" },
+    { L"自动（推荐）", L"自動（建議）", L"Auto (default)", L"自動（推奨）", L"자동 (권장)", L"Авто" },
+    { L"仅被动监听", L"僅被動監聽", L"Passive only", L"受信のみ", L"수신만", L"Только приём" },
+    { L"仅主动查询", L"僅主動查詢", L"Active only", L"照会のみ", L"요청만", L"Только запрос" },
     /* STR_CAPSULE_ANCHOR / FIRST / BEFORE / AFTER / LAST / CUSTOM */
     { L"任务栏位置", L"工作列位置", L"Taskbar position", L"タスクバー上の位置", L"작업 표시줄 위치", L"Позиция на панели" },
     { L"最左侧", L"最左側", L"Far left", L"左端", L"맨 왼쪽", L"Левый край" },

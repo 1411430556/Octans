@@ -501,6 +501,8 @@ void ActionResetPanelPosition();
 void ActionSavePanelPosition(int x, int y);
 void ActionToggleAutostart();
 void ActionToggleAutoCheckUpdates();
+int DeviceQueryMode(const char *id);
+bool SetDeviceQueryMode(const char *id, int mode);
 void ActionSetPollIntervalSeconds(int seconds, const char *id);
 void ActionSetThemeMode(ThemeMode mode);
 

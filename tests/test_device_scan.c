@@ -795,7 +795,7 @@ static void test_receiver_io(void) {
     replay = 0;
 }
 
-static void check_delayed_status(uint16_t pid) {
+static void check_delayed_status(uint16_t pid, const wchar_t *ini) {
     const octans_hid_info_t original = devices[0];
     present = replay = 1;
     devices[0] = (octans_hid_info_t){.vid=0x24AE,.pid=pid,.usage_page=0xFF00,.usage=2,
@@ -811,6 +811,16 @@ static void check_delayed_status(uint16_t pid) {
     CHECK(!octans_engine_poll_background(eng, 1));
     CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && v.power_state == OCTANS_PWR_DISCHARGING);
     CHECK(opens == 1 && !closes && packets == 4);
+    wchar_t key[64];
+    CHECK(v.query_selectable && MultiByteToWideChar(CP_UTF8,0,v.id,-1,key,64));
+    CHECK(WritePrivateProfileStringW(L"DeviceQuery",key,L"1",ini));
+    octans_engine_reload_intervals(eng,GetTickCount64());
+    CHECK(!octans_engine_poll_background(eng,1) && packets==5);
+    CHECK(WritePrivateProfileStringW(L"DeviceQuery",key,L"2",ini));
+    octans_engine_reload_intervals(eng,GetTickCount64());
+    CHECK(!octans_engine_poll_background(eng,1) && packets==5);
+    CHECK(octans_engine_get_devices(eng,&v,1)==1 && v.cached_reading && v.battery_percent==80);
+    CHECK(WritePrivateProfileStringW(L"DeviceQuery",NULL,NULL,ini));
     octans_engine_destroy(eng);
     CHECK(closes == 1);
     replay = 0;
@@ -895,7 +905,7 @@ static void test_puck_activity(void) {
     devices[0]=old; replay=0;
 }
 
-static void test_rose_output(void) {
+static void test_rose_output(const wchar_t *ini) {
     /* #120, 38FF:0001. Same descriptor as the user's 68 s capture. */
     present = 1;
     replay = 1;
@@ -912,6 +922,33 @@ static void test_rose_output(void) {
         if (scenario <= ROSE_CONTROL_OK) {
             CHECK(rose_reads == 2 && octans_engine_get_devices(eng, &v, 1) == 1);
             CHECK(v.battery_percent == 75 && v.battery_left == 80 && v.battery_case == 90);
+            CHECK(v.query_selectable);
+            wchar_t key[64];
+            CHECK(MultiByteToWideChar(CP_UTF8,0,v.id,-1,key,64));
+            CHECK(WritePrivateProfileStringW(L"DeviceQuery",L"other-device",L"1",ini));
+            octans_engine_reload_intervals(eng,GetTickCount64());
+            CHECK(!octans_engine_poll_background(eng,1) && rose_writes==2);
+            CHECK(octans_engine_get_devices(eng,&v,1)==1);
+            uint64_t sample = v.updated_ms;
+            CHECK(WritePrivateProfileStringW(L"DeviceQuery",key,L"1",ini));
+            octans_engine_reload_intervals(eng,GetTickCount64());
+            CHECK(!octans_engine_poll_background(eng,1) && rose_writes==2);
+            CHECK(!octans_engine_poll(eng,1) && rose_writes==2);
+            CHECK(octans_engine_get_devices(eng,&v,1)==1 && v.cached_reading &&
+                  v.updated_ms==sample && v.battery_percent==75);
+            CHECK(WritePrivateProfileStringW(L"DeviceQuery",key,L"2",ini));
+            octans_engine_reload_intervals(eng,GetTickCount64());
+            CHECK(!octans_engine_poll(eng,1) && rose_writes==3);
+            CHECK(octans_engine_get_devices(eng,&v,1)==1 && !v.cached_reading);
+            CHECK(WritePrivateProfileStringW(L"DeviceQuery",key,L"1bad",ini));
+            octans_engine_reload_intervals(eng,GetTickCount64());
+            CHECK(!octans_engine_poll(eng,1) && rose_writes==4);
+            CHECK(WritePrivateProfileStringW(L"DeviceQuery",key,L"1",ini));
+            octans_engine_reload_intervals(eng,GetTickCount64());
+            present=0;
+            CHECK(!octans_engine_poll(eng,1) && !octans_engine_get_devices(eng,&v,1));
+            present=1;
+            CHECK(WritePrivateProfileStringW(L"DeviceQuery",NULL,NULL,ini));
         } else {
             CHECK(!octans_engine_get_devices(eng, &v, 1));
             CHECK(rose_reads == (scenario == ROSE_SILENT ? 6 : 0));
@@ -983,11 +1020,11 @@ int main(void) {
     test_receiver_io();
     test_qingyu_idle();
     test_puck_activity();
-    test_rose_output();
-    check_delayed_status(0x1459);
-    check_delayed_status(0x1462);
-    check_delayed_status(0x1417);
-    check_delayed_status(0x1B06);
+    test_rose_output(ini);
+    check_delayed_status(0x1459,ini);
+    check_delayed_status(0x1462,ini);
+    check_delayed_status(0x1417,ini);
+    check_delayed_status(0x1B06,ini);
     octans_hid_set_stop_event(NULL);
     CloseHandle(stop);
     DeleteFileW(ini);

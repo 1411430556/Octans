@@ -730,6 +730,8 @@ static void apply_readings(octans_merge_state_t *m,
             const unsigned bus = r->conn == OCTANS_CONN_WIRED;
             memcpy(s->poll_group[bus], r->poll_group, sizeof(s->poll_group[bus]));
             s->poll_channel[bus] = r->poll_channel;
+            s->poll_protocol[bus] = r->poll_protocol;
+            s->view.query_selectable = r->poll_protocol != 0;
         }
         s->last_seen_ms = now_ms;
 
@@ -913,6 +915,20 @@ static void apply_readings(octans_merge_state_t *m,
         if (!m->slots[i].in_use) continue;
         if (m->slots[i].poll_deferred) continue;
         if (!updated_this_tick[i]) {
+            octans_device_slot_t *s = &m->slots[i];
+            if (s->hold_query) {
+                /* Keep the settings reachable, but never refresh a stale sample or alarm. */
+                s->view.cached_reading = 1;
+                if (now_ms - s->last_valid_ms > OCTANS_ASLEEP_KEEP_MS) {
+                    s->view.battery_percent = -1;
+                    s->view.battery_left = s->view.battery_right = s->view.battery_case = -1;
+                    s->view.battery_parts = s->view.is_low_battery = s->view.is_estimated = 0;
+                    s->view.voltage_mv = 0;
+                    s->view.signal_percent = -1;
+                    if (s->view.power_state != OCTANS_PWR_OFFLINE) s->view.power_state = OCTANS_PWR_UNKNOWN;
+                }
+                continue;
+            }
             /* Pure Windows Bluetooth slots (bt:*) and drop_when_missing slots are gated by live
              * connection state; drop them promptly on disconnect rather than lingering 5 min. */
             if (!m->slots[i].drop_when_missing && !is_bt_id(m->slots[i].view.id) &&

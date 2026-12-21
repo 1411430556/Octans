@@ -302,6 +302,27 @@ typedef struct proto_entry {
     uint8_t flags;
 } proto_entry_t;
 
+static inline int octans_proto_entry_is_passive(const proto_entry_t *entry) {
+    return entry && (entry->tx == TX_LISTEN || (entry->flags & PROTO_F_PASSIVE_ONLY));
+}
+
+/* 已验证只执行只读 GetFeature / GetInputReport 的独立协议。
+ * 只读查询不是被动监听：仅主动模式也保留，仅被动模式同样放行。 */
+static inline int octans_proto_entry_is_read_only(const proto_entry_t *entry) {
+    if (!entry) return 0;
+    if (octans_proto_entry_is_passive(entry)) return 1;
+    if (entry->tx != TX_FEATURE && entry->tx != TX_SPECIAL) return 0;
+    switch ((octans_proto_variant_t)entry->variant) {
+    case VAR_INDEP_ELECOM_R3:       /* HidD_GetInputReport(0x03) */
+    case VAR_INDEP_ZEBRONICS_F6:    /* HidD_GetFeature(0x06) */
+    case VAR_INDEP_JBL_FEATURE:     /* HidD_GetFeature(0x68 / 0x49) */
+    case VAR_INDEP_EWEADN_YDX:      /* 零访问句柄 GetFeature + 输入监听 */
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 /* Compile-time protocol row encoder (obfuscates VID/PID/usage/report IDs in .rdata). */
 #define OCTANS_PROTO(brand, name, vid, pid, up, u, mi, kind, conn, fam, var, tx, rid, rlen, rhead, curve, flags) \
     { (brand), (name), \

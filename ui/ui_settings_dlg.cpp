@@ -33,6 +33,7 @@ enum SettingsHit : int {
     SET_HIT_DISPLAY_MODE,
     SET_HIT_TASKBAR_MONITOR,
     SET_HIT_POLL_INTERVAL,
+    SET_HIT_QUERY_MODE,
     SET_HIT_ANCHOR,
     SET_HIT_CAPSULE_SLIDER,
     SET_HIT_NUMBERS,
@@ -138,7 +139,8 @@ struct SettingsState {
     D2D1_RECT_F rc_slider = {};
     D2D1_RECT_F rc_display_mode = {};
     D2D1_RECT_F rc_taskbar_monitor = {};
-    D2D1_RECT_F rc_poll_interval = {};
+    D2D1_RECT_F rc_poll_interval = {}, rc_query_mode = {};
+    int query_mode = -1;
     D2D1_RECT_F rows[RowCount] = {};
     D2D1_RECT_F rc_details = {}, rc_mode_track = {}, rc_numbers = {}, rc_bold = {}, rc_gap = {};
 
@@ -180,7 +182,7 @@ static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
     const float w = (s.id[0] ? DeviceMenuWidth : GlobalSettingsWidth) * s.width_scale;
     s.logical_w = w;
 
-    const bool compact = max_logical_h > 0 && max_logical_h < (s.id[0] ? 652 : 940);
+    const bool compact = max_logical_h > 0 && max_logical_h < (s.id[0] ? (s.query_mode >= 0 ? 700 : 652) : 940);
 
     float header_h = compact ? 38.0f : 46.0f;
     float close_sz = compact ? 24.0f : 28.0f;
@@ -245,6 +247,11 @@ static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
     s.rc_poll_interval = MakeRect(card_l + 4, poll_y + 4, card_r - 4, poll_y + dropdown - 4);
     s.rc_display_card = MakeRect(card_l, mode_y, card_r, poll_y + dropdown);
     if (s.id[0]) {
+        if (s.query_mode >= 0) {
+            const float query_y = s.rc_display_card.bottom;
+            s.rc_query_mode = MakeRect(card_l + 4, query_y + 4, card_r - 4, query_y + dropdown - 4);
+            s.rc_display_card.bottom += dropdown;
+        }
         s.logical_h = s.rc_display_card.bottom + (compact ? 10 : 16);
         return;
     }
@@ -898,6 +905,29 @@ static void ShowTaskbarMonitorDropdown(SettingsState &s) {
     }
 }
 
+static const wchar_t *QueryModeLabel(int mode) {
+    return Tr(mode == 1 ? STR_QUERY_PASSIVE : mode == 2 ? STR_QUERY_ACTIVE : STR_QUERY_AUTO);
+}
+
+static void ShowQueryModeDropdown(SettingsState &s) {
+    if (!s.id[0] || s.query_mode < 0) return;
+    DropdownItem items[3] = {};
+    for (int i = 0; i < 3; ++i) {
+        wcsncpy(items[i].label, QueryModeLabel(i), ARRAYSIZE(items[i].label) - 1);
+        items[i].selected = s.query_mode == i;
+    }
+    s.open_dropdown_hit = SET_HIT_QUERY_MODE;
+    bool outside = false;
+    int chosen = ShowSettingsDropdown(s, s.rc_query_mode, items, 3, &outside);
+    if (chosen >= 0 && chosen != s.query_mode && SetDeviceQueryMode(s.id, chosen)) s.query_mode = chosen;
+    if (outside && chosen < 0) { DismissSettings(s); return; }
+    if (!s.done && s.hwnd) {
+        SetForegroundWindow(s.hwnd);
+        SetActiveWindow(s.hwnd);
+        RepaintSettings(s);
+    }
+}
+
 static void ShowPollIntervalDropdown(SettingsState &s) {
     static const int intervals[] = {15, 30, 60, 120, 300};
     DropdownItem items[ARRAYSIZE(intervals)] = {};
@@ -1483,6 +1513,13 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                        Tr(STR_POLL_INTERVAL_FMT), s.prefs.poll_interval_seconds);
             draw_dropdown_row(s.rc_poll_interval, SET_HIT_POLL_INTERVAL, Tr(STR_POLL_INTERVAL),
                               !s.id[0] && HasCustomField(DISP_POLL) ? Tr(STR_PER_DEVICE) : poll_interval);
+            if (s.query_mode >= 0) {
+                const float y = s.rc_query_mode.top - 4;
+                rt->DrawLine(MakePt(s.rc_display_card.left + 12, y),
+                             MakePt(s.rc_display_card.right - 12, y), b.Get(), 1);
+                draw_dropdown_row(s.rc_query_mode, SET_HIT_QUERY_MODE, Tr(STR_QUERY_MODE),
+                                  QueryModeLabel(s.query_mode));
+            }
             if (!s.id[0]) {
                 for (int i = 0; i < RowCount; ++i) {
                     const auto &row = s.rows[i];
@@ -1666,6 +1703,7 @@ static int HitTestSettings(const SettingsState &s, float dx, float dy) {
         if (PtInS(s.rc_auto_update, dx, dy)) return SET_HIT_AUTO_UPDATE;
     }
     if (PtInS(s.rc_mode_track, dx, dy)) return SET_HIT_DISPLAY_MODE;
+    if (s.query_mode >= 0 && PtInS(s.rc_query_mode, dx, dy)) return SET_HIT_QUERY_MODE;
     if (PtInS(s.rc_poll_interval, dx, dy)) return SET_HIT_POLL_INTERVAL;
     if (s.prefs.display_mode != DISPLAY_MODE_TRAY_ONLY && PtInS(s.rc_details, dx, dy)) {
         if (PtInS(s.rc_taskbar_monitor, dx, dy)) return SET_HIT_TASKBAR_MONITOR;
@@ -2063,6 +2101,8 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     StartSettingsAnim(*s);
                 } else if (hz == SET_HIT_TASKBAR_MONITOR) {
                     ShowTaskbarMonitorDropdown(*s);
+                } else if (hz == SET_HIT_QUERY_MODE) {
+                    ShowQueryModeDropdown(*s);
                 } else if (hz == SET_HIT_POLL_INTERVAL) {
                     ShowPollIntervalDropdown(*s);
                 } else if (hz == SET_HIT_ANCHOR || hz == SET_HIT_NEBULA) {
@@ -2120,7 +2160,8 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 } else if (s->focused_hit == SET_HIT_RADIUS) {
                     s->focused_hit = SET_HIT_TRANSPARENCY;
                 } else if (s->focused_hit == SET_HIT_POLL_INTERVAL) {
-                    s->focused_hit = s->id[0] ? SET_HIT_NONE : SET_HIT_LANGUAGE;
+                    s->focused_hit = s->query_mode >= 0 ? SET_HIT_QUERY_MODE :
+                                     s->id[0] ? SET_HIT_NONE : SET_HIT_LANGUAGE;
                 } else if (s->focused_hit >= SET_HIT_LANGUAGE && s->focused_hit < SET_HIT_FEEDBACK) {
                     ++s->focused_hit;
                 } else {
@@ -2188,6 +2229,10 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 }
                 if (s->focused_hit == SET_HIT_TASKBAR_MONITOR && s->prefs.display_mode != DISPLAY_MODE_TRAY_ONLY) {
                     ShowTaskbarMonitorDropdown(*s);
+                    return 0;
+                }
+                if (s->focused_hit == SET_HIT_QUERY_MODE) {
+                    ShowQueryModeDropdown(*s);
                     return 0;
                 }
                 if (s->focused_hit == SET_HIT_POLL_INTERVAL) {
@@ -2271,6 +2316,13 @@ bool ShowSettingsDialog(HWND owner, const char *device_id) {
     SettingsState s = {};
     if (device_id && *device_id) strncpy(s.id, device_id, sizeof(s.id) - 1);
     s.prefs = DisplayFor(s.id);
+    if (s.id[0]) {
+        for (size_t i = 0; i < st.device_count; ++i)
+            if (st.devices[i].query_selectable && !strcmp(st.devices[i].id, s.id)) {
+                s.query_mode = DeviceQueryMode(s.id);
+                break;
+            }
+    }
     s.owner = owner;
     s.dpi = GetWindowDpiSafe(owner);
     QueryPerformanceFrequency(&s.qpc_freq);

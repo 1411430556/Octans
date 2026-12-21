@@ -74,6 +74,9 @@ typedef struct {
 struct octans_engine {
     device_interval_t intervals[OCTANS_MAX_DEVICES];
     size_t interval_count;
+    uint64_t query_ids[OCTANS_MAX_DEVICES];
+    uint8_t query_modes[OCTANS_MAX_DEVICES];
+    size_t query_count;
     uint64_t discovery_due_ms;
     volatile LONG generation;
     LONG scanning_generation;
@@ -431,11 +434,54 @@ static uint32_t interval_for(const octans_engine_t *eng, const char *id) {
     return eng->cfg.poll_interval_ms;
 }
 
+/* #252. Identity comes from a successful normal discovery, never VID/PID alone.
+ * A non-default mode may narrow a proven route, never unlock extra probes. */
+enum { QUERY_AUTO, QUERY_PASSIVE, QUERY_ACTIVE };
+
+static int query_mode_for(const octans_engine_t *eng, const octans_device_slot_t *s) {
+    if (!eng->query_count || !s->view.query_selectable) return QUERY_AUTO;
+    uint64_t id = octans_history_view(s->view.id);
+    for (size_t k = 0; k < eng->query_count; ++k)
+        if (eng->query_ids[k] == id) return eng->query_modes[k];
+    return QUERY_AUTO;
+}
+
+static int query_allowed(int mode, const proto_entry_t *entry) {
+    if (mode == QUERY_PASSIVE) return octans_proto_entry_is_read_only(entry);
+    return mode != QUERY_ACTIVE || !octans_proto_entry_is_passive(entry);
+}
+
 int octans_engine_reload_intervals(octans_engine_t *eng, uint64_t now_ms) {
     if (!eng) return 0;
     wchar_t rows[4096] = {0};
     device_interval_t entries[OCTANS_MAX_DEVICES] = {0};
     size_t count = 0;
+    /* Separate section: changing the global interval must not reset per-device modes. */
+    uint8_t previous_mode[OCTANS_MAX_DEVICES];
+    for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i)
+        previous_mode[i] = (uint8_t)query_mode_for(eng, &eng->merge.slots[i]);
+    eng->query_count = 0;
+    GetPrivateProfileSectionW(L"DeviceQuery", rows, ARRAYSIZE(rows), eng->ini_path);
+    for (wchar_t *row = rows, *next; *row && eng->query_count < OCTANS_MAX_DEVICES; row = next) {
+        next = row + wcslen(row) + 1;
+        wchar_t *value = wcschr(row, L'=');
+        if (!value || (value[1] != L'1' && value[1] != L'2') || value[2]) continue;
+        *value++ = 0;
+        char id[64];
+        if (!*row || !WideCharToMultiByte(CP_UTF8, 0, row, -1, id, sizeof(id), NULL, NULL)) continue;
+        eng->query_ids[eng->query_count] = octans_history_view(id);
+        eng->query_modes[eng->query_count++] = (uint8_t)(*value - L'0');
+    }
+    int mode_changed = 0;
+    for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
+        octans_device_slot_t *slot = &eng->merge.slots[i];
+        if (slot->in_use && previous_mode[i] != query_mode_for(eng,slot)) {
+            /* Consume the UI refresh without forcing a full scan of unrelated devices. */
+            mode_changed = 1;
+            slot->poll_due_ms = now_ms;
+        }
+    }
+    rows[0] = 0;
     GetPrivateProfileSectionW(L"DevicePoll", rows, ARRAYSIZE(rows), eng->ini_path);
     for (wchar_t *row = rows, *next; *row && count < OCTANS_MAX_DEVICES; row = next) {
         next = row + wcslen(row) + 1;
@@ -447,7 +493,7 @@ int octans_engine_reload_intervals(octans_engine_t *eng, uint64_t now_ms) {
             !WideCharToMultiByte(CP_UTF8, 0, row, -1, entries[count].id, 64, NULL, NULL)) continue;
         entries[count++].interval_ms = (uint32_t)seconds * 1000u;
     }
-    if (count == eng->interval_count && !memcmp(entries, eng->intervals, count * sizeof(*entries))) return 0;
+    if (count == eng->interval_count && !memcmp(entries, eng->intervals, count * sizeof(*entries))) return mode_changed;
     uint32_t previous[OCTANS_MAX_DEVICES];
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i)
         previous[i] = interval_for(eng, eng->merge.slots[i].view.id);
@@ -796,14 +842,14 @@ static void read_barracuda_headless(octans_engine_t *eng) {
 }
 
 static void poll_user_rules_pass(octans_engine_t *eng,
-                                 int want_auto,
+                                 const uint8_t *modes, int want_auto,
                                  int is_initial_poll,
                                  int *group_hit,
                                  octans_proto_reading_t *readings,
                                  size_t *rcount) {
     for (size_t i = 0; i < eng->iface_count && *rcount < 64; ++i) {
         const octans_hid_info_t *info = &eng->ifaces[i];
-        if (info->vid == 0u || group_hit[i] || eng->keyboard_policy[i] == FA09_K98) continue;
+        if (info->vid == 0u || group_hit[i] || modes[i] || eng->keyboard_policy[i] == FA09_K98) continue;
         for (size_t u = 0; u < eng->user_rule_count && *rcount < 64; ++u) {
             if ((eng->user_rules[u].is_auto ? 1 : 0) != want_auto) continue;
             if (!octans_user_rule_matches_iface(&eng->user_rules[u], info)) continue;
@@ -1215,10 +1261,28 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
     uint32_t previous_slots = 0;
 #endif
     const int discovery_due = full || poll_now_ms >= eng->discovery_due_ms;
+    uint16_t routes[OCTANS_MAX_HID_IFACES] = {0};
+    uint8_t modes[OCTANS_MAX_HID_IFACES] = {0};
     const int previewing = is_initial_poll && !manual && eng->cfg.ui_notify;
     const octans_merge_state_t *schedule = !full || eng->incomplete ? &eng->merge : NULL;
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
         octans_device_slot_t *s = &eng->merge.slots[i];
+        s->hold_query = 0;
+        int mode = s->in_use ? query_mode_for(eng, s) : QUERY_AUTO;
+        if (mode) {
+            for (unsigned bus = 0; bus < 2; ++bus) {
+                if (!s->poll_protocol[bus] || !s->poll_group[bus][0]) continue;
+                for (size_t j = 0; j < eng->iface_count; ++j) {
+                    const octans_hid_info_t *h = eng->ifaces + j;
+                    unsigned channel = h->vid == 0x0B05u && h->pid == 0x1ACEu ? h->usage_page : 0;
+                    if (channel != s->poll_channel[bus] || strcmp(h->group_key, s->poll_group[bus])) continue;
+                    modes[j] = (uint8_t)mode;
+                    routes[j] = s->poll_protocol[bus];
+                    s->hold_query = 1;
+                }
+            }
+            if (!s->hold_query && enumerate && !eng->incomplete) s->drop_when_missing = 1;
+        }
         s->poll_deferred = schedule && s->in_use && poll_now_ms < s->poll_due_ms &&
                            !(enumerate && affected_slot(eng, s, added));
         if (s->in_use && eng->incomplete) {
@@ -1270,6 +1334,11 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
             }
             continue;
         }
+        if (modes[i] && !query_allowed(modes[i], &g_protocols[routes[i]-1])) {
+            query[i] = 0;
+            group_hit[i] = 1;
+            continue;
+        }
         /* #239: skip the whole physical receiver before any saved rule,
          * built-in or broad scan. Startup, actual insertion and manual
          * refresh still get a live query, even after a missed first read. */
@@ -1312,7 +1381,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
 
     if (scan_invalid(eng)) goto interrupted;
     /* Priority 0: Manual user rules from devices.ini (auto rules run after built-in tables) */
-    poll_user_rules_pass(eng, 0, is_initial_poll, group_hit, readings, &rcount);
+    poll_user_rules_pass(eng, modes, 0, is_initial_poll, group_hit, readings, &rcount);
 
     /* First-generation INZONE receivers expose multiple HID collections and
        one serial battery interface. Query once, unless a user rule matched. */
@@ -1379,6 +1448,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
             int is_sc900 = (g_protocols[p].variant == VAR_INDEP_AULA_SC900);
             int is_wild = (octans_dec16(g_protocols[p].pid, 2u) == 0xFFFFu);
             if (pass < 0 ? !is_sc900 : (is_sc900 || is_wild != pass)) continue;
+            if (routes[i] && p+1 != routes[i]) continue;
             if (!octans_proto_matches_iface(&g_protocols[p], info)) continue;
             octans_proto_reading_t r;
             attempted[i] = 1;
@@ -1536,6 +1606,12 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                 }
                 strcpy(r.poll_group, info->group_key);
                 if (info->vid == 0x0B05u && info->pid == 0x1ACEu) r.poll_channel = info->usage_page;
+                /* Separate workers, shared transports and mixed wake/listen sessions
+                 * need their own controls. Do not offer an ineffective or unsafe toggle. */
+                if (!dual_razer && !is_sc900 && !is_incott_wireless_feature && !is_by_fa09 &&
+                    !is_w8k && !is_barracuda && !info->is_bluetooth && info->group_key[0] &&
+                    info->vid != OCTANS_LOGITECH_VID && g_protocols[p].variant != VAR_INDEP_INCOTT_09)
+                    r.poll_protocol = (uint16_t)(p+1);
                 if (eng->cfg.ui_notify && pass >= 0 && eng->keyboard_policy[i] == FA09_DEFAULT &&
                     octans_reading_is_live(&r))
                     learned[i] = (uint16_t)(p + 1);
@@ -1633,7 +1709,11 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
     }
 
     /* Auto-cached vendor rules run after built-in tables and before percentage-only std HID battery */
-    poll_user_rules_pass(eng, 1, is_initial_poll, group_hit, readings, &rcount);
+    /* Never let a timeout in a restricted mode fall through to an unknown-device probe. */
+    if (eng->query_count)
+        for (size_t i = 0; i < eng->iface_count; ++i)
+            if (modes[i]) group_hit[i] = 1;
+    poll_user_rules_pass(eng, modes, 1, is_initial_poll, group_hit, readings, &rcount);
 
     /* Family 1: Standard HID Battery Usage fallback for groups without vendor hit */
     for (size_t i = 0; i < eng->iface_count && rcount < 64; ++i) {

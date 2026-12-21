@@ -45,6 +45,7 @@ typedef struct octans_proto_reading {
        Never exported in the UI snapshot or persisted in preferences. */
     char poll_group[64];
     uint16_t poll_channel;
+    uint16_t poll_protocol;   /**< Matched table index + 1, or zero for non-selectable routes. */
     char source_tag[32];     /**< Diagnostic protocol tag */
 } octans_proto_reading_t;
 

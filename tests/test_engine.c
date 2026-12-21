@@ -14979,6 +14979,19 @@ int main(void) {
     test_oyrein_pong_zero();
     test_dareu_a3();
     test_receiver_guards_2125();
+    {
+        octans_merge_state_t m = {0};
+        octans_device_slot_t *s = &m.slots[0];
+        s->hold_query = s->in_use = 1;
+        s->last_valid_ms = s->view.updated_ms = 1;
+        s->view.battery_percent = 7;
+        s->view.is_low_battery = 1;
+        s->view.power_state = OCTANS_PWR_CHARGING;
+        octans_merge_apply(&m,NULL,0,OCTANS_ASLEEP_KEEP_MS+2);
+        ASSERT_TRUE(s->in_use && s->view.cached_reading && s->view.battery_percent == -1);
+        ASSERT_TRUE(!s->view.is_low_battery && s->view.power_state==OCTANS_PWR_UNKNOWN);
+        ASSERT_TRUE(s->last_valid_ms==1 && s->view.updated_ms==1);
+    }
     test_xiaomi_mouse_x1();
     test_pro_x2();
     test_atk_dual_mode();

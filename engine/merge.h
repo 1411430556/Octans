@@ -25,6 +25,8 @@ typedef struct octans_device_slot {
     /* A single card may represent both the receiver and charging cable. */
     char poll_group[2][64];
     uint16_t poll_channel[2];
+    uint16_t poll_protocol[2];
+    int hold_query; /* A mode restriction kept an attached receiver silent. */
     octans_device_view_t view;
     uint64_t last_seen_ms;
     uint64_t last_valid_ms;

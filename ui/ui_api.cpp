@@ -1060,6 +1060,7 @@ void ActionTriggerFullScan(const char *taskbar_device) {
 void ActionRemoveDevice(const char *device_id) {
     if (!device_id || !device_id[0]) return;
 
+    if (DeviceQueryMode(device_id)) SetDeviceQueryMode(device_id, 0);
     if (auto *entry = FindDisplay(device_id)) {
         if ((entry->mask & DISP_POLL) && !g_state.demo_hooks.on_action) {
             wchar_t dir[MAX_PATH] = {}, ini[MAX_PATH] = {}, key[64] = {};
@@ -1573,6 +1574,28 @@ void ActionToggleAutoCheckUpdates() {
     if (g_state.auto_check_updates && !g_state.update_available) {
         MaybeStartBackgroundUpdateCheck(true);
     }
+}
+
+int DeviceQueryMode(const char *id) {
+    wchar_t dir[MAX_PATH] = {}, ini[MAX_PATH] = {}, key[64] = {}, value[4] = {};
+    if (!id || !*id || g_state.demo_hooks.on_action ||
+        !MultiByteToWideChar(CP_UTF8, 0, id, -1, key, 64)) return 0;
+    GetUiIniPath(dir, ini);
+    if (GetPrivateProfileStringW(L"DeviceQuery", key, L"", value, ARRAYSIZE(value), ini) != 1) return 0;
+    return value[0] == L'1' ? 1 : value[0] == L'2' ? 2 : 0;
+}
+
+bool SetDeviceQueryMode(const char *id, int mode) {
+    if (!id || !*id || mode < 0 || mode > 2) return false;
+    if (g_state.demo_hooks.on_action) return true;
+    wchar_t dir[MAX_PATH] = {}, ini[MAX_PATH] = {}, key[64] = {};
+    if (!MultiByteToWideChar(CP_UTF8, 0, id, -1, key, 64)) return false;
+    GetUiIniPath(dir, ini);
+    if (dir[0]) CreateDirectoryW(dir, nullptr);
+    if (!WritePrivateProfileStringW(L"DeviceQuery", key, mode == 1 ? L"1" : mode == 2 ? L"2" : nullptr, ini))
+        return false;
+    if (g_state.request_background_refresh) g_state.request_background_refresh(g_state.backend_ctx);
+    return true;
 }
 
 void ActionSetPollIntervalSeconds(int seconds, const char *id) {
