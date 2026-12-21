@@ -163,6 +163,8 @@ int octans_proto_parse_jieli_tlv(const uint8_t *buf, size_t len, uint8_t expecte
 void octans_proto_build_via_battery(uint8_t out33[33]);
 void octans_proto_build_semico_aa55(uint8_t cmd, int with_report_id, uint8_t *out_buf, size_t len);
 int octans_proto_parse_semico_aa55(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_shinetek_ml7(uint8_t cmd, uint8_t out65[65]);
+int octans_proto_parse_shinetek_ml7(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_keychron_beacon(const uint8_t *buf,
                                        size_t len,
                                        octans_proto_variant_t var,
@@ -335,6 +337,8 @@ void octans_proto_build_rose_angel(uint8_t seq, uint8_t out64[64]);
 int octans_proto_parse_rose_angel(const uint8_t *buf, size_t len, uint8_t seq, octans_proto_reading_t *out);
 void octans_proto_build_xiaomi(uint8_t prefix, uint8_t out64[64]);
 int octans_proto_parse_xiaomi(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_xiaomi_x1(int is_wired, uint8_t out65[65]);
+int octans_proto_parse_xiaomi_x1(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out);
 void octans_proto_build_finalmouse(uint8_t cmd, uint8_t *out_buf, size_t len);
 int octans_proto_parse_finalmouse(const uint8_t *buf, size_t len, uint8_t expected_cmd, octans_proto_reading_t *out);
 void octans_proto_build_jabra(uint8_t seq, uint8_t cls, uint8_t op, uint8_t out64[64]);
@@ -494,6 +498,7 @@ void octans_proto_build_niceboy_mw400(uint8_t out33[33]);
 int octans_proto_parse_niceboy_mw400(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 
 /* B5 05 status page; chunk 94 and the 67 heartbeat both carry a level. */
+int octans_raigor_confirm_level(const uint8_t page[8], const uint8_t status[8]);
 void octans_proto_build_fantech_raigor(uint8_t out8[8]);
 int octans_proto_parse_fantech_raigor(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 
@@ -527,6 +532,11 @@ static inline uint16_t octans_rapoo_model_pid(uint16_t pid) {
     case 0x4B11: return 0x4B11;
     default: return 0;
     }
+}
+
+static inline int octans_rapoo_vt3(uint16_t pid) {
+    return pid == 0x1462 || pid == 0x4662 || pid == 0x1417 || pid == 0x4617 ||
+           pid == 0x1B06 || pid == 0x4B06;
 }
 
 static inline int octans_rapoo_v2_push(uint16_t vid, uint16_t pid) {

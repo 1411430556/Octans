@@ -271,7 +271,9 @@ typedef enum octans_proto_variant {
     VAR_RAZER_MABEL,
     VAR_SINO_LUNAFURY,
     VAR_INDEP_LOGI_PRO_X2,
-    VAR_INDEP_DAREU_A3
+    VAR_INDEP_DAREU_A3,
+    VAR_INDEP_XIAOMI_X1,
+    VAR_INDEP_SHINETEK_AA55CC33
 } octans_proto_variant_t;
 
 enum {
@@ -1232,6 +1234,19 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("Rapoo", "Rapoo VT9S Air MAX V2", 0x24AE, 0x1B11, 0xFF00, 0x0002, -1,
      OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_RAPOO_PUSH, VAR_RAPOO_MOUSE_R7,
      TX_LISTEN, 0x07, 19, 0x07, CURVE_NONE, PROTO_F_PASSIVE_ONLY | PROTO_F_FORCE_NAME),
+    /* #247. A HUB 2.0 Desktop Nordic L5 and LM20. Never send the Gen-1 query. */
+    OCTANS_PROTO("Rapoo", "Rapoo VT3 MAX", 0x24AE, 0x1417, 0xFF00, 0x0002, -1,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_RAPOO_PUSH, VAR_RAPOO_MOUSE_R7,
+     TX_LISTEN, 0x07, 19, 0x07, CURVE_NONE, PROTO_F_PASSIVE_ONLY | PROTO_F_FORCE_NAME),
+    OCTANS_PROTO("Rapoo", "Rapoo VT3 MAX", 0x24AE, 0x4617, 0xFF00, 0x0002, -1,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_WIRED, FAM_RAPOO_PUSH, VAR_RAPOO_MOUSE_R7,
+     TX_LISTEN, 0x07, 19, 0x07, CURVE_NONE, PROTO_F_PASSIVE_ONLY | PROTO_F_FORCE_NAME | PROTO_F_WIRED),
+    OCTANS_PROTO("Rapoo", "Rapoo VT3 MAX V2", 0x24AE, 0x1B06, 0xFF00, 0x0002, -1,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_RAPOO_PUSH, VAR_RAPOO_MOUSE_R7,
+     TX_LISTEN, 0x07, 19, 0x07, CURVE_NONE, PROTO_F_PASSIVE_ONLY | PROTO_F_FORCE_NAME),
+    OCTANS_PROTO("Rapoo", "Rapoo VT3 MAX V2", 0x24AE, 0x4B06, 0xFF00, 0x0002, -1,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_WIRED, FAM_RAPOO_PUSH, VAR_RAPOO_MOUSE_R7,
+     TX_LISTEN, 0x07, 19, 0x07, CURVE_NONE, PROTO_F_PASSIVE_ONLY | PROTO_F_FORCE_NAME | PROTO_F_WIRED),
     /* A HUB 2.0.0 VT3 V2 manifest: 24AE:1462 (2.4G) / 24AE:4662 (wired),
      * FF00:0002 only; 000E/0001 are firmware-update collections. Report 0x07
      * payload[6]=status (1/2/3), payload[7]=battery; Win32 buffer offsets 7/8. */
@@ -2482,6 +2497,11 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("ThundeRobot", "ThundeRobot X7s Pro Max", 0x3973, 0x0213, 0xFFA0, 0x0002, -1,
      OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_MACHENIKE_ITON,
      TX_OUTPUT_INTR, 0xA0, 64, 0xA1, CURVE_NONE, PROTO_F_DRAIN_FIRST),
+    /* ThundeRobot ML7 (Shinetek AA55CC33 2.4G dongle; shares 1A2C:8FFF with the Semico keyboards,
+     * but the mouse status answer uses command byte 0xFD) */
+    OCTANS_PROTO("ThundeRobot", "ThundeRobot ML7", 0x1A2C, 0x8FFF, 0xFF02, 0x0002, 0,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_SHINETEK_AA55CC33,
+     TX_OUTPUT_INTR, 0x00, 65, 0xFD, CURVE_NONE, PROTO_F_DRAIN_FIRST | PROTO_F_FORCE_NAME),
     /* AULA SC900 Pro 8K & INCOTT G23 Pro: shared PixArt 093A:522C/622C persistent 0x09 push */
     OCTANS_PROTO("AULA", "SC900 Pro", 0x093A, 0x522C, 0xFF05, 0x0001, 3,
      OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_AULA_SC900,
@@ -2912,6 +2932,16 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("Xiaomi", "Xiaomi Wireless Mouse 4 Pro (BT)", 0x2717, 0x5111, 0xFFEF, 0x0000, -1,
      OCTANS_DEV_MOUSE, OCTANS_CONN_BLUETOOTH, FAM_INDEP, VAR_INDEP_XIAOMI_M002,
      TX_FEATURE, 0x05, 64, 0x16, CURVE_NONE, PROTO_F_NONE),
+    /* Xiaomi Mouse X1 (XiaoMiMouseLibrary.dll in Xiaomi G-HUB):
+     * MI_02 UP=0xFFFF:0x0001 65B Feature Report 0x00, cmd [08 81 01 <target>]
+     * (<target>=0x02 for 2.4G 2717:50A5, 0x00 for wired 2717:50A6) + LE16 sum at [63..64];
+     * reply has status 0x01 at [1], command echo at [2..5], battery 1..100 at [7]. */
+    OCTANS_PROTO("Xiaomi", "Xiaomi Mouse X1", 0x2717, 0x50A5, 0xFFFF, 0x0001, 2,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_XIAOMI_X1,
+     TX_FEATURE, 0x00, 65, 0x01, CURVE_NONE, PROTO_F_FORCE_NAME),
+    OCTANS_PROTO("Xiaomi", "Xiaomi Mouse X1", 0x2717, 0x50A6, 0xFFFF, 0x0001, 2,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_WIRED, FAM_INDEP, VAR_INDEP_XIAOMI_X1,
+     TX_FEATURE, 0x00, 65, 0x01, CURVE_NONE, PROTO_F_FORCE_NAME | PROTO_F_WIRED),
     /* TOGAR CDevG5KB wired Feature command. The variant checks the vendor collection. */
     OCTANS_PROTO("TOGAR", "TOGAR T9", 0x258A, 0x00FD, 0x0000, 0x0000, -1,
      OCTANS_DEV_KEYBOARD, OCTANS_CONN_WIRED, FAM_KEYBOARD, VAR_KB_TOGAR_T9,

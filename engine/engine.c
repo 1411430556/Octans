@@ -583,11 +583,13 @@ static int poll_rapoo_events(octans_engine_t *eng, const proto_entry_t *entry,
         }
     }
     octans_proto_init_reading_from_entry(entry, info, out);
-    uint8_t buf[32];
+    uint8_t buf[64];
+    if (dev->input_len > sizeof(buf)) { octans_hid_close(dev); return 0; }
     const int mouse = entry->variant == VAR_RAPOO_MOUSE_R7;
     const int push_only = octans_rapoo_v2_push(info->vid, info->pid);
     if (mouse && !push_only && octans_hid_get_input_report(dev, 7, buf, dev->input_len) > 0 &&
         octans_proto_parse_rapoo(buf, dev->input_len, entry->variant, out)) {
+        if (octans_rapoo_vt3(info->pid)) out->conn = entry->conn;
         /* InputReport is the current snapshot. Discard buffered older events. */
         if (slot->initialized) octans_hid_drain(dev, 32);
         slot->initialized = 1;
@@ -602,6 +604,7 @@ static int poll_rapoo_events(octans_engine_t *eng, const proto_entry_t *entry,
         if (push_only) octans_parse_rapoo_v2_push(buf, (size_t)n, out);
         else if (!mouse || buf[0] == 7) octans_proto_parse_rapoo(buf, (size_t)n, entry->variant, out);
     }
+    if (out->valid && mouse && octans_rapoo_vt3(info->pid)) out->conn = entry->conn;
     return out->valid;
 }
 
@@ -1385,8 +1388,9 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
             int is_w8k = (g_protocols[p].variant == VAR_KB_BYTECH_W8K && !(g_protocols[p].flags & PROTO_F_WIRED));
             int is_rapoo_events = g_protocols[p].variant == VAR_RAPOO_AESCO_BA ||
                 (g_protocols[p].variant == VAR_RAPOO_MOUSE_R7 &&
-                 (info->pid == 0x1460 || octans_rapoo_v2_push(info->vid, info->pid)) &&
-                 info->input_len == 19 && info->usage == 2 && !info->is_system_exclusive);
+                 (info->pid == 0x1460 || octans_rapoo_vt3(info->pid) || octans_rapoo_v2_push(info->vid, info->pid)) &&
+                 (info->input_len == 19 || (octans_rapoo_vt3(info->pid) && info->input_len == 64)) &&
+                 info->usage == 2 && !info->is_system_exclusive);
             int is_wob = g_protocols[p].variant == VAR_KB_WOB_RAINY75V2 &&
                          info->pid == 0x3071u && info->interface_num == 2 &&
                          info->input_len == 257u && info->output_len == 257u;

@@ -1766,6 +1766,43 @@ int octans_proto_parse_semico_aa55(const uint8_t *buf, size_t len, octans_proto_
     return 1;
 }
 
+void octans_proto_build_shinetek_ml7(uint8_t cmd, uint8_t out65[65]) {
+    if (!out65) return;
+    memset(out65, 0, 65);
+    out65[0] = 0x00u; /* report id */
+    out65[1] = 0x2Bu; /* ML7 query length marker */
+    out65[2] = 0xAAu;
+    out65[3] = 0x55u;
+    out65[4] = 0xCCu;
+    out65[5] = 0x33u;
+    out65[6] = 0x03u; /* ML7 query sub-command */
+    out65[7] = cmd;
+}
+
+int octans_proto_parse_shinetek_ml7(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    if (!buf || len < 8u || !out) return 0;
+    const uint8_t *p = NULL;
+    if (buf[0] == 0xAAu && buf[1] == 0x55u && buf[2] == 0xCCu && buf[3] == 0x33u) {
+        p = buf;
+    } else if (len >= 8u && buf[0] == 0x00u &&
+               buf[1] == 0xAAu && buf[2] == 0x55u && buf[3] == 0xCCu && buf[4] == 0x33u) {
+        p = buf + 1;
+    } else {
+        return 0;
+    }
+    /* The AA55CC33 header is shared with the Semico keyboards (status answer 0x0E); the ML7
+     * mouse reports its battery level under command byte 0xFD. */
+    if (p[4] != 0xFDu) return 0;
+    uint8_t pct = p[5];
+    if (pct > 100u) return 0;
+    out->battery_percent = (int8_t)pct;
+    /* byte7 is a fixed 0x01 on the ML7 (verified identical while charging and discharging), so
+     * no charging state is encoded; a wireless mouse on its 2.4G dongle is discharging. */
+    out->power_state = OCTANS_PWR_DISCHARGING;
+    out->valid = 1;
+    return 1;
+}
+
 int octans_proto_parse_keyboard(const uint8_t *buf,
                                 size_t len,
                                 octans_proto_variant_t var,
@@ -4235,6 +4272,45 @@ int octans_proto_parse_xiaomi(const uint8_t *buf, size_t len, octans_proto_readi
     return 1;
 }
 
+/* Xiaomi Mouse X1 (XiaoMiMouseLibrary.dll in Xiaomi G-HUB):
+ * MI_02 UP=0xFFFF:0x0001 65B Feature Report 0x00, cmd [08 81 01 <target>]
+ * (<target>=0x02 for 2.4G 2717:50A5, 0x00 for wired 2717:50A6) + LE16 sum at [63..64].
+ * Reply has status 0x01 at [1] (0x02 = busy/pending), command echo at [2..5],
+ * battery 1..100 at [7], and matching LE16 sum at [63..64]. */
+void octans_proto_build_xiaomi_x1(int is_wired, uint8_t out65[65]) {
+    if (!out65) return;
+    memset(out65, 0, 65u);
+    out65[2] = 0x08u;
+    out65[3] = 0x81u;
+    out65[4] = 0x01u;
+    out65[5] = is_wired ? 0x00u : 0x02u;
+    uint16_t sum = 0u;
+    for (size_t i = 0u; i < 63u; ++i) sum = (uint16_t)(sum + out65[i]);
+    out65[63] = (uint8_t)(sum & 0xFFu);
+    out65[64] = (uint8_t)(sum >> 8);
+}
+
+int octans_proto_parse_xiaomi_x1(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out) {
+    if (!buf || !out || len != 65u) return 0;
+    uint8_t target = is_wired ? 0x00u : 0x02u;
+    if (buf[0] != 0x00u || buf[1] != 0x01u ||
+        buf[2] != 0x08u || buf[3] != 0x81u || buf[4] != 0x01u || buf[5] != target) {
+        return 0;
+    }
+    uint16_t sum = 0u;
+    for (size_t i = 0u; i < 63u; ++i) sum = (uint16_t)(sum + buf[i]);
+    if (buf[63] != (uint8_t)(sum & 0xFFu) || buf[64] != (uint8_t)(sum >> 8)) return 0;
+    uint8_t pct = buf[7];
+    if (pct < 1u || pct > 100u) return 0;
+    out->battery_percent = (int8_t)pct;
+    out->is_estimated = 0;
+    out->power_state = is_wired
+                     ? (pct >= 100u ? OCTANS_PWR_FULL : OCTANS_PWR_CHARGING)
+                     : OCTANS_PWR_DISCHARGING;
+    out->valid = 1;
+    return 1;
+}
+
 void octans_proto_build_finalmouse(uint8_t cmd, uint8_t *out_buf, size_t len) {
     if (!out_buf || len < 4u) return;
     memset(out_buf, 0, len);
@@ -6198,6 +6274,9 @@ int octans_proto_parse_indep(const uint8_t *buf,
     case VAR_INDEP_MACHENIKE_ITON:
         return octans_proto_parse_machenike_iton(buf, len, out);
 
+    case VAR_INDEP_SHINETEK_AA55CC33:
+        return octans_proto_parse_shinetek_ml7(buf, len, out);
+
     case VAR_INDEP_INCOTT_09:
         return octans_proto_parse_incott(buf, len, out);
 
@@ -6268,6 +6347,9 @@ int octans_proto_parse_indep(const uint8_t *buf,
 
     case VAR_INDEP_XIAOMI_M002:
         return octans_proto_parse_xiaomi(buf, len, out);
+
+    case VAR_INDEP_XIAOMI_X1:
+        return octans_proto_parse_xiaomi_x1(buf, len, out->conn == OCTANS_CONN_WIRED, out);
 
     case VAR_INDEP_SKULLCANDY_RACE:
         return octans_proto_parse_skullcandy(buf, len, out);
@@ -6473,7 +6555,7 @@ int octans_proto_skip_generic(uint16_t vid, uint16_t pid) {
     if (vid == 0x25A7u) return pid == 0xFA70u;
     /* A HUB 2.0 identifies these VT7 Pro V2 / VT3 V2 PIDs as Nordic Gen 2. Keep the passive
      * exact rows when Report 0x07 is unavailable and skip legacy active fallbacks. */
-    if (vid == 0x24AEu) return pid == 0x14A7u || pid == 0x46A7u || pid == 0x1462u || pid == 0x4662u;
+    if (vid == 0x24AEu) return pid == 0x14A7u || pid == 0x46A7u || octans_rapoo_vt3(pid);
     if (vid == 0x38B1u) return pid == 0x3419u;
     /* Leadjoy Xeno Pro: 4131:830A MI_03 owns an exact active row; 4131:8008 is the
      * R20 receiver that stays online with identity-only pushes while charging/offline.
@@ -6822,6 +6904,12 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     uint16_t u   = octans_dec16(e->usage, 4u);
     if (vid != 0xFFFFu && vid != info->vid) return 0;
     if (pid != 0xFFFFu && pid != info->pid) return 0;
+    if (e->variant == VAR_INDEP_SHINETEK_AA55CC33)
+        return info->interface_num == 0 && info->usage_page == 0xFF02 && info->usage == 2 &&
+               info->input_len == 65 && info->output_len == 65 && !info->feature_len &&
+               !info->is_bluetooth && !info->is_system_exclusive && !info->open_error &&
+               (!_wcsicmp(info->product, L"USB Composite Device") ||
+                !_wcsicmp(info->product, L"ML7") || !_wcsicmp(info->product, L"ML7 Driver 2.4G"));
     if (info->vid == 0x260D && info->pid == 0x2038)
         return e->variant == VAR_INDEP_DAREU_A3 && info->interface_num == 3 &&
                !info->is_system_exclusive && !info->is_bluetooth && !info->open_error &&
@@ -6888,8 +6976,11 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
         (info->is_bluetooth || info->is_system_exclusive || info->usage != 0u ||
          info->input_len || info->output_len || info->feature_len != 65u)) return 0;
     /* A HUB 2.0.0 VT3 V2 and VT7 V2: FF00:000E/0001 are firmware-update only. */
-    if (info->vid == 0x24AEu && (info->pid == 0x1462u || info->pid == 0x4662u ||
-                                info->pid == 0x1460u || info->pid == 0x4660u) &&
+    if (info->vid == 0x24AEu && octans_rapoo_vt3(info->pid) &&
+        (e->variant != VAR_RAPOO_MOUSE_R7 || pid == 0xFFFFu ||
+         info->is_bluetooth || info->is_system_exclusive ||
+         info->usage_page != 0xFF00u || info->usage != 2u)) return 0;
+    if (info->vid == 0x24AEu && (info->pid == 0x1460u || info->pid == 0x4660u) &&
         (info->usage_page != 0xFF00u || info->usage != 0x0002u)) return 0;
     /* HyperX Cloud Flight: only the 20-byte vendor status collection (Usage 0x0303) may
      * claim this row. The 2-byte FFC0:0001 power/mute node and the 64-byte FF00:0001
@@ -7069,6 +7160,12 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     if (e->variant == VAR_INDEP_EWEADN_YDX && info->input_len < 6u) return 0;
     /* Xiaomi M002 answers only on its 63B Feature collection; ignore the mouse/keyboard siblings. */
     if (e->variant == VAR_INDEP_XIAOMI_M002 && info->feature_len < 6u) return 0;
+    /* Xiaomi Mouse X1 answers only on its MI_02 65B Feature-only collection; reject MI_01 FEAT=64. */
+    if (e->variant == VAR_INDEP_XIAOMI_X1 &&
+        (info->open_error || info->interface_num != 2 || info->is_bluetooth || info->is_system_exclusive ||
+         info->feature_len != 65u || info->input_len != 0u || info->output_len != 0u)) {
+        return 0;
+    }
     if (e->variant == VAR_INDEP_VGN_ZHOU &&
         (info->is_bluetooth || info->is_system_exclusive || info->output_len < 64u ||
          info->input_len < 3u)) return 0;
@@ -8125,7 +8222,29 @@ static int query_hp_e1lv(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
 
 static void dbg_hex(const char *tag, const uint8_t *buf, int n);
 
-static int query_inphic_m9(octans_hid_dev_t *dev, octans_proto_reading_t *out, int debug) {
+/* #238. A generic 0064 may answer M9 status with a constant 43.
+ * Only substitute a level when two different captured readbacks agree. */
+int octans_raigor_confirm_level(const uint8_t page[8], const uint8_t status[8]) {
+    if (!page || !status || memcmp(page, (uint8_t[]){0xB5,5,0x94,4}, 4) ||
+        status[0] != 0xB5 || (status[1] != 0x2D && status[1] != 0x67) ||
+        status[2] != 4 || page[4] != status[5] || page[5] != status[6] ||
+        !page[6] || page[6] > 100 || page[6] != status[7]) return -1;
+    return page[6];
+}
+
+static int read_raigor_level(octans_hid_dev_t *dev) {
+    static const uint8_t req[2][8] = {{0xB5,5,0x94,4}, {0xB5,0x2D}};
+    uint8_t data[2][8];
+    for (int i = 0; i < 2; ++i) {
+        if (octans_hid_paused() || octans_hid_write_output_intr_only(dev, req[i], 8) ||
+            octans_hid_read_input(dev, data[i], 8, 80) != 8) return -1;
+        if (!i && memcmp(data[0], req[0], 4)) return -1;
+    }
+    return octans_raigor_confirm_level(data[0], data[1]);
+}
+
+static int query_inphic_m9(octans_hid_dev_t *dev, const octans_hid_info_t *info,
+                           octans_proto_reading_t *out, int debug) {
     static const uint8_t status_query[8] = {0xB5u, 0x20u};
     static const uint8_t link_query[8] = {0xB5u, 0x01u};
     static const uint8_t charge_query[8] = {0xB5u, 0x05u, 0x58u, 0x04u};
@@ -8158,6 +8277,16 @@ static int query_inphic_m9(octans_hid_dev_t *dev, octans_proto_reading_t *out, i
         }
     }
     if (!got) return 0;
+    if (!out->asleep && out->battery_percent == 67 && info->vid == 0x1EA7 &&
+        info->pid == 0x0064 && info->version == 0x0200 && !info->manufacturer[0] &&
+        !_wcsicmp(info->product, L"2.4G Mouse")) {
+        int level = read_raigor_level(dev);
+        if (level >= 0) {
+            out->battery_percent = (int8_t)level;
+            /* This layout has no reliable M9 charging register. */
+            return 1;
+        }
+    }
 
     /* Charging lives in address 0x58. Only probe it while awake; a sleeping
      * device will not answer and must keep its battery reading rather than drop to 0%. */
@@ -10742,6 +10871,12 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                 req[1] = cmds[ci];
                 ok = hid_query_out_parse(&dev, req, olen, 4, 180u, 3, octans_proto_parse_machenike_iton, out);
             }
+        } else if (e->variant == VAR_INDEP_SHINETEK_AA55CC33 &&
+                   dev.input_len == 65 && dev.output_len == 65 && dev.can_read) {
+            /* ML7 1.0.4.7. Only the battery request confirmed by the contributor. */
+            octans_proto_build_shinetek_ml7(0xBCu, req);
+            ok = hid_query_tx_ctx(&dev, 3, req, 65, 2, 100, -65, wrap_plain_parse,
+                                  (void *)octans_proto_parse_shinetek_ml7, out);
         } else if (e->variant == VAR_INDEP_INCOTT_09 && dev.feature_len >= 9u) {
             size_t flen = (dev.feature_len <= sizeof(req)) ? dev.feature_len : 64u;
             memset(req, 0, flen);
@@ -10861,7 +10996,7 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             ok = query_hp_e1lv(&dev, out);
         } else if (e->variant == VAR_INDEP_INPHIC_M9 && dev.input_len == 8u &&
                    dev.output_len == 8u && dev.can_read) {
-            ok = query_inphic_m9(&dev, out, debug_log);
+            ok = query_inphic_m9(&dev, info, out, debug_log);
         } else if (e->variant == VAR_INDEP_INPHIC_BYKC && dev.input_len >= 32u &&
                    dev.output_len >= 16u && dev.can_read) {
             ok = query_inphic_bykc(&dev, out);
@@ -11343,6 +11478,12 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                 int n = octans_hid_get_feature(&dev, 0x05u, xm, flen);
                 if (n >= 6 && octans_proto_parse_xiaomi(xm, (size_t)n, out)) ok = 1;
             }
+        } else if (e->variant == VAR_INDEP_XIAOMI_X1 && dev.feature_len == 65u) {
+            int is_wired = (e->flags & PROTO_F_WIRED) != 0;
+            uint8_t x1[65];
+            octans_proto_build_xiaomi_x1(is_wired, x1);
+            ok = hid_query_feat_ctx(&dev, x1, 65u, 0x00u, 2, is_wired ? 20u : 40u, 65,
+                                    wrap_parse_family, (void *)e, out);
         } else if (e->variant == VAR_INDEP_XIBERIA_K03S && dev.output_len == 64u &&
                    dev.input_len == 64u && dev.can_read) {
             req[0] = 0x55u;
@@ -12062,8 +12203,20 @@ int octans_proto_query_iface_cached(const proto_entry_t *e,
     if (e->variant == VAR_RAZER_BARRACUDA_X_RACE) return 0;
     if (e->variant == VAR_KB_TOGAR_T9 && !octans_proto_matches_iface(e, info)) return 0;
     if (e->variant == VAR_KB_SEMICO_AA55 && !is_semico_aa55_iface(info)) return 0;
+    /* #255 shares its IDs and report size with AK820 keyboards. A generic
+     * label alone is insufficient. Require a mouse in this physical group. */
+    if (e->variant == VAR_INDEP_SHINETEK_AA55CC33) {
+        if (!octans_proto_matches_iface(e, info) || !ifaces || !info->group_key[0]) return 0;
+        size_t i = 0;
+        for (; i < iface_count; ++i) {
+            const octans_hid_info_t *h = &ifaces[i];
+            if (h->vid == info->vid && h->pid == info->pid && !h->is_bluetooth &&
+                h->usage_page == 1 && h->usage == 2 && !strcmp(h->group_key, info->group_key)) break;
+        }
+        if (i == iface_count) return 0;
+    }
     /* User rules and discovery may bypass the normal table lookup. */
-    if ((e->variant == VAR_INDEP_DAREU_A3 || (info->vid == 0x260D && info->pid == 0x2038) ||
+    if ((e->variant == VAR_INDEP_XIAOMI_X1 || e->variant == VAR_INDEP_DAREU_A3 || (info->vid == 0x260D && info->pid == 0x2038) ||
          e->variant == VAR_INDEP_LOGI_PRO_X2 || (info->vid == 0x046D && info->pid == 0x0AF7) ||
          e->variant == VAR_INDEP_ZG4 || e->variant == VAR_RAZER_MABEL ||
          (info->vid == 0x3654u && info->pid == 0x5055u) ||
@@ -12094,6 +12247,7 @@ int octans_proto_query_iface_cached(const proto_entry_t *e,
          e->variant == VAR_SCYROX_CARD ||
          e->variant == VAR_ATK_COMPX_8K || (e->variant == VAR_INDEP_VGN_LDMS && info->pid == 0x1A29u) ||
          e->variant == VAR_ATK_PHANTOM_8K || e->variant == VAR_INDEP_VGN_KC2 ||
+         (info->vid == 0x24AE && octans_rapoo_vt3(info->pid)) ||
          octans_rapoo_v2_push(info->vid, info->pid) ||
          e->variant == VAR_INDEP_LBM1PRO) &&
         !octans_proto_matches_iface(e, info)) return 0;
