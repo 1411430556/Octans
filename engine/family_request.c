@@ -8248,6 +8248,42 @@ static int query_hp_e1lv(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
 
 static void dbg_hex(const char *tag, const uint8_t *buf, int n);
 
+/* #258: a mixed receiver may already deliver the mouse reply during
+ * the keyboard query. Learn the actual protocol for subsequent polls. */
+int octans_ml7_mixed_reply(const octans_hid_info_t *info, const octans_hid_info_t *all,
+                           size_t count, const uint8_t *buf, size_t n, octans_proto_reading_t *out) {
+    if (!buf || !out || n != 65 || buf[0] || buf[5] != 0xFD || buf[7] != 1 ||
+        octans_ml7_route(info, all, count) != 2) return 0;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (g_protocols[i].variant != VAR_INDEP_SHINETEK_AA55CC33) continue;
+        octans_proto_reading_t mouse;
+        init_reading_from_entry(g_protocols+i, info, &mouse);
+        if (!octans_proto_parse_shinetek_ml7(buf, n, &mouse)) return 0;
+        mouse.poll_protocol = (uint16_t)(i+1);
+        *out = mouse;
+        return 1;
+    }
+    return 0;
+}
+
+static int query_ml7(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
+    /* Only BC and 04 have hardware evidence. Allow six empty BC reads
+     * and a delayed 04 response, with at most 2100 ms of read waits. */
+    static const uint8_t cmds[] = {0xBC, 0x04};
+    uint8_t buf[65];
+    for (unsigned i = 0; i < sizeof(cmds); ++i) {
+        octans_proto_build_shinetek_ml7(cmds[i], buf);
+        if (octans_hid_paused() || octans_hid_write_output_intr_only(dev, buf, sizeof(buf))) return 0;
+        for (int t = 0; t < 6; ++t) {
+            int n = octans_hid_read_input(dev, buf, sizeof(buf), i ? 300u : 50u);
+            if (n < 0 || octans_hid_paused()) return 0;
+            if (n == 65 && !buf[0] && buf[7] == 1 &&
+                octans_proto_parse_shinetek_ml7(buf, (size_t)n, out)) return 1;
+        }
+    }
+    return 0;
+}
+
 /* #238. A generic 0064 may answer M9 status with a constant 43.
  * Only substitute a level when two different captured readbacks agree. */
 int octans_raigor_confirm_level(const uint8_t page[8], const uint8_t status[8]) {
@@ -10319,6 +10355,10 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                     int n = octans_hid_read_input(&dev, resp, sizeof(resp), read_ms);
                     if (n <= 0) continue;
                     if (octans_proto_parse_semico_aa55(resp, (size_t)n, out)) { ok = 1; break; }
+                    if (octans_ml7_mixed_reply(info, all_ifaces, all_iface_count, resp, (size_t)n, out)) {
+                        ok = 1;
+                        break;
+                    }
                     if (debug_log) dbg_hex("semico", resp, n);
                 }
             }
@@ -10899,10 +10939,7 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             }
         } else if (e->variant == VAR_INDEP_SHINETEK_AA55CC33 &&
                    dev.input_len == 65 && dev.output_len == 65 && dev.can_read) {
-            /* ML7 1.0.4.7. Only the battery request confirmed by the contributor. */
-            octans_proto_build_shinetek_ml7(0xBCu, req);
-            ok = hid_query_tx_ctx(&dev, 3, req, 65, 2, 100, -65, wrap_plain_parse,
-                                  (void *)octans_proto_parse_shinetek_ml7, out);
+            ok = query_ml7(&dev, out);
         } else if (e->variant == VAR_INDEP_INCOTT_09 && dev.feature_len >= 9u) {
             size_t flen = (dev.feature_len <= sizeof(req)) ? dev.feature_len : 64u;
             memset(req, 0, flen);

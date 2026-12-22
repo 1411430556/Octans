@@ -1398,6 +1398,12 @@ static void test_keyboards_and_independent(void) {
     ASSERT_EQ_INT(0x03, ml7_req[6]);
     ASSERT_EQ_INT(0xBC, ml7_req[7]);
 
+    octans_proto_build_shinetek_ml7(0x04, ml7_req);
+    ASSERT_EQ_INT(4,ml7_req[7]);
+    const uint8_t ml7_retry[65] = {0,0xAA,0x55,0xCC,0x33,0xFD,81,1};
+    ASSERT_EQ_INT(0,octans_proto_parse_semico_aa55(ml7_retry,65,&r));
+    ASSERT_EQ_INT(1,octans_proto_parse_shinetek_ml7(ml7_retry,65,&r));
+    ASSERT_EQ_INT(81,r.battery_percent);
     const uint8_t ml7_dis[8] = {0x00, 0xAA, 0x55, 0xCC, 0x33, 0xFD, 0x22, 0x01}; /* 34% discharging */
     octans_reading_init(&r);
     ASSERT_EQ_INT(1, octans_proto_parse_shinetek_ml7(ml7_dis, sizeof(ml7_dis), &r));
@@ -14159,6 +14165,18 @@ static void test_receiver_guards_2125(void) {
     siblings[1].usage = 6;
     ASSERT_EQ_INT(1,octans_ml7_route(&h,siblings,1));
     ASSERT_EQ_INT(2,octans_ml7_route(&h,siblings,2));
+    ASSERT_EQ_INT(VAR_KB_SEMICO_AA55,first_matching_variant_two_pass(&h));
+    uint8_t fd[65]={0,0xAA,0x55,0xCC,0x33,0xFD,81,1};
+    ASSERT_TRUE(octans_ml7_mixed_reply(&h,siblings,2,fd,65,&r));
+    ASSERT_EQ_INT(OCTANS_DEV_MOUSE,r.kind);
+    ASSERT_EQ_INT(81,r.battery_percent);
+    ASSERT_EQ_INT(ml7-g_protocols+1,r.poll_protocol);
+    ASSERT_TRUE(!octans_ml7_mixed_reply(&h,siblings+1,1,fd,65,&r));
+    fd[5]=0x0E;
+    ASSERT_TRUE(!octans_ml7_mixed_reply(&h,siblings,2,fd,65,&r));
+    siblings[1].interface_num=1;
+    ASSERT_EQ_INT(2,octans_ml7_route(&h,siblings,2));
+    siblings[1].interface_num=0;
     ASSERT_EQ_INT(0,octans_ml7_route(&h,siblings+1,1));
     siblings[0].interface_num = 1;
     ASSERT_EQ_INT(0,octans_ml7_route(&h,siblings,2));

@@ -1615,6 +1615,10 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                         wcscpy(r.name, L"KZZI K98 Pro");
                     }
                 }
+                /* A mixed Semico collection can return an ML7 status instead. */
+                uint16_t matched = (uint16_t)(p+1);
+                if (g_protocols[p].variant == VAR_KB_SEMICO_AA55 && r.poll_protocol)
+                    matched = r.poll_protocol;
                 strcpy(r.poll_group, info->group_key);
                 if (info->vid == 0x0B05u && info->pid == 0x1ACEu) r.poll_channel = info->usage_page;
                 /* Separate workers, shared transports and mixed wake/listen sessions
@@ -1623,10 +1627,10 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                     !is_w8k && !is_barracuda && !info->is_bluetooth && info->group_key[0] &&
                     info->vid != OCTANS_LOGITECH_VID && g_protocols[p].variant != VAR_INDEP_INCOTT_09 &&
                     g_protocols[p].variant != VAR_INDEP_STEAM_2025)
-                    r.poll_protocol = (uint16_t)(p+1);
+                    r.poll_protocol = matched;
                 if (eng->cfg.ui_notify && pass >= 0 && eng->keyboard_policy[i] == FA09_DEFAULT &&
                     octans_reading_is_live(&r))
-                    learned[i] = (uint16_t)(p + 1);
+                    learned[i] = matched;
                 order[rcount] = (uint8_t)i;
                 readings[rcount++] = r;
                 if (dual_razer && rcount < 64 && !octans_merge_deferred(schedule, info->group_key, 1) &&

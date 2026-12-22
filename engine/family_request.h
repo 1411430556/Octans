@@ -165,6 +165,8 @@ void octans_proto_build_semico_aa55(uint8_t cmd, int with_report_id, uint8_t *ou
 int octans_proto_parse_semico_aa55(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 /* 0 keyboard only / 1 ML7 only / 2 ambiguous, keyboard gets first attempt. */
 int octans_ml7_route(const octans_hid_info_t *info, const octans_hid_info_t *all, size_t count);
+int octans_ml7_mixed_reply(const octans_hid_info_t *info, const octans_hid_info_t *all,
+                           size_t count, const uint8_t *buf, size_t n, octans_proto_reading_t *out);
 void octans_proto_build_shinetek_ml7(uint8_t cmd, uint8_t out65[65]);
 int octans_proto_parse_shinetek_ml7(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_keychron_beacon(const uint8_t *buf,
