@@ -209,10 +209,14 @@ void octans_proto_build_mchose_by_wireless(uint8_t out20[20]);
 int octans_proto_parse_mchose_by(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out);
 int octans_proto_parse_mchose_by_event(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_mchose_by_online_event(const uint8_t *buf, size_t len, int *out_connected);
-enum { FA09_DEFAULT, FA09_SKIP, FA09_MONKA, FA09_K98, FA09_GT98 };
+enum { FA09_DEFAULT, FA09_SKIP, FA09_MONKA, FA09_K98, FA09_GT98, FA09_B98 };
 static inline int octans_fa09_passive(uint8_t policy) {
-    return policy == FA09_K98 || policy == FA09_GT98;
+    return policy == FA09_K98 || policy == FA09_GT98 || policy == FA09_B98;
 }
+int octans_proto_parse_ilovbee_b98_event(const uint8_t *buf, size_t len,
+                                         const octans_proto_reading_t *current,
+                                         octans_proto_reading_t *out);
+int octans_proto_apply_ilovbee_b98_online(octans_proto_reading_t *latest, int connected);
 int octans_proto_k98_report(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_fa09_policy(const octans_hid_info_t *info, const uint8_t *feature, size_t len);
 int octans_proto_is_b87_feature(const uint8_t *buf, size_t len);
@@ -386,6 +390,9 @@ int octans_proto_parse_eweadn_s875(const uint8_t *buf, size_t len, octans_proto_
 int octans_proto_parse_redsquare(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_crociris_x7(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_rog_pelta(const uint8_t *buf, size_t len, uint8_t command, octans_proto_reading_t *out);
+void octans_proto_build_rog_cetra(uint8_t sub, uint8_t out64[64]);
+int octans_proto_parse_rog_cetra(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_rog_cetra_charge(const uint8_t *buf, size_t len, uint8_t *out_mask, uint8_t *out_case);
 int octans_proto_parse_cherry_mw5500(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_darkrim_shadow(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_ikf_battery(uint8_t out64[64]);
@@ -578,6 +585,7 @@ int octans_proto_is_barracuda_dongle(const octans_hid_info_t *info);
 void octans_proto_classify_fa09(const octans_hid_info_t *ifaces, size_t count, uint8_t *policy);
 int octans_proto_is_k98_pro(const octans_hid_info_t *info);
 int octans_proto_is_cx_fa09_receiver(const octans_hid_info_t *info);
+int octans_proto_is_ilovbee_b98_receiver(const octans_hid_info_t *info);
 int octans_proto_cx_fa09_uses_interrupt_write(const octans_hid_info_t *info);
 
 /**

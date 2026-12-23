@@ -182,6 +182,15 @@ int __wrap_octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_
 int __wrap_octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *b, size_t cap, uint32_t ms) {
     if (dev->input_len == 20 && !dev->can_write) {
         CHECK(cap >= 20 && ms == 5);
+        if (devices[0].version == 0x3001) {
+            static const uint8_t events[][20] = {
+                {19,10,1,0,4,5,97,16,[19]=0x98}, {19,10,1,0,4,5,50,16,[19]=0x69},
+                {19,10,1,0,4,2,0,[19]=36}, {19,10,1,0,4,2,1,[19]=37}
+            };
+            if (packets >= 8 || packets++ % 2) return 0;
+            memcpy(b, events[packets/2],20);
+            return 20;
+        }
         if (++packets != 2) return 0;
         const uint8_t event[20] = {0x13,0x0A,1,0,4,5,99,1,[19]=0x8B};
         memcpy(b,event,20);
@@ -1068,6 +1077,24 @@ static void test_gt98(void) {
     CHECK(!octans_engine_poll(eng,1) && opens>0);
     octans_engine_destroy(eng);
     CHECK(opens==closes);
+    devices[0]=h[0];
+    wcscpy(devices[0].manufacturer,L"SIN");
+    wcscpy(devices[0].product,L"2.4");
+    devices[0].version=0x3001;
+    present=1;
+    packets=opens=closes=0;
+    eng=octans_engine_create(NULL);
+    CHECK(!octans_engine_poll(eng,1));
+    for (int k=0;k<4;++k) {
+        CHECK(!octans_engine_poll_background(eng,k!=0));
+        CHECK(octans_engine_get_devices(eng,&v,1)==1 && v.battery_percent==97);
+        CHECK(!wcscmp(v.name,L"iLovbee B98"));
+        CHECK(v.power_state==(k<2 ? OCTANS_PWR_CHARGING :
+                            k==2 ? OCTANS_PWR_SLEEPING : OCTANS_PWR_DISCHARGING));
+        if (k==1) CHECK(v.cached_reading);
+    }
+    octans_engine_destroy(eng);
+    CHECK(opens && opens==closes);
     h[0].vid=0x258A;
     h[0].pid=0x010C;
     wcscpy(h[0].product,L"A98 Keyboard");
