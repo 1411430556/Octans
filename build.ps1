@@ -194,6 +194,11 @@ if (Test-Path $libOut) { Remove-Item -Force $libOut }
 & llvm-ar rcs $libOut @uiObjs
 if ($LASTEXITCODE -ne 0) { throw "Archive failed for $libOut" }
 
+& clang++ @uiFlags -nostdlib++ "-Wl,--gc-sections" tests\test_settings_layout.cpp $libOut -lhid @uiLibs -o build\test_settings_layout.exe
+if ($LASTEXITCODE -ne 0) { throw "Settings layout test compile failed" }
+& .\build\test_settings_layout.exe
+if ($LASTEXITCODE -ne 0) { throw "Settings layout test failed" }
+
 Write-Host "[5/7] Building build\Octans.exe (Combined Tray App)..."
 $resObj = "build\obj_app\octans_res.o"
 & windres -I app -I assets app\octans.rc -O coff -o $resObj

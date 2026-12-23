@@ -394,6 +394,7 @@ struct UiState : DisplayPrefs {
 
     /* Lightweight daily background version check (read-only, user-toggleable) */
     bool auto_check_updates = true;
+    bool hide_sleeping_capsules = false;
     uint64_t last_update_check_sec = 0;
     bool update_available = false;
     bool update_check_running = false;
@@ -501,6 +502,7 @@ void ActionResetPanelPosition();
 void ActionSavePanelPosition(int x, int y);
 void ActionToggleAutostart();
 void ActionToggleAutoCheckUpdates();
+void ActionToggleSleepingCapsules();
 int DeviceQueryMode(const char *id);
 bool SetDeviceQueryMode(const char *id, int mode);
 void ActionSetPollIntervalSeconds(int seconds, const char *id);

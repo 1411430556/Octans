@@ -302,6 +302,8 @@ static const wchar_t * const kStrings[STR_COUNT][UI_LANG_COUNT] = {
     { L"Nebula 图标颜色", L"Nebula 圖示顏色", L"Nebula icon color", L"Nebula アイコンの色", L"Nebula 아이콘 색상", L"Цвет значков Nebula" },
     { L"跟随主题", L"跟隨主題", L"Match theme", L"テーマに合わせる", L"테마에 맞춤", L"По теме" },
     { L"白色", L"白色", L"White", L"白", L"흰색", L"Белый" },
+    /* STR_HIDE_SLEEPING_CAPSULES */
+    { L"休眠时隐藏任务栏图标", L"休眠時隱藏工作列圖示", L"Hide sleeping devices", L"スリープ中は非表示", L"절전 중 아이콘 숨기기", L"Скрывать спящие" },
     /* STR_CAPSULE_NUMBERS */
     { L"显示右侧电量数字", L"顯示右側電量數字", L"Show percentage", L"残量の数値を表示", L"배터리 수치 표시", L"Показать проценты" },
     /* STR_CAPSULE_BOLD */

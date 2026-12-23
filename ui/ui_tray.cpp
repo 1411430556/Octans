@@ -1207,6 +1207,20 @@ void TrayShutdown() {
     g_tray.host_hwnd = nullptr;
 }
 
+// Never remove a pin or panel card. A taskbar-only device falls back to its
+// tray slot while asleep, just as when a monitor becomes unavailable.
+static constexpr bool WantsCapsule(BatteryDisplayMode mode, bool hide, int power) {
+    return mode != DISPLAY_MODE_TRAY_ONLY && !(hide && power == OCTANS_PWR_SLEEPING);
+}
+
+static_assert(!WantsCapsule(DISPLAY_MODE_BOTH, true, OCTANS_PWR_SLEEPING));
+static_assert(WantsCapsule(DISPLAY_MODE_BOTH, true, OCTANS_PWR_FULL));
+static_assert(WantsCapsule(DISPLAY_MODE_TASKBAR_ONLY, false, OCTANS_PWR_SLEEPING));
+static_assert(!WantsCapsule(DISPLAY_MODE_TASKBAR_ONLY, true, OCTANS_PWR_SLEEPING));
+static_assert(WantsCapsule(DISPLAY_MODE_TASKBAR_ONLY, true, OCTANS_PWR_DISCHARGING));
+static_assert(WantsCapsule(DISPLAY_MODE_TASKBAR_ONLY, true, OCTANS_PWR_UNKNOWN));
+static_assert(!WantsCapsule(DISPLAY_MODE_TRAY_ONLY, true, OCTANS_PWR_CHARGING));
+
 void TraySyncAll(
     const octans_device_view_t *devices,
     size_t count,
@@ -1316,7 +1330,7 @@ void TraySyncAll(
         device_dark[s] = prefs.theme_mode == THEME_MODE_SYSTEM ? system_dark : prefs.theme_mode == THEME_MODE_DARK;
         dirty[s] = EnsureTraySlotIcon(s, dev.id, &dev, GetEffectiveDeviceStyle(st, dev.id),
                                       GetEffectiveDeviceScale(st, dev.id), icon_px, device_dark[s]);
-        if (modes[s] != DISPLAY_MODE_TRAY_ONLY)
+        if (WantsCapsule(modes[s], st.hide_sleeping_capsules, dev.power_state))
             taskbar_items[on_bar++] = {g_tray.slots[s].hicon, &dev, tips[s]};
     }
     for (size_t s = matched_count; s < MAX_DEVICES; ++s) {

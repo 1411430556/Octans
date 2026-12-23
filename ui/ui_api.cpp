@@ -300,6 +300,7 @@ static void LoadUiConfig() {
     const int legacy = static_cast<int>(GetPrivateProfileIntW(L"UI", L"CapsuleFixedPct", 100, ini));
     const int fallback = legacy < 0 ? 0 : legacy > 100 ? kPositionScale : legacy * (kPositionScale / 100);
     g_state.capsule_position = static_cast<int>(GetPrivateProfileIntW(L"UI", L"CapsulePosition", fallback, ini));
+    g_state.hide_sleeping_capsules = GetPrivateProfileIntW(L"UI", L"HideSleepingCapsules", 0, ini) != 0;
     g_state.capsule_numbers = GetPrivateProfileIntW(L"UI", L"CapsuleNumbers", 1, ini) != 0;
     const int gap = static_cast<int>(GetPrivateProfileIntW(L"UI", L"CapsuleGap", kDefaultCapsuleGap, ini));
     g_state.capsule_gap = gap >= kMinCapsuleGap && gap <= kMaxCapsuleGap ? gap : kDefaultCapsuleGap;
@@ -537,6 +538,7 @@ static void SaveUiConfig() {
     WritePrivateProfileStringW(L"UI", L"NebulaWhite", g_state.nebula_white ? L"1" : L"0", ini);
     _snwprintf(buf, 31, L"%d", g_state.capsule_position);
     WritePrivateProfileStringW(L"UI", L"CapsulePosition", buf, ini);
+    WritePrivateProfileStringW(L"UI", L"HideSleepingCapsules", g_state.hide_sleeping_capsules ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"UI", L"CapsuleNumbers", g_state.capsule_numbers ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"UI", L"CapsuleBold", g_state.capsule_bold ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"UI", L"CapsuleBackground", g_state.capsule_background ? L"1" : L"0", ini);
@@ -1565,6 +1567,13 @@ void ActionToggleAutostart() {
     if (!g_state.ops.set_autostart) return;
     int cur = g_state.ops.get_autostart ? g_state.ops.get_autostart(g_state.backend_ctx) : 0;
     g_state.ops.set_autostart(g_state.backend_ctx, cur ? 0 : 1);
+}
+
+void ActionToggleSleepingCapsules() {
+    g_state.hide_sleeping_capsules = !g_state.hide_sleeping_capsules;
+    SaveUiConfig();
+    TraySyncAll(g_state.devices, g_state.device_count, g_state.pinned_ids, g_state.pinned_count,
+                g_state.tray_style, g_state.tray_scale);
 }
 
 void ActionToggleAutoCheckUpdates() {

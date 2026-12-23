@@ -31,6 +31,7 @@ enum SettingsHit : int {
     SET_HIT_AUTOSTART,
     SET_HIT_AUTO_UPDATE,
     SET_HIT_DISPLAY_MODE,
+    SET_HIT_HIDE_SLEEPING,
     SET_HIT_TASKBAR_MONITOR,
     SET_HIT_POLL_INTERVAL,
     SET_HIT_QUERY_MODE,
@@ -109,6 +110,8 @@ struct SettingsState {
     float alert_pos = 0;
     float auto_pos = 0.0f;
     float auto_target = 0.0f;
+    float sleep_pos = 0;
+    D2D1_RECT_F rc_sleep = {};
     float upd_pos = 0.0f;
     float upd_target = 0.0f;
     float fixed_pos = 0.0f;
@@ -225,7 +228,9 @@ static void LayoutSettings(SettingsState &s, float max_logical_h = 0.0f) {
     const float small = compact ? 32 : 38;
     const float option_h = compact ? 26 : 32;
     const float slider = option_h * s.fixed_pos;
-    const float top = mode_y + theme_h + 2;
+    const float mode_end = mode_y + theme_h + 2;
+    const float top = mode_end + (s.id[0] ? 0 : small);
+    s.rc_sleep = s.id[0] ? D2D1_RECT_F{} : MakeRect(19, mode_end + 2, w - 19, top - 2);
     const float radius_h = option_h * s.background_pos;
     const float digits_h = (small + option_h) * s.numbers_pos;
     const float height = dropdown * 2 + small * 2 + digits_h + slider + 2 * radius_h;
@@ -1427,6 +1432,8 @@ static void RenderSettingsToDC(SettingsState &s, HDC target_dc) {
                              segment_rect(static_cast<float>(i)), b.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
 
+            if (!s.id[0])
+                draw_switch_row(s.rc_sleep, SET_HIT_HIDE_SLEEPING, Tr(STR_HIDE_SLEEPING_CAPSULES), nullptr, s.sleep_pos);
             if (s.expanded > 0) {
                 auto line = [&](float y) {
                     b->SetColor(div_col);
@@ -1630,6 +1637,7 @@ static void StepSettingsAnim(SettingsState &s) {
     PreviewNebulaInk(s.id, s.ink_pos == ink_target ? -1.f : s.ink_pos);
     if (s.id[0]) step_val(s.alert_pos, IsDeviceAlertEnabled(GetState(), s.id) ? 1.f : 0.f, k_fast, .004f);
     step_val(s.auto_pos, s.auto_target, k_fast, 0.004f);
+    step_val(s.sleep_pos, GetState().hide_sleeping_capsules ? 1.f : 0.f, k_fast, 0.004f);
     step_val(s.upd_pos, s.upd_target, k_fast, 0.004f);
     step_val(s.mode_pos, static_cast<float>(s.prefs.display_mode), k_seg, 0.002f);
     // Interpolate from the current geometry, including reversals mid-transition.
@@ -1700,6 +1708,7 @@ static int HitTestSettings(const SettingsState &s, float dx, float dy) {
     if (s.nebula_pos > .98f && PtInS(s.rc_nebula, dx, dy)) return SET_HIT_NEBULA;
     if (!s.id[0]) {
         if (PtInS(s.rc_autostart, dx, dy)) return SET_HIT_AUTOSTART;
+        if (PtInS(s.rc_sleep, dx, dy)) return SET_HIT_HIDE_SLEEPING;
         if (PtInS(s.rc_auto_update, dx, dy)) return SET_HIT_AUTO_UPDATE;
     }
     if (PtInS(s.rc_mode_track, dx, dy)) return SET_HIT_DISPLAY_MODE;
@@ -2090,6 +2099,9 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     bool on = (st.ops.get_autostart && st.ops.get_autostart(st.backend_ctx) != 0);
                     s->auto_target = on ? 1.0f : 0.0f;
                     StartSettingsAnim(*s);
+                } else if (hz == SET_HIT_HIDE_SLEEPING) {
+                    ActionToggleSleepingCapsules();
+                    StartSettingsAnim(*s);
                 } else if (hz == SET_HIT_AUTO_UPDATE) {
                     ActionToggleAutoCheckUpdates();
                     s->upd_target = GetState().auto_check_updates ? 1.0f : 0.0f;
@@ -2138,6 +2150,10 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     s->focused_hit = UsesNebula(s->id) ? SET_HIT_NEBULA : SET_HIT_DISPLAY_MODE;
                 } else if (s->focused_hit == SET_HIT_NEBULA) {
                     s->focused_hit = SET_HIT_DISPLAY_MODE;
+                } else if (s->focused_hit == SET_HIT_DISPLAY_MODE && !s->id[0]) {
+                    s->focused_hit = SET_HIT_HIDE_SLEEPING;
+                } else if (s->focused_hit == SET_HIT_HIDE_SLEEPING) {
+                    s->focused_hit = has_mon ? SET_HIT_TASKBAR_MONITOR : SET_HIT_POLL_INTERVAL;
                 } else if (s->focused_hit == SET_HIT_DISPLAY_MODE && has_mon) {
                     s->focused_hit = SET_HIT_TASKBAR_MONITOR;
                 } else if (s->focused_hit == SET_HIT_TASKBAR_MONITOR) {
@@ -2208,6 +2224,11 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             if (s && (wp == VK_RETURN || wp == VK_SPACE)) {
                 if (s->focused_hit == SET_HIT_ALERT) {
                     ChangeDeviceAlert(*s, SET_HIT_ALERT);
+                    return 0;
+                }
+                if (s->focused_hit == SET_HIT_HIDE_SLEEPING && !s->id[0]) {
+                    ActionToggleSleepingCapsules();
+                    StartSettingsAnim(*s);
                     return 0;
                 }
                 if (s->focused_hit == SET_HIT_NUMBERS || s->focused_hit == SET_HIT_BOLD ||
@@ -2331,6 +2352,7 @@ bool ShowSettingsDialog(HWND owner, const char *device_id) {
     s.auto_pos = s.auto_target = auto_on ? 1.0f : 0.0f;
     s.alert_pos = s.id[0] && IsDeviceAlertEnabled(st, s.id) ? 1.f : 0.f;
     s.ink_pos = s.prefs.nebula_white ? 1.f : 0.f;
+    s.sleep_pos = st.hide_sleeping_capsules ? 1.f : 0.f;
     s.upd_pos = s.upd_target = st.auto_check_updates ? 1.0f : 0.0f;
     s.theme.pos = s.theme.target = static_cast<float>(s.prefs.theme_mode);
     s.theme_blend = s.theme_blend_target = DeviceDark(s.id) ? 1.0f : 0.0f;
