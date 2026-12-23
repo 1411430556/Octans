@@ -17,15 +17,15 @@
   ·
   <b>English</b>
   ·
-  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.26/Octans-Setup-v2.1.26.exe"><b>Download (v2.1.26)</b></a>
+  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.27/Octans-Setup-v2.1.27.exe"><b>Download (v2.1.27)</b></a>
   ·
-  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.26/Octans-Setup-v2.1.26.exe">CN Mirror</a>
+  <a href="https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.27/Octans-Setup-v2.1.27.exe">CN Mirror</a>
   ·
   <a href="#supported-brands--devices">Supported Devices</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.26/Octans-Setup-v2.1.26.exe"><img alt="Download v2.1.26" src="https://img.shields.io/badge/download-v2.1.26-E05D44"></a>
+  <a href="https://github.com/s0ng1v/Octans/releases/download/v2.1.27/Octans-Setup-v2.1.27.exe"><img alt="Download v2.1.27" src="https://img.shields.io/badge/download-v2.1.27-E05D44"></a>
   <a href="https://github.com/s0ng1v/Octans/releases"><img alt="Total Downloads" src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/s0ng1v/Octans/badges/downloads-en.json"></a>
   <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-007EC6"></a>
   <img alt="Platform Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%2F11-007EC6">
@@ -59,20 +59,22 @@
 
 ## Download & Install
 
-Download the installer **`Octans-Setup-v2.1.26.exe`** and double-click to install (supports silent startup at login and standard Windows uninstallation):
+Download the installer **`Octans-Setup-v2.1.27.exe`** and double-click to install (supports silent startup at login and standard Windows uninstallation):
 
 | Channel | Description | Link |
 |---|---|---|
-| **GitHub Releases (Recommended)** | Official global releases & version archive | [Download Octans-Setup-v2.1.26.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.26/Octans-Setup-v2.1.26.exe) · [Releases Page](https://github.com/s0ng1v/Octans/releases/latest) |
-| **CN Mirror (AtomGit)** | High-speed direct download in Mainland China without login | [Download Octans-Setup-v2.1.26.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.26/Octans-Setup-v2.1.26.exe) · [All Releases](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
+| **GitHub Releases (Recommended)** | Official global releases & version archive | [Download Octans-Setup-v2.1.27.exe](https://github.com/s0ng1v/Octans/releases/download/v2.1.27/Octans-Setup-v2.1.27.exe) · [Releases Page](https://github.com/s0ng1v/Octans/releases/latest) |
+| **CN Mirror (AtomGit)** | High-speed direct download in Mainland China without login | [Download Octans-Setup-v2.1.27.exe](https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.27/Octans-Setup-v2.1.27.exe) · [All Releases](https://atomgit.com/gcw_dkdsv0bD/Octans/releases) |
 
-Installer **2.62 MiB** (2,743,044 bytes) · App **979.5 KiB** · CLI **365 KiB**.
+> After upgrading, you may need to pin some ATK mice to the taskbar or tray again and reapply their custom names.
+
+Installer **2.62 MiB** (2,746,609 bytes) · App **986 KiB** · CLI **369 KiB**.
 
 > **Tips**:
 > 1. If Windows hides the newly installed tray icon inside the `^` overflow menu, drag it out to the taskbar once to keep it permanently visible.
 > 2. Right-click a device card, tray icon, or taskbar indicator to rename the device or change its theme, icon, style, and size. Open **Device settings** for low-battery alerts, polling interval (15 seconds by default), and display location. On supported devices, **After detection** offers **Auto (default)**, **Passive only**, or **Active only**. Initial detection stays automatic. Active only uses known queries and sends no probes to passive-only devices.
 > 3. Open **… → Global settings** in the top right of the panel to manage startup, update checks, and language. Selecting a global theme or polling interval applies just that setting to all devices. When you check for updates or click Update in **About Octans**, Octans checks AtomGit and GitHub for the newest verifiable stable release. It verifies the SHA-256 checksum before installation and checks the installed app version before relaunching.
-> 4. Place the taskbar indicator at either edge or on either side of the app icons. Customize its position, background opacity, corner radius, and battery digits. With the percentage visible, drag **Icon gap** in global or device settings for a live preview. The range is −6 to 12 (default 2). Negative values center the icon and text together on horizontal taskbars. Vertical taskbars treat negative values as zero. Nebula icons can match the theme or stay white.
+> 4. Place the taskbar indicator at either edge or on either side of the app icons. Customize its position, background opacity, corner radius, and battery digits. With the percentage visible, drag **Icon gap** in global or device settings for a live preview. The range is −6 to 12 (default 2). Negative values center the icon and text together on horizontal taskbars. Vertical taskbars treat negative values as zero. Nebula icons can match the theme or stay white. Enable **Hide sleeping devices** in global settings to hide taskbar indicators until the devices wake up. The tray panel still lists sleeping devices. This option is off by default.
 > 5. In **Global settings → AI device setup**, enter each device’s brand, model and connection. Follow the guided diagnostics for each device. Review the raw reports, then choose **Copy prompt** to copy the complete reports for your coding agent.
 > 6. In **Settings → Support ticket**, device requests and bug reports use the same read-only diagnostics. Suggestions need no report. Nothing is uploaded automatically. Paste the report or attach the full .txt file on GitHub and review it before submitting.
 > 7. For standalone diagnostics, open **Global settings → Device diagnostics** above the ticket entry. You can also open **Octans 设备诊断 (Diagnostics)** from the Start menu or double-click `Octans-Diagnostics.cmd` in the installation folder. Select the device type and connection to start recording. Unplug and reconnect the receiver or cable for that device, or reconnect it over Bluetooth. If you cannot reconnect or the wizard does not advance, choose **Skip to full scan**. Check the report for information about other peripherals before sharing it. Confirm each step after switching power or connecting the cable. Skip steps that do not apply. For stale readings, keep Octans running and leave the last step open until the battery changes.
@@ -89,7 +91,7 @@ Supports wireless mice, keyboards, headsets, and gamepads from **122 brands** (p
 | **Apple / Beats** | **AirPods 4 (hardware-verified)**, AirPods 1/2/3/Pro/Pro 2/Max & Beats wireless audio devices (left / right / charging case split battery levels) |
 | **Razer** | DeathAdder V3/V4 Pro, Viper V2/V3/V4 Pro, Basilisk wireless mice; BlackWidow / DeathStalker wireless keyboards; BlackShark V2 Pro / V2 HyperSpeed / V3, Barracuda (including the `1532:053C` and the Barracuda X `1532:0552` receiver), and Kraken Kitty V3 Pro headsets |
 | **Corsair / SteelSeries / HyperX / ROCCAT / AKG / Alienware** | Corsair Dark Core Pro SE / M75 mice, **K65 PLUS keyboard**, **Void v2 / Void Elite / Virtuoso SE·XT·Max / HS80 Max·RGB headsets**; SteelSeries Aerox / Rival 3 mice, **Apex Pro TKL / Mini Wireless keyboards**, Arctis 1 / 7 / 7+ / 9 / Pro / Nova 3·5·7·Pro·Elite / **GameBuds & GameBuds X**; HyperX Cloud II (HP & **Kingston**) / III / Alpha / Flight & **Pulsefire Haste** mice; **ROCCAT Syn Max Air**; **AKG N9 Hybrid**; **Alienware AW920H / Pro Keyboard** |
-| **ASUS ROG & TUF / Lenovo / MSI / Cooler Master** | ASUS ROG **Harpe Ace Mini / OMNI Receiver** / Keris / Gladius mice, Strix Scope RX TKL / Scope II 96 / Azoth / Claymore II / Falchion keyboards, **ROG Delta II / ROG Strix Go 2.4 / ROG Pelta (2.4G) / TUF H3 Wireless headsets**; Lenovo **Legion M6X series (M6X S / SE / L)** and **M6X Pro / Pro 8K (2.4G)** & VoIP headsets; **MSI VERSA 300 Elite / VERSA PRO / Clutch GM31 · GM41**; **Cooler Master MM712 / MM731** |
+| **ASUS ROG & TUF / Lenovo / MSI / Cooler Master** | ASUS ROG **Harpe Ace Mini / OMNI Receiver** / Keris / Gladius mice, Strix Scope RX TKL / Scope II 96 / Azoth / Claymore II / Falchion keyboards, **ROG Cetra Open Wireless / ROG Delta II / ROG Strix Go 2.4 / ROG Pelta (2.4G) / TUF H3 Wireless headsets**; Lenovo **Legion M6X series (M6X S / SE / L)** and **M6X Pro / Pro 8K (2.4G)** & VoIP headsets; **MSI VERSA 300 Elite / VERSA PRO / Clutch GM31 · GM41**; **Cooler Master MM712 / MM731** |
 | **Sony / Jabra / Poly / Turtle Beach / Skullcandy / JBL / iKF / EPOS / MOONDROP / FIFINE / Misiom** | Sony **INZONE Buds / INZONE H9 (1st generation) / INZONE H9 II·H5·H6 Air** / PULSE 3D; **Jabra Link 380 / 390**; **Poly BT600**; **Turtle Beach Stealth Pro II / 600 PC Gen 3 / 700 Gen 3 / Atlas Air**; **Skullcandy PLYR / 720**; JBL **Quantum 810 / 910**; **iKF (V11 Pro / V11 Pro 2.0 / King G / A30 etc.)**; EPOS H3PRO; **MOONDROP GM01 Pro**; FIFINE HT6; **Misiom (Aries Pro / Aries Ultra / Alpha Pro / Scorpio)**; Audeze Maxwell |
 | **Cherry / Colorful / FL-ESPORTS / DURGOD / GANSS / LANGTU / XINMENG / KZZI / JamesDonkey / WEIKAV / 1STPLAYER / IQUNIX / Keychron / Lofree / NuPhy / Red Square / 8BitDo** | **CHERRY MX 8.3 TKL / MX 3.0S Wireless**, **MW5500**, and **XTRFY Wireless Mouse**; **Colorful Qingyu 98 Pro**; **FL-ESPORTS FL980 V2 Pro / FL980 V2 / FL980 V3 / CMK75 / CMK98 / FL750**; DURGOD wireless keyboards; **GANSS XS75T / XS98T (2.4G) / GS3075T / GS3104T PRO / GS3108T PRO (older 2.4G revision)**; **LANGTU T88 / LT95 (V2) / LT75 (Pro) / F88 / L99**; **XINMENG M87 Pro V2 (2.4G)**; **KZZI (K98 Pro / K75 V2 / I75 / Z75 / Z98)**; **JamesDonkey**; **WEIKAV NUT75**; **1STPLAYER NEO108 V2**; IQUNIX keyboards & mice; **Keychron M3 (1K/4K/8K) series mice** & wireless keyboards, Lofree Flow Lite84 / Hyzen, **NuPhy WH80**, **Red Square Alumix TKL**, **8BitDo Retro 87 / Ultimate 2**, and generic VIA/QMK battery keyboards |
 | **Dareu** | A3 wireless headset (2.4 GHz, awaiting hardware verification) |
@@ -105,7 +107,7 @@ Supports wireless mice, keyboards, headsets, and gamepads from **122 brands** (p
 | **LunaFury** | LUNA33 EVO (2.4 GHz, community tested) |
 | **Oyrein / Scyrox / Rapoo / ATK / VGN** | PONG ZERO, V12L / V12M / V12L Ultra / V12M Ultra / V6S / V8s / V10 / LX08, VT3S V2 / VT7S V2 / VT6 MAX and several Air MAX V2 models, ATK 8K M, F1 V3 PIKACHU Edition (2.4 GHz / wired), Falcon 3 Extreme+. Some new connection modes await hardware verification. |
 | **ZhuAudio** | ZG4 wireless headset (2.4 GHz) |
-| **ilovbee / ROSESELSA / Beitong** | B75pro keyboard, FIRST ANGEL earbuds with separate left, right and case readings, and KP40A controller |
+| **iLovbee / ROSESELSA / Beitong** | B75pro and iLovbee B98 (2.4 GHz) keyboards, FIRST ANGEL earbuds with separate left, right and case readings, and KP40A controller |
 | **TOGAR / HP** | **TOGAR T9 / T9 2.0 / T9-TFT / T9 RGB** keyboards (wired) and the **HP Engineer 1** mouse (2.4G) |
 | **Flydigi Direwolf 3** | 2.4 GHz and wired USB in DInput mode, pending hardware verification |
 | **Controllers & Bluetooth Peripherals** | **Leadjoy Xeno Pro (TianJian Pro) / Guangjian Plus (2.4 GHz)**, **Flydigi** Vader 2/3/4/5 Pro · Apex 3/4/5/6 · Direwolf 2/4, **GameSir Super Nova (T4 Nova Pro) / Tarantula Pro (T3 Pro) / Cyclone 2 / Nova 2 Lite / G7 Pro / G7 Pro 8K PC (Nioh 3 Edition)**, **Beitong KP40D / KunPeng**, **Sony PlayStation DualSense / Edge (PS5 USB+BT) & DualShock 4 (PS4 USB+BT+Official Wireless Adapter)**, **NVIDIA SHIELD**, **Amazon Luna**, **SInput (ProGCC etc.)**, Xbox / XInput ecosystem, 8BitDo, Nintendo Switch Pro / Joy-Con, Steam Controller; plus most standard Bluetooth mice, keyboards, and headsets |
@@ -121,7 +123,7 @@ See [docs/当前已支持外设清单.md](docs/当前已支持外设清单.md) f
 ### Architecture & Lightweight Design
 
 - **Pure Native Zero-Dependency Stack**: C11 backend protocol engine with Win32 + Direct2D / DirectWrite lightweight software rendering (avoiding persistent D3D11/GPU module loading and unbinding IME from non-input windows); zero Electron / Chromium / WebView2 / .NET / `libstdc++` runtime dependencies.
-- **Tiny Footprint**: `Octans.exe` is only ~**979.5 KiB**, and the standalone CLI `octans-cli.exe` is ~**365 KiB**.
+- **Tiny Footprint**: `Octans.exe` is only ~**986 KiB**, and the standalone CLI `octans-cli.exe` is ~**369 KiB**.
 - **On-Demand Cleanup & Zero Static Network Imports**: Releases off-screen panel surfaces and trims working set when collapsed; zero static network DLL imports in PE tables (`winhttp.dll` and `bcrypt.dll` are dynamically loaded only during update checks/downloads and immediately unloaded afterward).
 
 ### Repository Layout
@@ -135,7 +137,7 @@ cli/        Standalone headless CLI tool (list --json, test-rule, probe --dump)
 include/    Stable C ABI headers and version definitions
 assets/     Octans brand visual assets and multi-DPI icons
 installer/  Inno Setup script and one-click packaging script
-tests/      Unit tests covering protocol parsing, scan replay, table lookup, deduplication, ABI, low battery alerts and updater behavior (10233 assertions)
+tests/      Unit tests covering protocol parsing, scan replay, table lookup, deduplication, ABI, settings layout, low battery alerts and updater behavior (10686 assertions)
 ```
 
 ### Build from Source
@@ -143,10 +145,10 @@ tests/      Unit tests covering protocol parsing, scan replay, table lookup, ded
 Requires Windows 10/11 and the LLVM-MinGW (UCRT) toolchain (plus Inno Setup 6 for packaging):
 
 ```powershell
-# Build CLI, run all 10233 unit test assertions, and build build\Octans.exe
+# Build CLI, run all 10686 unit test assertions, and build build\Octans.exe
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-# Build and package the Windows installer (outputs dist\Octans-Setup-v2.1.26.exe)
+# Build and package the Windows installer (outputs dist\Octans-Setup-v2.1.27.exe)
 powershell -ExecutionPolicy Bypass -File .\installer\package.ps1
 
 # Build and launch the hardware-free UI preview demo

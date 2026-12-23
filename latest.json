@@ -1,9 +1,9 @@
 {
-  "version": "2.1.26",
-  "notes": "Octans v2.1.26 修复雷神 ML7 识别问题，补充雷柏 VT3 系列、狼蛛 F75 Master 和 Neos75 部分批次支持。调整前行者 S9 Ultra V2 电量换算，屏蔽部分英菲克 F1 固定读数，尝试解决惠普 GT98 键盘灯不休眠的问题。上移托盘悬浮窗。部分型号待实测。",
-  "sha256": "CEF4BF85AEEAA94BD93126958A85D81E67BDC96B9846E5880CEE7D636F34A6E7",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.26/Octans-Setup-v2.1.26.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.26/Octans-Setup-v2.1.26.exe",
+  "version": "2.1.27",
+  "notes": "Octans v2.1.27 新增休眠时隐藏任务栏图标的全局开关，默认关闭。修复 Windows 11 副屏电量图标遮挡时钟的问题，新增 ROG Cetra Open Wireless 和 iLovbee B98 的 2.4G 电量读取。改进多只 ATK 鼠标的识别与双模合并，部分型号升级后可能需要重新固定并设置备注名。",
+  "sha256": "84436B3F69CC9BD10F13B2B974EEEA1BD3E4BB9565F155611A5E090882D37788",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.27/Octans-Setup-v2.1.27.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.27/Octans-Setup-v2.1.27.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }
