@@ -447,6 +447,33 @@ int octans_proto_parse_compx(const uint8_t *buf, size_t len, octans_proto_readin
     return 1;
 }
 
+/* E-HUB 3.3.6, Jiangmeng battery handler. F517 is shared with Scyrox
+ * and multiple EWEADN models. Keep the raw level on unbranded receivers
+ * and absent/implausible voltage. No extra HID requests or smoothing timer. */
+void octans_eweadn_compx_level(const octans_hid_info_t *info, octans_proto_reading_t *out) {
+    if (info->vid != 0x3554 || info->usage_page != 0xFF02 || info->usage != 2 ||
+        info->input_len != 17 || info->output_len != 17 || info->is_bluetooth ||
+        !((info->pid == 0xF517 && !_wcsicmp(info->product,L"EWEADN 8K")) ||
+          (info->pid == 0xF515 && !_wcsicmp(info->product,L"EWEADN S9Ultra V2")))) return;
+    wcscpy(out->brand,L"EWEADN");
+    const unsigned mv = out->voltage_mv;
+    if (mv < 3000 || mv > 4350) return;
+    static const uint16_t knots[] = {3050,3420,3480,3540,3600,3660,3720,3760,3800,3840,3880,
+                                     3920,3940,3960,3980,4000,4020,4040,4060,4080,4110};
+    int level = 100;
+    for (unsigned i = 1; i < sizeof(knots)/sizeof(*knots); ++i) {
+        if (mv >= knots[i]) continue;
+        level = mv <= knots[0] ? 1 : (int)(5*(i-1)) +
+            octans_round_div(5*(mv-knots[i-1]),knots[i]-knots[i-1]);
+        /* Avoid the E-HUB rounding dips immediately above 3050 and 3540. */
+        if (!level) level = 1;
+        if (mv >= 3540 && level < 16) level = 16;
+        break;
+    }
+    out->battery_percent = (int8_t)level;
+    out->is_estimated = 1;
+}
+
 int octans_proto_parse_compx_link(const uint8_t *buf, size_t len, int *out_online) {
     if (!buf || len < 17u || !out_online) return 0;
     if ((buf[0] != 0x08u && buf[0] != 0x09u) || buf[1] != 0x03u) return 0;
@@ -6232,6 +6259,15 @@ int octans_proto_parse_indep(const uint8_t *buf,
         return 1;
     }
 
+    case VAR_INDEP_AULA_NEOS75:
+        /* Aula Hub YB decodeReadKeyboardDataResponse, mode 16. */
+        if (len != 33 || buf[0] || buf[1] != 0x51 || buf[2] != 0x16 || buf[3] ||
+            buf[6] < 2 || buf[6] > 24 || buf[9] > 100 || buf[10] > 2) return 0;
+        out->battery_percent = (int8_t)buf[9];
+        out->power_state = buf[10] ? (buf[9] == 100 ? OCTANS_PWR_FULL : OCTANS_PWR_CHARGING)
+                                   : OCTANS_PWR_DISCHARGING;
+        out->valid = 1;
+        return 1;
     case VAR_INDEP_1STPLAYER_NEO108:
     case VAR_INDEP_AULA_KBD_AA: {
         const uint8_t *d = buf;
@@ -6622,9 +6658,19 @@ int octans_proto_is_write_wake_receiver(const octans_hid_info_t *info) {
 
 /* Official LEOBOG ONE & AULA F99 desktop drivers (Dev/kb/.../KB.ini) mark 258A:010C
  * wired models with ShowPower=0; sending 520B SetFeature(0x87) flashes RGB / resets power. */
+/* HP Keyboard 2.0 Dev/kb/GT98/KB.ini. Even the full 03 00 00 00 03 3C
+ * model code is shared with A98. Never query an anonymous receiver for it. */
+static int hp_gt98(const octans_hid_info_t *info) {
+    return !info->is_bluetooth &&
+        ((info->vid == 0x3554 && info->pid == 0xFA09) ||
+         (info->vid == 0x258A && info->pid == 0x010C)) &&
+        (!_wcsicmp(info->product, L"GT98 Keyboard") || !_wcsicmp(info->product, L"GT98") ||
+         !_wcsicmp(info->product, L"HP GT98") || !_wcsicmp(info->product, L"HP GT98 Keyboard"));
+}
+
 static int is_bytech_wired_no_power_010c(const octans_hid_info_t *info) {
     if (!info || info->is_bluetooth || info->vid != 0x258Au || info->pid != 0x010Cu) return 0;
-    return wstr_has_any_ascii(info->product, "leobog\0hi75\0hi8\0hi98\0f75\0f99\0") ||
+    return hp_gt98(info) || wstr_has_any_ascii(info->product, "leobog\0hi75\0hi8\0hi98\0f75\0f99\0") ||
            wstr_contains_ascii_nocase(info->manufacturer, "leobog");
 }
 
@@ -6788,7 +6834,25 @@ static int is_aurora80_receiver(const octans_hid_info_t *info) {
            _wcsicmp(info->product, L"Aurora80 RGB") == 0;
 }
 
+static int neos75_id(const octans_hid_info_t *info) {
+    return (info->vid == 0x6D66 && info->pid == 0x8572) ||
+           (info->vid == 0x1EA7 && info->pid == 0x4884);
+}
+
+/* #257. XiiSoundPanel 2.1.1 does not establish a battery command for
+ * the PRO. Use only the Windows property on the reported USB instance. */
+int octans_ths319pro(const octans_hid_info_t *info) {
+    return info->vid == 0x4C4A && info->pid == 0x4455 && info->version == 0x0100 &&
+           !info->is_bluetooth && !info->is_system_exclusive && !info->open_error &&
+           info->interface_num == 3 && info->usage_page == 0xFF02 && info->usage == 2 &&
+           info->input_len == 65 && info->output_len == 65 && !info->feature_len &&
+           !_wcsicmp(info->manufacturer,L"THI Headphone") && !_wcsicmp(info->product,L"THS-319PRO");
+}
+
 int octans_proto_skip_generic_iface(const octans_hid_info_t *info) {
+    if (octans_ths319pro(info) || hp_gt98(info)) return 1;
+    if (neos75_id(info) || (info->vid == 0x0C45 && info->pid == 0xFEF9 &&
+        !_wcsicmp(info->product,L"F75 Master Dongle"))) return 1;
     /* Aries Pro is owned by the audio group, never by broad 55 65 probes. */
     if (info->vid == 0x39A5 && info->pid == 0x3D21 && info->usage_page == 0xFF90) return 1;
     /* The MagDock is a separate USB device. Its report-zero collection
@@ -6930,6 +6994,12 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     uint16_t u   = octans_dec16(e->usage, 4u);
     if (vid != 0xFFFFu && vid != info->vid) return 0;
     if (pid != 0xFFFFu && pid != info->pid) return 0;
+    if (neos75_id(info))
+        return e->variant == VAR_INDEP_AULA_NEOS75 && !info->is_bluetooth &&
+               !info->is_system_exclusive && !info->open_error &&
+               info->usage_page == 0xFF60 && info->usage == 0x61 &&
+               info->input_len == 33 && info->output_len == 33 &&
+               !_wcsicmp(info->product, info->vid == 0x6D66 ? L"AULA-Neos75 dongle" : L"AULA-Neos75");
     if (e->variant == VAR_INDEP_SHINETEK_AA55CC33) return ml7_collection(info);
     if (info->vid == 0x260D && info->pid == 0x2038)
         return e->variant == VAR_INDEP_DAREU_A3 && info->interface_num == 3 &&
@@ -7259,7 +7329,13 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
             info->usage_page != 0xFF68u && info->usage_page != 0xFF67u && info->usage_page != 0xFF60u) {
             return 0;
         }
-        if (info->vid == 0x0C45u && info->pid == 0xFEF9u && !wstr_contains_ascii_nocase(info->product, "NUT75")) return 0;
+        if (info->vid == 0x0C45u && info->pid == 0xFEF9u) {
+            if (!up) return !_wcsicmp(info->product,L"F75 Master Dongle") &&
+                !info->is_bluetooth && !info->is_system_exclusive && !info->open_error &&
+                (info->usage_page == 0xFF60 || info->usage_page == 0xFF67) &&
+                (info->input_len == 33 || info->input_len == 65) && info->output_len == info->input_len;
+            if (!wstr_contains_ascii_nocase(info->product, "NUT75")) return 0;
+        }
         if (info->vid == 0x0C45u && info->pid == 0x8006u && !wstr_contains_ascii_nocase(info->product, "LT95")) return 0;
         if (info->vid == 0x05ACu && !wstr_contains_ascii_nocase(info->product, "3104")) return 0;
     }
@@ -7512,6 +7588,20 @@ int octans_proto_fa09_policy(const octans_hid_info_t *info, const uint8_t *featu
 
 void octans_proto_classify_fa09(const octans_hid_info_t *ifaces, size_t count, uint8_t *policy) {
     memset(policy, 0, count * sizeof(*policy));
+    /* A model name on a sibling collection protects only that USB instance. */
+    for (size_t i = 0; i < count; ++i) {
+        const octans_hid_info_t *name = ifaces+i;
+        if (!is_fa09_receiver_interface(name) || !hp_gt98(name)) continue;
+        const wchar_t *instance;
+        size_t len = usb_hid_instance_prefix(name->path, &instance);
+        for (size_t j = 0; j < count; ++j) {
+            const octans_hid_info_t *h = ifaces+j;
+            if (i != j && (!len || !is_fa09_receiver_collection(h, instance, len))) continue;
+            policy[j] = h->usage_page == 0xFF02 && h->usage == 2 &&
+                h->input_len == 20 && h->output_len == 20 && !h->feature_len &&
+                !h->is_system_exclusive && !h->open_error ? FA09_GT98 : FA09_SKIP;
+        }
+    }
     for (size_t i = 0; i < count; ++i) {
         const octans_hid_info_t *control = &ifaces[i];
         if (policy[i] || !fa09_control(control)) continue;
@@ -8255,7 +8345,8 @@ int octans_ml7_mixed_reply(const octans_hid_info_t *info, const octans_hid_info_
     if (!buf || !out || n != 65 || buf[0] || buf[5] != 0xFD || buf[7] != 1 ||
         octans_ml7_route(info, all, count) != 2) return 0;
     for (size_t i = 0; i < g_protocols_count; ++i) {
-        if (g_protocols[i].variant != VAR_INDEP_SHINETEK_AA55CC33) continue;
+        if (g_protocols[i].variant != VAR_INDEP_SHINETEK_AA55CC33 ||
+            !octans_proto_matches_iface(g_protocols+i, info)) continue;
         octans_proto_reading_t mouse;
         init_reading_from_entry(g_protocols+i, info, &mouse);
         if (!octans_proto_parse_shinetek_ml7(buf, n, &mouse)) return 0;
@@ -8284,25 +8375,23 @@ static int query_ml7(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
     return 0;
 }
 
-/* #238. A generic 0064 may answer M9 status with a constant 43.
- * Only substitute a level when two different captured readbacks agree. */
-int octans_raigor_confirm_level(const uint8_t page[8], const uint8_t status[8]) {
-    if (!page || !status || memcmp(page, (uint8_t[]){0xB5,5,0x94,4}, 4) ||
-        status[0] != 0xB5 || (status[1] != 0x2D && status[1] != 0x67) ||
-        status[2] != 4 || page[4] != status[5] || page[5] != status[6] ||
-        !page[6] || page[6] > 100 || page[6] != status[7]) return -1;
-    return page[6];
+/* #238: the M2 has identical descriptors. Reject only the observed F1
+ * constants, including the alternate 94/67 path. These pages mirror one
+ * another and cannot independently corroborate the level. */
+int octans_inphic_fixed_reply(const octans_hid_info_t *info, const uint8_t *buf, size_t n) {
+    if (!info || !buf || n != 8 || buf[0] != 0xB5 || info->vid != 0x1EA7 ||
+        info->pid != 0x0064 || info->version != 0x0200 || info->manufacturer[0] ||
+        _wcsicmp(info->product, L"2.4G Mouse")) return 0;
+    if (buf[1] == 0x20 && buf[2] == 4 && buf[3] == 67)
+        return !memcmp(buf+4, (uint8_t[]){0,2,15,0}, 4) ||
+               (!memcmp(buf+4, (uint8_t[]){67,7,0}, 3) && (buf[7] == 0x68 || buf[7] == 0x28));
+    return !memcmp(buf+1, (uint8_t[]){5,0x94,4,1,4,17,15}, 7) ||
+           ((buf[1] == 0x67 || buf[1] == 0x2D) &&
+            !memcmp(buf+2, (uint8_t[]){4,0x99,0x33,1,4,17}, 6));
 }
 
-static int read_raigor_level(octans_hid_dev_t *dev) {
-    static const uint8_t req[2][8] = {{0xB5,5,0x94,4}, {0xB5,0x2D}};
-    uint8_t data[2][8];
-    for (int i = 0; i < 2; ++i) {
-        if (octans_hid_paused() || octans_hid_write_output_intr_only(dev, req[i], 8) ||
-            octans_hid_read_input(dev, data[i], 8, 80) != 8) return -1;
-        if (!i && memcmp(data[0], req[0], 4)) return -1;
-    }
-    return octans_raigor_confirm_level(data[0], data[1]);
+static int parse_raigor_live(const uint8_t *buf, size_t n, void *ctx, octans_proto_reading_t *out) {
+    return !octans_inphic_fixed_reply(ctx, buf, n) && octans_proto_parse_fantech_raigor(buf, n, out);
 }
 
 static int query_inphic_m9(octans_hid_dev_t *dev, const octans_hid_info_t *info,
@@ -8331,6 +8420,7 @@ static int query_inphic_m9(octans_hid_dev_t *dev, const octans_hid_info_t *info,
         for (unsigned i = 0; i < 3u; ++i) {
             int n = octans_hid_read_input(dev, resp, sizeof(resp), 80u);
             if (n <= 0) break;
+            if (octans_inphic_fixed_reply(info, resp, (size_t)n)) return 0;
             if (octans_proto_parse_inphic_m9(resp, (size_t)n, link_offline == 1, out)) {
                 if (debug) dbg_hex("inphic-level", resp, n);
                 got = 1;
@@ -8339,17 +8429,6 @@ static int query_inphic_m9(octans_hid_dev_t *dev, const octans_hid_info_t *info,
         }
     }
     if (!got) return 0;
-    if (!out->asleep && out->battery_percent == 67 && info->vid == 0x1EA7 &&
-        info->pid == 0x0064 && info->version == 0x0200 && !info->manufacturer[0] &&
-        !_wcsicmp(info->product, L"2.4G Mouse")) {
-        int level = read_raigor_level(dev);
-        if (level >= 0) {
-            out->battery_percent = (int8_t)level;
-            /* This layout has no reliable M9 charging register. */
-            return 1;
-        }
-    }
-
     /* Charging lives in address 0x58. Only probe it while awake; a sleeping
      * device will not answer and must keep its battery reading rather than drop to 0%. */
     if (!out->asleep) {
@@ -8363,6 +8442,7 @@ static int query_inphic_m9(octans_hid_dev_t *dev, const octans_hid_info_t *info,
                 if (octans_proto_parse_inphic_m9_charge(resp, (size_t)n, &charging)) {
                     if (debug) dbg_hex("inphic-charge", resp, n);
                 } else if (n == 8 && resp[1] == 0x20) {
+                    if (octans_inphic_fixed_reply(info, resp, (size_t)n)) return 0;
                     int valid = octans_proto_parse_inphic_m9(resp, (size_t)n, 0, out);
                     if (valid && debug) dbg_hex("inphic-level", resp, n);
                 }
@@ -9283,9 +9363,9 @@ int octans_proto_poll_by_fa09(const proto_entry_t *e,
                               octans_hid_dev_t *dev,
                               octans_proto_reading_t *latest,
                               int *initialized,
-                              int manual) {
+                              int manual, int passive) {
     if (!e || !info || !dev || !latest || !initialized) return 0;
-    const int passive = octans_proto_is_cx_fa09_receiver(info);
+    passive = passive || octans_proto_is_cx_fa09_receiver(info) || hp_gt98(info);
     int was_closed = !dev->can_read;
     if (was_closed || dev->can_write != !passive) {
         if (!was_closed) octans_hid_close(dev);
@@ -9821,6 +9901,7 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 17u;
             ok = send_and_read_loop(&dev, 0, req, olen, 4, 120u, wrap_plain_parse, (void *)octans_proto_parse_compx, out);
         }
+        if (ok) octans_eweadn_compx_level(info, out);
     } else if (e->family == FAM_ATK_NORDIC) {
         if (e->variant == VAR_ATK_PHANTOM_8K && dev.input_len == 64u && dev.output_len == 64u && dev.can_read) {
             int l1 = info->pid == 0x1155u;
@@ -10849,6 +10930,11 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             memset(req, 0, olen);
             octans_dec_bytes(req + off, enc_ag, sizeof(enc_ag), 110u);
             ok = hid_query_out_ctx(&dev, req, olen, 3, 180u, 5, wrap_parse_family, (void *)e, out);
+        } else if (e->variant == VAR_INDEP_AULA_NEOS75 && dev.can_read &&
+                   dev.input_len == 33 && dev.output_len == 33) {
+            /* 32 bytes, report 0. CRC16-CCITT over the zero-filled request, little endian. */
+            static const uint8_t battery[33] = {0,0x51,0x16,[7]=0xB5,0x38};
+            ok = hid_query_tx_ctx(&dev, 3, battery, 33, 4, 150, 33, wrap_parse_family, (void *)e, out);
         } else if (e->variant == VAR_INDEP_AULA_KBD_AA && info->vid == 0x0C45u && info->pid == 0xFEFEu &&
                    !info->is_bluetooth && !info->is_system_exclusive && info->interface_num == 3 &&
                    info->usage_page == 0xFF60u && info->usage == 0x0061u &&
@@ -11649,7 +11735,7 @@ static int run_feature_or_output_live(const proto_entry_t *e,
         } else if (e->variant == VAR_INDEP_FANTECH_RAIGOR && dev.output_len == 8u && dev.can_read) {
             octans_proto_build_fantech_raigor(req);
             ok = hid_query_tx_ctx(&dev, 2, req, 8u, 8, 150u, 8,
-                                  wrap_plain_parse, (void *)octans_proto_parse_fantech_raigor, out);
+                                  parse_raigor_live, (void *)info, out);
         } else if (e->variant == VAR_INDEP_8BITDO_ULT2 && dev.output_len >= 64u && dev.can_read) {
             octans_proto_build_8bitdo_ult2(req);
             ok = hid_query_tx_ctx(&dev, 2, req, 64u, 6, 60u, 19,
@@ -12262,8 +12348,12 @@ int octans_proto_query_iface_cached(const proto_entry_t *e,
                                 int debug_log, int16_t *atk_cache,
                                 octans_proto_reading_t *out) {
     if (!e || !info || !out) return 0;
+    if (octans_ths319pro(info) || hp_gt98(info)) return 0;
     /* Barracuda samples are scheduled by the engine between complete scans. */
     if (e->variant == VAR_RAZER_BARRACUDA_X_RACE) return 0;
+    if ((neos75_id(info) || e->variant == VAR_INDEP_AULA_NEOS75 ||
+         (info->vid == 0x0C45 && info->pid == 0xFEF9 && !_wcsicmp(info->product,L"F75 Master Dongle"))) &&
+        !octans_proto_matches_iface(e, info)) return 0;
     if (e->variant == VAR_KB_TOGAR_T9 && !octans_proto_matches_iface(e, info)) return 0;
     if (e->variant == VAR_KB_SEMICO_AA55 && !is_semico_aa55_iface(info)) return 0;
     if (e->variant == VAR_INDEP_SHINETEK_AA55CC33 &&

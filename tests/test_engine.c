@@ -14137,19 +14137,130 @@ static void test_dareu_a3(void) {
     ASSERT_TRUE(!octans_proto_parse_dareu_a3(dfu,64,&r));
 }
 
+static void test_aula_eweadn_feedback(void) {
+    octans_hid_info_t h = {.vid=0x6D66,.pid=0x8572,.usage_page=0xFF60,.usage=0x61,
+        .input_len=33,.output_len=33,.product=L"AULA-Neos75 dongle",.group_key="dongle"};
+    octans_proto_reading_t pair[2];
+    uint8_t reply[33]={0,0x51,0x16,[6]=2,[9]=72};
+    for (int i=0; i<2; ++i) {
+        if (i) {
+            h.vid=0x1EA7; h.pid=0x4884;
+            wcscpy(h.product,L"AULA-Neos75");
+            strcpy(h.group_key,"wired");
+            reply[10]=1;
+        }
+        const proto_entry_t *e=unique_protocol_entry(&h);
+        ASSERT_TRUE(e && e->variant==VAR_INDEP_AULA_NEOS75);
+        if (!e) return;
+        ASSERT_TRUE(octans_proto_skip_generic_iface(&h));
+        octans_proto_init_reading_from_entry(e,&h,&pair[i]);
+        ASSERT_TRUE(octans_proto_parse_indep(reply,33,e->variant,&pair[i]));
+        ASSERT_EQ_INT(i ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING,pair[i].power_state);
+        h.is_system_exclusive=1;
+        ASSERT_TRUE(!octans_proto_matches_iface(e,&h));
+        h.is_system_exclusive=0;
+        h.output_len=65;
+        ASSERT_TRUE(!octans_proto_matches_iface(e,&h));
+        h.output_len=33;
+        wcscpy(h.product,L"Other");
+        ASSERT_TRUE(!octans_proto_matches_iface(e,&h));
+    }
+    octans_merge_state_t merge;
+    octans_merge_init(&merge);
+    octans_merge_apply(&merge,pair,2,1000);
+    octans_device_view_t v[2];
+    ASSERT_EQ_INT(1,octans_merge_export(&merge,v,2));
+    ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G,v[0].conn);
+    ASSERT_EQ_INT(72,v[0].battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING,v[0].power_state);
+    octans_proto_reading_t reverse[2]={pair[1],pair[0]};
+    octans_merge_init(&merge);
+    octans_merge_apply(&merge,reverse,2,1000);
+    ASSERT_EQ_INT(1,octans_merge_export(&merge,v,2));
+    ASSERT_EQ_INT(OCTANS_CONN_DONGLE_24G,v[0].conn);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING,v[0].power_state);
+    octans_proto_reading_t trio[3]={pair[0],pair[0],pair[1]};
+    strcpy(trio[1].stable_id,"6d66:other");
+    trio[1].battery_percent=44;
+    octans_merge_init(&merge);
+    octans_merge_apply(&merge,trio,3,1000);
+    ASSERT_EQ_INT(2,octans_merge_export(&merge,v,2));
+    ASSERT_TRUE(strcmp(v[0].id,v[1].id));
+    ASSERT_EQ_INT(116,v[0].battery_percent+v[1].battery_percent);
+    ASSERT_TRUE(v[0].power_state==OCTANS_PWR_DISCHARGING && v[1].power_state==OCTANS_PWR_DISCHARGING);
+    octans_proto_reading_t r;
+    reply[9]=100; reply[10]=2;
+    ASSERT_TRUE(octans_proto_parse_indep(reply,33,VAR_INDEP_AULA_NEOS75,&r));
+    ASSERT_EQ_INT(OCTANS_PWR_FULL,r.power_state);
+    ASSERT_TRUE(!octans_proto_parse_indep(reply,32,VAR_INDEP_AULA_NEOS75,&r));
+    const uint8_t bad[][2]={{0,1},{1,0x52},{2,0x15},{3,1},{6,0},{6,25},{9,101},{10,3}};
+    for (size_t i=0; i<sizeof(bad)/sizeof(*bad); ++i) {
+        uint8_t copy[33];
+        memcpy(copy,reply,33);
+        copy[bad[i][0]]=bad[i][1];
+        ASSERT_TRUE(!octans_proto_parse_indep(copy,33,VAR_INDEP_AULA_NEOS75,&r));
+    }
+    h.vid=0x0C45; h.pid=0xFEF9;
+    wcscpy(h.product,L"F75 Master Dongle");
+    const proto_entry_t *e=unique_protocol_entry(&h);
+    ASSERT_TRUE(e && e->variant==VAR_INDEP_AULA_KBD_AA && !strcmp(e->brand,"AULA"));
+    if (!e) return;
+    h.usage_page=0xFF67; h.input_len=h.output_len=65;
+    ASSERT_TRUE(octans_proto_matches_iface(e,&h));
+    wcscpy(h.product,L"8K Wireless Receiver");
+    ASSERT_TRUE(!octans_proto_matches_iface(e,&h));
+    wcscpy(h.product,L"F75 Master Dongle");
+    h.usage=0x62;
+    ASSERT_TRUE(!octans_proto_matches_iface(e,&h));
+    h.usage=0x61;
+    wcscpy(h.product,L"NUT75 2.4G");
+    ASSERT_TRUE(!octans_proto_matches_iface(e,&h));
+    h.usage_page=0xFF60;
+    ASSERT_EQ_INT(VAR_INDEP_AULA_KBD_AA,first_matching_variant_two_pass(&h));
+
+    h = (octans_hid_info_t){.vid=0x3554,.pid=0xF517,.usage_page=0xFF02,.usage=2,
+        .input_len=17,.output_len=17,.product=L"EWEADN 8K"};
+    const int levels[][2]={{0,80},{2700,80},{3050,1},{3051,1},{3086,1},{3540,16},{3541,16},{3545,16},{3880,50},{4076,94},
+        {4092,97},{4098,98},{4110,100},{4200,100},{65535,80}};
+    for (size_t i=0; i<sizeof(levels)/sizeof(*levels); ++i) {
+        octans_reading_init(&r);
+        r.battery_percent=80;
+        r.voltage_mv=(uint16_t)levels[i][0];
+        r.power_state=OCTANS_PWR_CHARGING;
+        octans_eweadn_compx_level(&h,&r);
+        ASSERT_EQ_INT(levels[i][1],r.battery_percent);
+        ASSERT_EQ_INT(levels[i][1]!=80,r.is_estimated);
+        ASSERT_EQ_INT(OCTANS_PWR_CHARGING,r.power_state);
+    }
+    r.voltage_mv=4076;
+    wcscpy(h.product,L"Scyrox Wireless Mouse");
+    octans_eweadn_compx_level(&h,&r);
+    ASSERT_EQ_INT(80,r.battery_percent);
+    h.pid=0xF515;
+    wcscpy(h.product,L"EWEADN S9Ultra V2");
+    octans_eweadn_compx_level(&h,&r);
+    ASSERT_EQ_INT(94,r.battery_percent);
+}
+
 static void test_receiver_guards_2125(void) {
-    uint8_t page[8] = {0xB5,5,0x94,4,1,4,17,15};
-    uint8_t status[8] = {0xB5,0x2D,4,0x99,0x33,1,4,17};
-    ASSERT_EQ_INT(17,octans_raigor_confirm_level(page,status));
-    status[1]=0x67;
-    ASSERT_EQ_INT(17,octans_raigor_confirm_level(page,status));
-    status[7]=67;
-    ASSERT_EQ_INT(-1,octans_raigor_confirm_level(page,status));
-    status[7]=page[6]=101;
-    ASSERT_EQ_INT(-1,octans_raigor_confirm_level(page,status));
-    status[7]=page[6]=67;
-    status[6]=0;
-    ASSERT_EQ_INT(-1,octans_raigor_confirm_level(page,status));
+    octans_hid_info_t f1 = {.vid=0x1EA7,.pid=0x0064,.version=0x0200,.product=L"2.4G Mouse"};
+    const uint8_t fixed[][8] = {
+        {0xB5,0x20,4,67,0,2,15,0}, {0xB5,0x20,4,67,67,7,0,0x68},
+        {0xB5,0x20,4,67,67,7,0,0x28}, {0xB5,5,0x94,4,1,4,17,15},
+        {0xB5,0x2D,4,0x99,0x33,1,4,17}, {0xB5,0x67,4,0x99,0x33,1,4,17}
+    };
+    for (size_t i=0; i<sizeof(fixed)/8; ++i) {
+        ASSERT_TRUE(octans_inphic_fixed_reply(&f1,fixed[i],8));
+        ASSERT_TRUE(!octans_inphic_fixed_reply(&f1,fixed[i],7));
+    }
+    const uint8_t m9[8] = {0xB5,0x20,4,67,0,0,15,0};
+    ASSERT_TRUE(!octans_inphic_fixed_reply(&f1,m9,8));
+    f1.version++;
+    ASSERT_TRUE(!octans_inphic_fixed_reply(&f1,fixed[0],8));
+    f1.version--; f1.pid=0x0066;
+    ASSERT_TRUE(!octans_inphic_fixed_reply(&f1,fixed[3],8));
+    f1.pid=0x0064; wcscpy(f1.manufacturer,L"Inphic");
+    ASSERT_TRUE(!octans_inphic_fixed_reply(&f1,fixed[0],8));
     octans_hid_info_t h = {.vid=0x1A2C,.pid=0x8FFF,.usage_page=0xFF02,.usage=2,
         .input_len=65,.output_len=65,.interface_num=0,.product=L"USB Composite Device",.group_key="ml7"};
     const proto_entry_t *ml7 = NULL;
@@ -14188,11 +14299,13 @@ static void test_receiver_guards_2125(void) {
     h.interface_num=0; wcscpy(h.product,L"AJAZZ AK820");
     ASSERT_TRUE(!octans_proto_matches_iface(ml7,&h));
     ASSERT_EQ_INT(VAR_KB_SEMICO_AA55,first_matching_variant_two_pass(&h));
-    for (int n=0; n<2; ++n) {
-        octans_hid_info_t vt = {.vid=0x24AE,.pid=n?0x1B06:0x1417,.usage_page=0xFF00,
+    const uint16_t vt3[] = {0x1417,0x1B06,0x1412,0x4612,0x146D,0x466D,0x14A5,0x46A5};
+    for (size_t n=0; n<sizeof(vt3)/sizeof(*vt3); ++n) {
+        octans_hid_info_t vt = {.vid=0x24AE,.pid=vt3[n],.usage_page=0xFF00,
             .usage=2,.input_len=19,.output_len=19};
         const proto_entry_t *entry=unique_protocol_entry(&vt);
         ASSERT_TRUE(entry && entry->tx==TX_LISTEN);
+        ASSERT_TRUE(entry && entry->conn==(vt.pid>=0x4000 ? OCTANS_CONN_WIRED : OCTANS_CONN_DONGLE_24G));
         vt.usage=14;
         ASSERT_EQ_INT(-1,first_matching_variant_two_pass(&vt));
     }
@@ -15050,6 +15163,7 @@ int main(void) {
     test_rainy75_bus_merge();
     test_oyrein_pong_zero();
     test_dareu_a3();
+    test_aula_eweadn_feedback();
     test_receiver_guards_2125();
     {
         octans_merge_state_t m = {0};

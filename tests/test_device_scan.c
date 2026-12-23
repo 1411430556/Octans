@@ -93,7 +93,7 @@ static const uint8_t puck_data[][54] = {
 };
 static int puck_packet, puck_index;
 
-enum { ML7_LATE, ML7_EARLY, ML7_SILENT, ML7_UNPLUG, MIXED_KB };
+enum { ML7_LATE, ML7_EARLY, ML7_SILENT, ML7_UNPLUG, MIXED_LATE, MIXED_SILENT, MIXED_KB, FIXED_F1 };
 static int shared_case, shared_writes, shared_wait;
 static int rose_writes, rose_controls, rose_reads;
 static uint8_t rose_query[64];
@@ -104,10 +104,11 @@ int __wrap_octans_hid_open(const wchar_t *path, int wr, int rd, octans_hid_dev_t
     size_t i = 0;
     while (i < present && wcscmp(path, devices[i].path)) ++i;
     if (i == present) { CHECK(0); return -1; }
-    if (!wcscmp(path, L"vt7s") || !wcscmp(path, L"puck")) {
+    if (!wcscmp(path, L"vt7s") || !wcscmp(path, L"puck") || !wcscmp(path, L"hid#dev#one&0001#x")) {
         CHECK(!wr && rd);
         dev->can_read = 1;
         dev->input_len = devices[i].input_len;
+        dev->output_len = devices[i].output_len;
         ++opens;
         return 0;
     }
@@ -128,9 +129,9 @@ void __wrap_octans_hid_close(octans_hid_dev_t *dev) {
 void __wrap_octans_hid_drain(octans_hid_dev_t *dev, int count) { (void)dev; (void)count; }
 
 int __wrap_octans_hid_write_output_intr(octans_hid_dev_t *dev, const uint8_t *b, size_t len) {
-    if (dev->output_len == 65) {
-        command = b[5];
-        CHECK(len == 65 && command == 0x0E);
+    if (dev->output_len == 65 || dev->output_len == 8) {
+        command = len == 65 ? b[5] : b[1];
+        CHECK(command == 0x0E || command == 5);
         ++shared_writes;
         return 0;
     }
@@ -158,12 +159,15 @@ int __wrap_octans_hid_set_output_timed(octans_hid_dev_t *dev, const uint8_t *b, 
     return scenario == ROSE_CONTROL_OK ? 0 : -1;
 }
 int __wrap_octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_t *b, size_t len) {
-    if (dev->output_len == 65) {
-        command = b[7];
+    if (dev->output_len == 65 || dev->output_len == 8) {
+        command = len == 65 ? b[7] : b[1];
         ++shared_writes;
         packets = 0;
-        CHECK(len == 65 && b[1] == 0x2B && b[6] == 3);
-        CHECK(command == (shared_writes == 1 ? 0xBC : 4));
+        if (len == 65) {
+            CHECK(b[1] == 0x2B && b[6] == 3);
+            int initial = shared_case == MIXED_LATE || shared_case == MIXED_SILENT ? 2 : 1;
+            CHECK(command == (shared_writes == initial ? 0xBC : 4));
+        } else CHECK(command == 1 || command == 0x20);
         return 0;
     }
     const uint8_t expected[32] = {5, 0xEC};
@@ -176,17 +180,31 @@ int __wrap_octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_
 }
 
 int __wrap_octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *b, size_t cap, uint32_t ms) {
+    if (dev->input_len == 20 && !dev->can_write) {
+        CHECK(cap >= 20 && ms == 5);
+        if (++packets != 2) return 0;
+        const uint8_t event[20] = {0x13,0x0A,1,0,4,5,99,1,[19]=0x8B};
+        memcpy(b,event,20);
+        return 20;
+    }
     if (dev->input_len == 65) {
         ++packets;
         shared_wait += ms;
         if (shared_case == ML7_UNPLUG) return -1;
-        if (shared_case == ML7_SILENT || (shared_case == ML7_LATE &&
-            (command != 4 || packets < 3))) return 0;
+        if (shared_case == ML7_SILENT || shared_case == MIXED_SILENT) return 0;
+        if ((shared_case == ML7_LATE || shared_case == MIXED_LATE) &&
+            (command != 4 || packets < 3)) return 0;
         CHECK(cap >= 65);
         uint8_t reply[65] = {0,0xAA,0x55,0xCC,0x33,0xFD,81,1};
         if (shared_case == MIXED_KB) reply[5] = 0x0E;
         memcpy(b,reply,65);
         return 65;
+    }
+    if (dev->input_len == 8 && shared_case == FIXED_F1) {
+        if (command == 1) return 0;
+        memcpy(b, command == 5 ? (uint8_t[]){0xB5,5,0x94,4,1,4,17,15} :
+                                 (uint8_t[]){0xB5,0x20,4,67,67,7,0,0x68}, 8);
+        return 8;
     }
     if (dev->input_len == 54) {
         if (cap < 54 || !ms) return -1;
@@ -962,7 +980,7 @@ static void test_puck_activity(void) {
 
 static int property_reads, property_pct;
 int __wrap_octans_usb_battery(const octans_hid_info_t *info) {
-    CHECK(info->vid == 0x1EA7 || info->vid == 0x0D8C);
+    CHECK(info->vid == 0x1EA7 || info->vid == 0x0D8C || octans_ths319pro(info));
     ++property_reads;
     return property_pct;
 }
@@ -972,8 +990,11 @@ static void test_windows_battery(void) {
     int old_mouse = mouse;
     mouse = -1;
     present = 1;
-    for (int headset=0; headset<2; ++headset) {
-        devices[0] = headset ? (octans_hid_info_t){.vid=0x0D8C,.pid=0x0334,.version=0x0100,
+    for (int headset=0; headset<3; ++headset) {
+        devices[0] = headset==2 ? (octans_hid_info_t){.vid=0x4C4A,.pid=0x4455,.version=0x0100,
+            .interface_num=3,.usage_page=0xFF02,.usage=2,.input_len=65,.output_len=65,
+            .group_key="ths",.path=L"headset",.manufacturer=L"THI Headphone",.product=L"THS-319PRO"} :
+            headset ? (octans_hid_info_t){.vid=0x0D8C,.pid=0x0334,.version=0x0100,
             .interface_num=3,.usage_page=0xFF02,.usage=2,.input_len=64,.output_len=64,
             .group_key="v11",.path=L"headset",.product=L"iKF-V11 Max"} :
             (octans_hid_info_t){.vid=0x1EA7,.pid=0x0907,.version=0x0300,.interface_num=1,
@@ -989,6 +1010,19 @@ static void test_windows_battery(void) {
         property_pct=62;
         CHECK(!octans_engine_poll(eng,1) && octans_engine_get_devices(eng,&v,1)==1);
         CHECK(v.battery_percent==62 && v.kind==(headset ? OCTANS_DEV_HEADSET : OCTANS_DEV_KEYBOARD));
+        if (headset==2) {
+            CHECK(!wcscmp(v.name,L"THS-319PRO") && v.power_state==OCTANS_PWR_UNKNOWN);
+            CHECK(octans_proto_skip_generic_iface(devices));
+            octans_hid_info_t other = devices[0];
+            wcscpy(other.product,L"THS-319MAX");
+            CHECK(!octans_ths319pro(&other));
+            other = devices[0];
+            other.is_bluetooth=1;
+            CHECK(!octans_ths319pro(&other));
+            other = devices[0];
+            other.is_system_exclusive=1;
+            CHECK(!octans_ths319pro(&other));
+        }
         devices[0].interface_num++;
         CHECK(!octans_engine_poll(eng,1) && !octans_engine_get_devices(eng,&v,1));
         CHECK(property_reads==3);
@@ -996,6 +1030,53 @@ static void test_windows_battery(void) {
     }
     devices[0]=original;
     mouse=old_mouse;
+}
+
+static void test_gt98(void) {
+    octans_hid_info_t h[3] = {
+        {.vid=0x3554,.pid=0xFA09,.interface_num=1,.usage_page=0xFF02,.usage=2,
+         .input_len=20,.output_len=20,.group_key="same",.path=L"hid#dev#one&0001#x"},
+        {.vid=0x3554,.pid=0xFA09,.interface_num=1,.usage_page=0xFF04,.usage=2,
+         .feature_len=8,.group_key="same",.path=L"hid#dev#one&0002#x",.product=L"GT98 Keyboard"}
+    };
+    h[2]=h[0];
+    wcscpy(h[2].path,L"hid#dev#two&0001#x");
+    uint8_t policy[3];
+    octans_proto_classify_fa09(h,3,policy);
+    CHECK(policy[0]==FA09_GT98 && policy[1]==FA09_SKIP && policy[2]==FA09_DEFAULT);
+    for (size_t i=0; i<3; ++i) {
+        const wchar_t *other[] = {L"GT87 Keyboard", L"A98 Keyboard", L"GT98 Pro"};
+        wcscpy(h[1].product,other[i]);
+        octans_proto_classify_fa09(h,3,policy);
+        CHECK(policy[0]==FA09_DEFAULT && policy[1]==FA09_DEFAULT);
+    }
+    /* Only the sibling has a name. Opening the anonymous control for
+     * writing would fail the transport assertion above. */
+    wcscpy(h[1].product,L"GT98 Keyboard");
+    devices[0]=h[0];
+    devices[1]=h[1];
+    present=2;
+    replay=1;
+    packets=opens=closes=0;
+    octans_engine_t *eng=octans_engine_create(NULL);
+    octans_device_view_t v;
+    CHECK(!octans_engine_poll(eng,1) && !octans_engine_get_devices(eng,&v,1));
+    CHECK(!octans_engine_poll_background(eng,0) && packets==1);
+    CHECK(!octans_engine_poll_background(eng,1) && packets==3);
+    CHECK(octans_engine_get_devices(eng,&v,1)==1 && v.kind==OCTANS_DEV_KEYBOARD && v.battery_percent==99);
+    CHECK(!wcscmp(v.name,L"HP GT98") && !wcscmp(v.brand,L"HP"));
+    CHECK(!octans_engine_poll(eng,1) && opens>0);
+    octans_engine_destroy(eng);
+    CHECK(opens==closes);
+    h[0].vid=0x258A;
+    h[0].pid=0x010C;
+    wcscpy(h[0].product,L"A98 Keyboard");
+    CHECK(!octans_proto_no_power_group(h,h,1));
+    wcscpy(h[0].product,L"HP GT98");
+    CHECK(octans_proto_no_power_group(h,h,1));
+    h[0].is_bluetooth=1;
+    CHECK(!octans_proto_no_power_group(h,h,1));
+    replay=0;
 }
 
 static void test_rose_output(const wchar_t *ini) {
@@ -1113,7 +1194,7 @@ static void test_qingyu_idle(void) {
 
 static void test_shared_receivers(void) {
     replay = 1;
-    for (shared_case = ML7_LATE; shared_case <= MIXED_KB; ++shared_case) {
+    for (shared_case = ML7_LATE; shared_case <= FIXED_F1; ++shared_case) {
         shared_writes = shared_wait = packets = opens = closes = 0;
         devices[0] = (octans_hid_info_t){.vid=0x1A2C,.pid=0x8FFF,.interface_num=0,
             .usage_page=0xFF02,.usage=2,.input_len=65,.output_len=65,.path=L"shared",
@@ -1123,19 +1204,31 @@ static void test_shared_receivers(void) {
         devices[1].is_system_exclusive = devices[2].is_system_exclusive = 1;
         devices[2].usage = 6;
         devices[2].interface_num = 1;
-        present = shared_case == ML7_EARLY || shared_case == MIXED_KB ? 3 : 2;
+        present = shared_case == ML7_EARLY || shared_case == MIXED_KB ||
+                  shared_case == MIXED_LATE || shared_case == MIXED_SILENT ? 3 : 2;
+        if (shared_case == FIXED_F1) {
+            present = 1;
+            devices[0] = (octans_hid_info_t){.vid=0x1EA7,.pid=0x0064,.version=0x0200,.interface_num=-1,
+                .usage_page=0xFFB5,.usage=1,.input_len=8,.output_len=8,.path=L"shared",
+                .group_key="shared",.product=L"2.4G Mouse"};
+        }
         octans_engine_t *eng = octans_engine_create(NULL);
         CHECK(!octans_engine_poll(eng,1));
         octans_device_view_t v = {0};
         size_t count = octans_engine_get_devices(eng,&v,1);
-        if (shared_case == ML7_LATE || shared_case == ML7_EARLY || shared_case == MIXED_KB) {
+        if (shared_case == ML7_LATE || shared_case == ML7_EARLY ||
+            shared_case == MIXED_LATE || shared_case == MIXED_KB) {
             CHECK(count == 1 && v.battery_percent == 81);
             CHECK(v.kind == (shared_case == MIXED_KB ? OCTANS_DEV_KEYBOARD : OCTANS_DEV_MOUSE));
+            if (shared_case != MIXED_KB) CHECK(!wcscmp(v.name,L"ThundeRobot ML7"));
         } else CHECK(!count);
+        if (shared_case == MIXED_LATE) CHECK(shared_writes == 3 && packets == 3 && shared_wait == 4800);
+        if (shared_case == MIXED_SILENT) CHECK(shared_writes == 3 && shared_wait == 5700);
         if (shared_case == ML7_LATE) CHECK(shared_writes == 2 && packets == 3 && shared_wait == 1200);
         if (shared_case == ML7_SILENT) CHECK(shared_writes == 2 && shared_wait == 2100);
         if (shared_case == ML7_EARLY || shared_case == MIXED_KB || shared_case == ML7_UNPLUG)
             CHECK(shared_writes == 1);
+        if (shared_case == FIXED_F1) CHECK(shared_writes == 3);
         CHECK(opens == closes);
         octans_engine_destroy(eng);
     }
@@ -1166,11 +1259,16 @@ int main(void) {
     test_puck_activity();
     test_windows_battery();
     test_rose_output(ini);
+    check_delayed_status(0x1412,ini);
+    check_delayed_status(0x146D,ini);
+    check_delayed_status(0x14A5,ini);
+    check_delayed_status(0x1460,ini);
     check_delayed_status(0x1459,ini);
     check_delayed_status(0x1462,ini);
     check_delayed_status(0x1417,ini);
     check_delayed_status(0x1B06,ini);
     test_shared_receivers();
+    test_gt98();
     octans_hid_set_stop_event(NULL);
     CloseHandle(stop);
     DeleteFileW(ini);

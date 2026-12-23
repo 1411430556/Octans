@@ -99,6 +99,7 @@ int octans_proto_parse_atk_compx_battery(const uint8_t *buf, size_t len, octans_
 
 void octans_proto_build_compx(uint8_t cmd, uint8_t out17[17]);
 int octans_proto_parse_compx(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_eweadn_compx_level(const octans_hid_info_t *info, octans_proto_reading_t *out);
 int octans_proto_parse_compx_link(const uint8_t *buf, size_t len, int *out_online);
 
 void octans_proto_build_atk_54l15(uint8_t out64[64]);
@@ -208,7 +209,10 @@ void octans_proto_build_mchose_by_wireless(uint8_t out20[20]);
 int octans_proto_parse_mchose_by(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out);
 int octans_proto_parse_mchose_by_event(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_mchose_by_online_event(const uint8_t *buf, size_t len, int *out_connected);
-enum { FA09_DEFAULT, FA09_SKIP, FA09_MONKA, FA09_K98 };
+enum { FA09_DEFAULT, FA09_SKIP, FA09_MONKA, FA09_K98, FA09_GT98 };
+static inline int octans_fa09_passive(uint8_t policy) {
+    return policy == FA09_K98 || policy == FA09_GT98;
+}
 int octans_proto_k98_report(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_fa09_policy(const octans_hid_info_t *info, const uint8_t *feature, size_t len);
 int octans_proto_is_b87_feature(const uint8_t *buf, size_t len);
@@ -251,7 +255,7 @@ int octans_proto_poll_by_fa09(const proto_entry_t *e,
                               octans_hid_dev_t *dev,
                               octans_proto_reading_t *latest,
                               int *initialized,
-                              int manual);
+                              int manual, int passive);
 void octans_proto_build_darmoshark_nordic(int wireless, uint8_t out64[64]);
 int octans_proto_parse_darmoshark_nordic(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_darmoshark_retry_query(const octans_hid_info_t *info, int error);
@@ -502,7 +506,7 @@ void octans_proto_build_niceboy_mw400(uint8_t out33[33]);
 int octans_proto_parse_niceboy_mw400(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 
 /* B5 05 status page; chunk 94 and the 67 heartbeat both carry a level. */
-int octans_raigor_confirm_level(const uint8_t page[8], const uint8_t status[8]);
+int octans_inphic_fixed_reply(const octans_hid_info_t *info, const uint8_t *buf, size_t n);
 void octans_proto_build_fantech_raigor(uint8_t out8[8]);
 int octans_proto_parse_fantech_raigor(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 
@@ -539,7 +543,8 @@ static inline uint16_t octans_rapoo_model_pid(uint16_t pid) {
 }
 
 static inline int octans_rapoo_vt3(uint16_t pid) {
-    return pid == 0x1462 || pid == 0x4662 || pid == 0x1417 || pid == 0x4617 ||
+    return pid == 0x1412 || pid == 0x4612 || pid == 0x14A5 || pid == 0x46A5 ||
+           pid == 0x146D || pid == 0x466D || pid == 0x1462 || pid == 0x4662 || pid == 0x1417 || pid == 0x4617 ||
            pid == 0x1B06 || pid == 0x4B06;
 }
 
@@ -564,6 +569,7 @@ int octans_proto_hi75_guard(const octans_hid_info_t *info,
 enum { RAINY_OTHER, RAINY_HOLD, RAINY_QUERY };
 int octans_proto_rainy75_guard(const octans_hid_info_t *info,
                                const octans_hid_info_t *all, size_t count);
+int octans_ths319pro(const octans_hid_info_t *info);
 int octans_proto_skip_generic_iface(const octans_hid_info_t *info);
 int octans_proto_should_mute_failed_wired_258a(const octans_hid_info_t *info,
                                                const octans_hid_info_t *ifaces,

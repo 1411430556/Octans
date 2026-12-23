@@ -387,17 +387,19 @@ static int vxe_unique_pair(int role, const octans_proto_reading_t *readings, siz
     return 1;
 }
 
-/* #244. USB reports have no receiver ID. With two live mice of the
- * same model, keep both radio samples rather than guessing which one
- * owns the cable or letting it join both receivers into one slot. */
-static int atk_ambiguous_cable(const octans_proto_reading_t *usb,
-                               const octans_proto_reading_t *batch, size_t count) {
-    if (count < 3 || usb->vid != 0x373Bu || usb->conn != OCTANS_CONN_WIRED ||
-        (usb->pid != 0x1154u && usb->pid != 0x132Au)) return 0;
+/* #244 and Neos75. Keep independent radio samples if a cable cannot
+ * be associated with one of two live devices of the same model. */
+static int ambiguous_cable(const octans_proto_reading_t *usb,
+                           const octans_proto_reading_t *batch, size_t count) {
+    if (count < 3 || usb->conn != OCTANS_CONN_WIRED) return 0;
+    int neos = usb->vid == 0x1EA7 && usb->pid == 0x4884 && !wcscmp(usb->name,L"AULA Neos75");
+    if (!neos && (usb->vid != 0x373Bu || (usb->pid != 0x1154u && usb->pid != 0x132Au))) return 0;
     const char *first = NULL;
     for (size_t i = 0; i < count; ++i) {
         const octans_proto_reading_t *r = &batch[i];
-        if (r->vid != usb->vid || !r->valid || r->cached_reading || !r->merge_by_stable_id ||
+        if (neos ? (r->vid != 0x6D66 || r->pid != 0x8572)
+                 : (r->vid != usb->vid || !r->merge_by_stable_id)) continue;
+        if (!r->valid || r->cached_reading ||
             r->conn != OCTANS_CONN_DONGLE_24G || !r->stable_id[0] ||
             _wcsicmp(r->name, usb->name)) continue;
         if (first && strcmp(first, r->stable_id)) return 1;
@@ -635,7 +637,7 @@ static void apply_readings(octans_merge_state_t *m,
         }
         if (!r->valid && !r->asleep && !r->offline && !r->link_online) continue;
 
-        if (atk_ambiguous_cable(r, readings, count)) continue;
+        if (ambiguous_cable(r, readings, count)) continue;
 
         char key[64];
         octans_proto_reading_t canonical;
@@ -652,6 +654,11 @@ static void apply_readings(octans_merge_state_t *m,
             canonical.kind = OCTANS_DEV_MOUSE;
             r = &canonical;
             strcpy(key, "dev:373b:nkmousenanodongle");
+        } else if (r->vid == 0x1EA7 && r->pid == 0x4884 && r->conn == OCTANS_CONN_WIRED &&
+                   r->kind == OCTANS_DEV_KEYBOARD && !wcscmp(r->name,L"AULA Neos75")) {
+            /* The YB receiver has a different VID. Share its display key,
+             * but preserve each physical instance's original stable_id. */
+            strcpy(key, "dev:6d66:aulaneos75");
         } else if (r->vid == 0x258Au && r->pid == 0x01BBu && r->kind == OCTANS_DEV_KEYBOARD &&
                    r->conn == OCTANS_CONN_DONGLE_24G && !wcscmp(r->name, L"KZZI K98 Pro")) {
             /* #208. Keep the old receiver key for aliases and tray pins. */

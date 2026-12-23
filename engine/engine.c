@@ -849,7 +849,7 @@ static void poll_user_rules_pass(octans_engine_t *eng,
                                  size_t *rcount) {
     for (size_t i = 0; i < eng->iface_count && *rcount < 64; ++i) {
         const octans_hid_info_t *info = &eng->ifaces[i];
-        if (info->vid == 0u || group_hit[i] || modes[i] || eng->keyboard_policy[i] == FA09_K98) continue;
+        if (info->vid == 0u || group_hit[i] || modes[i] || octans_fa09_passive(eng->keyboard_policy[i])) continue;
         for (size_t u = 0; u < eng->user_rule_count && *rcount < 64; ++u) {
             if ((eng->user_rules[u].is_auto ? 1 : 0) != want_auto) continue;
             if (!octans_user_rule_matches_iface(&eng->user_rules[u], info)) continue;
@@ -1475,17 +1475,18 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
             int is_wob = g_protocols[p].variant == VAR_KB_WOB_RAINY75V2 &&
                          info->pid == 0x3071u && info->interface_num == 2 &&
                          info->input_len == 257u && info->output_len == 257u;
-            int is_by_fa09 = (eng->keyboard_policy[i] == FA09_MONKA || eng->keyboard_policy[i] == FA09_K98) &&
+            int listen_only = octans_fa09_passive(eng->keyboard_policy[i]);
+            int is_by_fa09 = (eng->keyboard_policy[i] == FA09_MONKA || listen_only) &&
                              g_protocols[p].variant == VAR_KB_MCHOSE_BY;
-            if (eng->keyboard_policy[i] == FA09_K98 && !is_by_fa09) continue;
+            if (listen_only && !is_by_fa09) continue;
             int is_barracuda = (g_protocols[p].variant == VAR_RAZER_BARRACUDA_X_RACE);
             int ok = 0;
             POLL_TRACE(info->group_key, "MATCH MI=%d UP=%04X:%04X table=%zu %s match=%s family=%u "
-                       "variant=%u tx=%u report=%02X manual=%d passive_k98=%d", info->interface_num,
+                       "variant=%u tx=%u report=%02X manual=%d passive_fa09=%d", info->interface_num,
                        info->usage_page, info->usage, p, g_protocols[p].name,
                        is_wild ? "wildcard" : "pid", g_protocols[p].family, g_protocols[p].variant,
                        g_protocols[p].tx, octans_dec8(g_protocols[p].report_id, 5u), manual,
-                       eng->keyboard_policy[i] == FA09_K98);
+                       listen_only);
             if (is_barracuda) {
                 register_barracuda(eng, &g_protocols[p], info);
             } else if (is_sc900 || is_incott_wireless_feature) {
@@ -1501,10 +1502,14 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
             } else if (is_w8k || is_by_fa09) {
                 octans_input_session_t *slot = find_persistent_session(eng, info->path);
                 if (slot) {
-                    ok = (is_w8k ? octans_proto_poll_bytech_w8k : octans_proto_poll_by_fa09)(
-                        &g_protocols[p], info, &slot->dev, &slot->latest, &slot->initialized, manual);
-                    /* A silent K98 must not keep an old charging indication indefinitely. */
-                    if (ok && eng->keyboard_policy[i] == FA09_K98 && slot->latest.cached_reading) {
+                    if (is_w8k)
+                        ok = octans_proto_poll_bytech_w8k(&g_protocols[p], info, &slot->dev,
+                            &slot->latest, &slot->initialized, manual);
+                    else
+                        ok = octans_proto_poll_by_fa09(&g_protocols[p], info, &slot->dev,
+                            &slot->latest, &slot->initialized, manual, listen_only);
+                    /* A silent keyboard must not keep an old charging indication indefinitely. */
+                    if (ok && listen_only && slot->latest.cached_reading) {
                         ok = 0;
                         for (size_t k = 0; k < OCTANS_MAX_DEVICES; ++k) {
                             const octans_device_slot_t *s = &eng->merge.slots[k];
@@ -1604,6 +1609,10 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                         wcsncpy(r.name, omni_name, 63);
                         r.name[63] = L'\0';
                     }
+                }
+                if (eng->keyboard_policy[i] == FA09_GT98) {
+                    wcscpy(r.brand, L"HP");
+                    wcscpy(r.name, L"HP GT98");
                 }
                 /* Read the model once per enumeration, never on a sleeping keyboard. */
                 if (info->vid == 0x258Au && info->pid == 0x01BBu &&
@@ -1735,10 +1744,10 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
     for (size_t i = 0; i < eng->iface_count && rcount < 64; ++i) {
         const octans_hid_info_t *info = &eng->ifaces[i];
         if (group_hit[i] || info->vid == 0u) continue;
-        /* #242 and #253. These exact receivers have no battery Feature on
+        /* #242, #253 and #257. These exact receivers have no battery Feature on
          * the vendor collection. Only accept a Windows-reported percentage. */
         int system_pct = !info->feature_len && !info->is_bluetooth && !info->is_system_exclusive &&
-            !info->open_error && (
+            !info->open_error && (octans_ths319pro(info) ||
             (info->vid == 0x1EA7 && info->pid == 0x0907 && info->version == 0x0300 &&
              info->interface_num == 1 && info->usage_page == 0xFF00 && info->usage == 0x50 &&
              info->input_len == 65 && info->output_len == 65 && !_wcsicmp(info->manufacturer,L"SEMITE")) ||
@@ -1785,6 +1794,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
             snprintf(r.stable_id, sizeof(r.stable_id), "std:%04x:%s", info->vid, info->group_key);
             if (system_pct) {
                 r.kind = info->vid == 0x1EA7 ? OCTANS_DEV_KEYBOARD : OCTANS_DEV_HEADSET;
+                if (info->vid == 0x4C4A) wcscpy(r.brand, L"TAIDU");
                 r.drop_when_missing = 1;
                 r.power_state = OCTANS_PWR_UNKNOWN;
                 strcpy(r.source_tag, "windows_battery");
