@@ -1536,7 +1536,8 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                 else ok = octans_proto_query_iface_ex(&g_protocols[p], info, eng->ifaces, eng->iface_count,
                                                        eng->cfg.passive_listen_ms, eng->cfg.debug_log, &r);
             } else if ((g_protocols[p].variant == VAR_ATK_PHANTOM_8K ||
-                        g_protocols[p].variant == VAR_ATK_COMPX_8K) &&
+                        g_protocols[p].variant == VAR_ATK_COMPX_8K ||
+                        octans_atk_shared_receiver(info, &g_protocols[p])) &&
                        !(g_protocols[p].flags & PROTO_F_WIRED) && info->pid != 0x1155) {
                 ok = octans_proto_query_iface_cached(&g_protocols[p], info, eng->ifaces, eng->iface_count,
                         eng->cfg.passive_listen_ms, eng->cfg.debug_log, &eng->atk_model[i], &r);

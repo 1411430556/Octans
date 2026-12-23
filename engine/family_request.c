@@ -7075,6 +7075,13 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     uint16_t u   = octans_dec16(e->usage, 4u);
     if (vid != 0xFFFFu && vid != info->vid) return 0;
     if (pid != 0xFFFFu && pid != info->pid) return 0;
+    /* The Cetra audio and vendor collections must never fall through
+     * to the generic ASUS keyboard/mouse rows. */
+    if (info->vid == 0x0B05 && info->pid == 0x1CAC)
+        return e->variant == VAR_INDEP_ROG_CETRA_OW && info->interface_num == 3 &&
+               !info->feature_len && !info->open_error && !info->is_bluetooth &&
+               !info->is_system_exclusive && info->input_len == 64 && info->output_len == 64 &&
+               info->usage_page == 0xFF00 && info->usage == 1;
     if (neos75_id(info))
         return e->variant == VAR_INDEP_AULA_NEOS75 && !info->is_bluetooth &&
                !info->is_system_exclusive && !info->open_error &&
@@ -7285,10 +7292,6 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     if (e->variant == VAR_INDEP_ROG_PELTA &&
         (info->is_bluetooth || info->is_system_exclusive ||
          info->input_len != 64u || info->output_len != 64u)) return 0;
-    if (e->variant == VAR_INDEP_ROG_CETRA_OW &&
-        (info->interface_num != 3 || info->feature_len || info->open_error || info->is_bluetooth || info->is_system_exclusive ||
-         info->input_len != 64u || info->output_len != 64u ||
-         info->usage_page != 0xFF00u || info->usage != 0x0001u)) return 0;
     /* Third batch: each reader owns exactly one vendor collection. */
     if (e->variant == VAR_INDEP_MSI_GM41 &&
         (info->is_bluetooth || info->is_system_exclusive || info->interface_num != 1 ||
@@ -7824,6 +7827,56 @@ static void copy_ascii_to_wide(wchar_t *dst, size_t cap, const char *src) {
     dst[i] = L'\0';
 }
 
+/* ATK HUB 3.2.37 CompxFilters / BitMouseFilters. The same receiver
+ * label can be present on several ports. Only known mouse pairs use
+ * the cached identity query, after the battery read has succeeded. */
+static int atk_mouse_pipe(const octans_hid_info_t *h, const proto_entry_t *e) {
+    if (h->vid != 0x373B || h->is_bluetooth || h->is_system_exclusive || h->open_error ||
+        e->kind != OCTANS_DEV_MOUSE || h->input_len != h->output_len) return 0;
+    if (h->usage == 2 && h->input_len == 17 &&
+        ((h->usage_page == 0xFF04 && e->variant == VAR_COMPX_A_OUTPUT) ||
+         (h->usage_page == 0xFF02 && e->variant == VAR_ATK_52840_17B))) return 1;
+    return h->usage_page == 0xFF05 && h->usage == 1 && h->input_len == 64 &&
+           e->variant == VAR_ATK_54L15_64B ? 2 : 0;
+}
+
+int octans_atk_shared_receiver(const octans_hid_info_t *h, const proto_entry_t *e) {
+    switch (atk_mouse_pipe(h, e)) {
+    case 1:
+        switch (h->pid) {
+        case 0x11D8: case 0x11D9: case 0x1278: case 0x11FE: case 0x127A:
+        case 0x11FD: case 0x1279: case 0x11F4: case 0x12CC: case 0x12E9:
+        case 0x1303: return 1;
+        }
+        break;
+    case 2:
+        switch (h->pid) {
+        case 0x1290: case 0x1291: case 0x12D1: case 0x12CD: case 0x1315:
+        case 0x12AF: case 0x12EA: case 0x1332: case 0x1302: case 0x1375:
+        case 0x133E: case 0x1346: case 0x1347: case 0x1348: case 0x134B: return 1;
+        }
+    }
+    return 0;
+}
+
+static int16_t atk_lookup_model(int nordic, uint8_t cid, uint8_t mid);
+
+static int16_t atk_usb_model(const octans_hid_info_t *h, const proto_entry_t *e) {
+    const int pipe = atk_mouse_pipe(h, e);
+    if (pipe == 2) {
+        if (h->pid == 0x1343) return atk_lookup_model(1, 1, 26);
+        if (h->pid == 0x12EC) return atk_lookup_model(1, 1, 14);
+    } else if (pipe == 1) {
+        static const struct { uint16_t pid; uint8_t mid; } wired[] = {
+            {0x11E3,7}, {0x11E4,8}, {0x11ED,12}, {0x11F0,13}, {0x126E,33}, {0x129C,59},
+            {0x120A,21}, {0x127C,42}, {0x12A2,61}, {0x128D,51}
+        };
+        for (size_t i = 0; i < sizeof(wired)/sizeof(*wired); ++i)
+            if (h->pid == wired[i].pid) return atk_lookup_model(0, 1, wired[i].mid);
+    }
+    return -1;
+}
+
 static void init_reading_from_entry(const proto_entry_t *e,
                                     const octans_hid_info_t *info,
                                     octans_proto_reading_t *r) {
@@ -7834,6 +7887,7 @@ static void init_reading_from_entry(const proto_entry_t *e,
     r->conn = (e->flags & PROTO_F_WIRED) ? OCTANS_CONN_WIRED
             : (info->is_bluetooth ? OCTANS_CONN_BLUETOOTH : e->conn);
     r->merge_by_stable_id = (e->variant == VAR_INDEP_EWEADN_S9 ||
+                            octans_atk_shared_receiver(info, e) ||
                             ((e->variant == VAR_ATK_COMPX_8K || e->variant == VAR_ATK_PHANTOM_8K) &&
                              !(e->flags & PROTO_F_WIRED))) &&
                             info->group_key[0];
@@ -7869,6 +7923,11 @@ static void init_reading_from_entry(const proto_entry_t *e,
                      (unsigned long long)octans_history_view(info->group_key));
         else
             snprintf(r->stable_id, sizeof(r->stable_id), "%04x:%s", info->vid, info->group_key);
+    }
+    int16_t model = atk_usb_model(info, e);
+    if (model > 0) {
+        r->conn = OCTANS_CONN_WIRED;
+        octans_atk_apply_model(model, r);
     }
     /* #172 includes a working original Rainy 75 wired capture. Keep its
      * existing transport and stable ID, and pair it with the 5088 card. */
@@ -8698,6 +8757,10 @@ int16_t octans_atk_model_index(const uint8_t *b, size_t len, int nordic) {
         if (b[16] != crc && !(b[0] == 9 && b[16] == (uint8_t)(crc + 1))) return -1;
         cid = b[6]; mid = b[7];
     }
+    return atk_lookup_model(nordic, cid, mid);
+}
+
+static int16_t atk_lookup_model(int nordic, uint8_t cid, uint8_t mid) {
     for (size_t i = 0; i < sizeof(atk_models)/sizeof(*atk_models); ++i)
         if (atk_models[i].nordic == nordic && atk_models[i].cid == cid && atk_models[i].mid == mid)
             return (int16_t)(i + 1);
@@ -8712,7 +8775,8 @@ void octans_atk_apply_model(int16_t index, octans_proto_reading_t *out) {
 }
 
 static int atk_model_reply(const uint8_t *b, size_t len, void *ctx, octans_proto_reading_t *out) {
-    int16_t index = octans_atk_model_index(b, len, out->pid != 0x1303);
+    (void)out;
+    int16_t index = octans_atk_model_index(b, len, len == 64);
     if (index <= 0) return 0;
     *(int16_t *)ctx = index;
     return 1;
@@ -10094,7 +10158,8 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             }
         } else if (e->variant == VAR_ATK_54L15_64B && dev.output_len >= 64) {
             size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 64u;
-            octans_proto_build_atk_54l15(req);
+            if (out->conn == OCTANS_CONN_WIRED) octans_proto_build_zero(7, 1, req);
+            else octans_proto_build_atk_54l15(req);
             ok = send_and_read_loop(&dev, 0, req, olen, 4, 120u, wrap_plain_parse, (void *)octans_proto_parse_atk_54l15, out);
         } else if (e->variant == VAR_ATK_52840_17B && dev.output_len >= 17) {
             size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 17u;
@@ -12306,14 +12371,21 @@ static int run_feature_or_output_live(const proto_entry_t *e,
         }
     }
 
-    /* #244. Reuse the live handle only after a successful battery read.
-     * L1 already identifies the pairing above. No second probe on a miss. */
+    /* On shared receivers the charging bit describes the mouse, not
+     * the USB endpoint. A second cable is a separate transport. */
+    if (ok && var == VAR_ATK_52840_17B && octans_atk_shared_receiver(info, e))
+        out->conn = OCTANS_CONN_DONGLE_24G;
+    /* #244. Query the paired model once per enumeration, only after
+     * a battery reply. L1 already identifies the pairing above. */
     if (atk_cache && ok && out->valid && !out->asleep && !out->offline &&
         out->battery_percent >= 0 && info->vid == 0x373B && !info->is_bluetooth &&
-        !info->open_error && !(e->flags & PROTO_F_WIRED)) {
-        int compx = var == VAR_ATK_COMPX_8K && info->pid == 0x1303 && dev.input_len == 17 &&
-                    dev.output_len == 17 && info->usage_page == 0xFF02 && info->usage == 2;
-        if (compx || (var == VAR_ATK_PHANTOM_8K && is_atk_phantom_8k_interface(info))) {
+        !info->open_error && out->conn != OCTANS_CONN_WIRED && !(e->flags & PROTO_F_WIRED)) {
+        int shared = octans_atk_shared_receiver(info, e) &&
+                     info->input_len == dev.input_len && info->output_len == dev.output_len;
+        int compx = (shared && dev.input_len == 17) ||
+                    (var == VAR_ATK_COMPX_8K && info->pid == 0x1303 && dev.input_len == 17 &&
+                     dev.output_len == 17 && info->usage_page == 0xFF02 && info->usage == 2);
+        if (shared || compx || (var == VAR_ATK_PHANTOM_8K && is_atk_phantom_8k_interface(info))) {
             if (!*atk_cache) {
                 *atk_cache = -1;
                 if (compx) octans_proto_build_compx(0x10, req);

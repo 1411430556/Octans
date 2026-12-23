@@ -3712,17 +3712,17 @@ static void test_rog_cetra_open_wireless_status(void) {
     };
     ASSERT_EQ_INT(VAR_INDEP_ROG_CETRA_OW, first_matching_variant_info(&info));
     info.usage_page = 0xFF13u;
-    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_ROG_CETRA_OW);
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
     info.usage_page = 0xFF00u;
     info.input_len = 62u; info.output_len = 62u;
-    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_ROG_CETRA_OW);
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
 
     info.input_len = info.output_len = 64;
     info.interface_num = 2;
-    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_ROG_CETRA_OW);
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
     info.interface_num = 3;
     info.feature_len = 64;
-    ASSERT_TRUE(first_matching_variant_info(&info) != VAR_INDEP_ROG_CETRA_OW);
+    ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
     ASSERT_TRUE(octans_proto_skip_generic_iface(&info));
 
     /* Builder: Report ID 0xCC, command.get 0x12, key in [2], rest zero. */
@@ -14808,6 +14808,83 @@ static void test_pro_x2(void) {
 
 /* #244: the receiver and USB cable have distinct physical paths.
  * Check the transition as well as the first scan with both already present. */
+static void test_atk_shared_receivers(void) {
+    /* ATK HUB 3.2.37: one receiver label, four different pairings.
+     * Replay both Compx collections and BitMouse, including missing identity. */
+    static const struct { uint16_t rx, usb, page; uint8_t mid; } cases[] = {
+        {0x11D9,0x11E4,0xFF04,8}, {0x11FE,0x120A,0xFF02,21},
+        {0x1291,0x12EC,0xFF05,14}, {0x11FE,0x128D,0xFF04,51}
+    };
+    octans_proto_reading_t radios[4], raw[4], usb[4];
+    octans_merge_state_t m;
+    octans_device_view_t v[8] = {0};
+    for (int i=0;i<4;++i) {
+        const int nordic = cases[i].page == 0xFF05;
+        octans_hid_info_t h = {.vid=0x373B, .pid=cases[i].rx, .usage_page=cases[i].page,
+                               .usage=nordic ? 1 : 2, .interface_num=1};
+        h.input_len=h.output_len=nordic ? 64 : 17;
+        wcscpy(h.product,L"Wireless mouse 8k NANO dongle-L");
+        snprintf(h.group_key,sizeof(h.group_key),"port%d",i);
+        const proto_entry_t *e = NULL;
+        for (size_t j=0;j<g_protocols_count;++j)
+            if (octans_proto_matches_iface(&g_protocols[j],&h) &&
+                octans_atk_shared_receiver(&h,&g_protocols[j])) { e=&g_protocols[j]; break; }
+        ASSERT_TRUE(e != NULL);
+        if (!e) return;
+        octans_proto_init_reading_from_entry(e,&h,&raw[i]);
+        ASSERT_TRUE(raw[i].merge_by_stable_id);
+        raw[i].valid=1;
+        raw[i].battery_percent=(int8_t)(60+i);
+        raw[i].power_state=OCTANS_PWR_DISCHARGING;
+        radios[i]=raw[i];
+        uint8_t n[64]={8,0x72,0,8,0,0x4A,6,0,1,cases[i].mid};
+        uint8_t c[17]={8,0x10,0,0,0,0,1,cases[i].mid};
+        c[16]=octans_crc_compx(c);
+        octans_atk_apply_model(nordic ? octans_atk_model_index(n,64,1) :
+                               octans_atk_model_index(c,17,0), &radios[i]);
+        h.pid=cases[i].usb;
+        snprintf(h.group_key,sizeof(h.group_key),"usb%d",i);
+        ASSERT_TRUE(!octans_atk_shared_receiver(&h,e) && octans_proto_matches_iface(e,&h));
+        octans_proto_init_reading_from_entry(e,&h,&usb[i]);
+        ASSERT_TRUE(usb[i].conn==OCTANS_CONN_WIRED && !wcscmp(usb[i].name,radios[i].name));
+        usb[i].valid=1;
+        usb[i].battery_percent=(int8_t)(80+i);
+        usb[i].power_state=OCTANS_PWR_CHARGING;
+        h.pid=0xFFFE;
+        ASSERT_TRUE(!octans_atk_shared_receiver(&h,e));
+    }
+    octans_merge_init(&m);
+    octans_merge_apply(&m,raw,4,1000);
+    ASSERT_EQ_INT(4,(int)octans_merge_export(&m,v,8));
+    octans_merge_apply(&m,radios,4,2000);
+    ASSERT_EQ_INT(4,(int)octans_merge_export(&m,v,8));
+    for (int order=0;order<2;++order) {
+        octans_proto_reading_t all[8];
+        for (int i=0;i<4;++i) {
+            all[2*i+order]=radios[i];
+            all[2*i+1-order]=usb[i];
+        }
+        octans_merge_init(&m);
+        for (int tick=1;tick<=2;++tick) {
+            octans_merge_apply(&m,all,8,tick*1000);
+            ASSERT_EQ_INT(4,(int)octans_merge_export(&m,v,8));
+            for (int i=0;i<4;++i) {
+                int j=0;
+                while (j<4 && wcscmp(v[j].name,radios[i].name)) ++j;
+                ASSERT_TRUE(j<4 && v[j].pid==cases[i].rx && v[j].conn==OCTANS_CONN_DONGLE_24G &&
+                            v[j].power_state==OCTANS_PWR_CHARGING && v[j].battery_percent==80+i);
+            }
+        }
+    }
+    octans_proto_reading_t same[]={radios[0],usb[0],radios[0]};
+    strcpy(same[2].stable_id,"373b:second");
+    same[2].battery_percent=37;
+    octans_merge_init(&m);
+    octans_merge_apply(&m,same,3,1000);
+    ASSERT_EQ_INT(2,(int)octans_merge_export(&m,v,8));
+    ASSERT_EQ_INT(97,v[0].battery_percent+v[1].battery_percent);
+}
+
 static void test_atk_dual_mode(void) {
     for (int zero = 0; zero <= 1; ++zero) {
         octans_hid_info_t h = {.vid=0x373B, .group_key="radio"};
@@ -15471,6 +15548,7 @@ int main(void) {
     test_query_selectable_dual_bus();
     test_xiaomi_mouse_x1();
     test_pro_x2();
+    test_atk_shared_receivers();
     test_atk_dual_mode();
     test_atk_model_identity();
     test_atk_scyrox_receivers();

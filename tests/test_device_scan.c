@@ -97,6 +97,7 @@ enum { ML7_LATE, ML7_EARLY, ML7_SILENT, ML7_UNPLUG, MIXED_LATE, MIXED_SILENT, MI
 static int shared_case, shared_writes, shared_wait;
 static int rose_writes, rose_controls, rose_reads;
 static uint8_t rose_query[64];
+static int cetra_mask, model_reads;
 
 int __wrap_octans_hid_open(const wchar_t *path, int wr, int rd, octans_hid_dev_t *dev) {
     memset(dev, 0, sizeof(*dev));
@@ -112,7 +113,7 @@ int __wrap_octans_hid_open(const wchar_t *path, int wr, int rd, octans_hid_dev_t
         ++opens;
         return 0;
     }
-    CHECK(wr && rd && (!wcscmp(path, L"k98") || !wcscmp(path, L"dw3") || !wcscmp(path, L"rose") || !wcscmp(path, L"shared")));
+    CHECK(wr && rd && (!wcscmp(path, L"vendor") || !wcscmp(path, L"k98") || !wcscmp(path, L"dw3") || !wcscmp(path, L"rose") || !wcscmp(path, L"shared")));
     *dev = (octans_hid_dev_t){.can_read=1, .can_write=1, .input_len=devices[i].input_len,
                               .output_len=devices[i].output_len};
     ++opens;
@@ -129,6 +130,16 @@ void __wrap_octans_hid_close(octans_hid_dev_t *dev) {
 void __wrap_octans_hid_drain(octans_hid_dev_t *dev, int count) { (void)dev; (void)count; }
 
 int __wrap_octans_hid_write_output_intr(octans_hid_dev_t *dev, const uint8_t *b, size_t len) {
+    if (devices[0].pid == 0x1CAC) {
+        CHECK(len==64 && b[0]==0xCC && b[1]==0x12 && (b[2]==0x12 || b[2]==0x11));
+        command=b[2];
+        return 0;
+    }
+    if (devices[0].pid == 0x11D9) {
+        CHECK(len==17 && b[0]==8 && b[1]==4);
+        command=b[1];
+        return 0;
+    }
     if (dev->output_len == 65 || dev->output_len == 8) {
         command = len == 65 ? b[5] : b[1];
         CHECK(command == 0x0E || command == 5);
@@ -159,6 +170,12 @@ int __wrap_octans_hid_set_output_timed(octans_hid_dev_t *dev, const uint8_t *b, 
     return scenario == ROSE_CONTROL_OK ? 0 : -1;
 }
 int __wrap_octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_t *b, size_t len) {
+    if (devices[0].pid == 0x11D9) {
+        CHECK(len==17 && b[0]==8 && b[1]==0x10);
+        command=b[1];
+        ++model_reads;
+        return 0;
+    }
     if (dev->output_len == 65 || dev->output_len == 8) {
         command = len == 65 ? b[7] : b[1];
         ++shared_writes;
@@ -180,6 +197,25 @@ int __wrap_octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_
 }
 
 int __wrap_octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *b, size_t cap, uint32_t ms) {
+    if (devices[0].pid == 0x1CAC) {
+        CHECK(cap>=64);
+        if (command==0x11 && cetra_mask<0) return 0;
+        memset(b,0,64);
+        b[0]=0xCC; b[1]=0x12; b[2]=command;
+        b[5]=command==0x12 ? 75 : (uint8_t)cetra_mask;
+        b[6]=command==0x12 ? 75 : 1; /* case alone must not light the icon */
+        b[7]=99;
+        return 64;
+    }
+    if (devices[0].pid == 0x11D9) {
+        CHECK(cap>=17 && (command==4 || (command==0x10 && ms==45)));
+        memset(b,0,17);
+        b[0]=8; b[1]=command;
+        b[6]=command==4 ? 68 : 1;
+        b[7]=command==4 ? 0 : 8;
+        b[16]=octans_crc_compx(b);
+        return 17;
+    }
     if (dev->input_len == 20 && !dev->can_write) {
         CHECK(cap >= 20 && ms == 5);
         if (devices[0].version == 0x3001) {
@@ -1041,6 +1077,39 @@ static void test_windows_battery(void) {
     mouse=old_mouse;
 }
 
+static void test_vendor_identity(void) {
+    octans_hid_info_t old=devices[0];
+    size_t saved=present;
+    replay=present=1;
+    opens=closes=0;
+    for (int atk=0;atk<2;++atk) {
+        devices[0]=(octans_hid_info_t){.vid=atk?0x373B:0x0B05,.pid=atk?0x11D9:0x1CAC,
+            .interface_num=atk?1:3,.usage_page=atk?0xFF04:0xFF00,.usage=atk?2:1,
+            .input_len=atk?17:64,.output_len=atk?17:64,.group_key="vendor",.path=L"vendor"};
+        const proto_entry_t *e=NULL;
+        for (size_t j=0;j<g_protocols_count;++j)
+            if (octans_proto_matches_iface(&g_protocols[j],devices)) { e=&g_protocols[j]; break; }
+        CHECK(e!=NULL);
+        int16_t cache=0;
+        for (cetra_mask=-1;e && cetra_mask<=3;++cetra_mask) {
+            octans_proto_reading_t r;
+            CHECK(octans_proto_query_iface_cached(e,devices,devices,1,0,0,&cache,&r));
+            if (atk) {
+                CHECK(model_reads==1 && r.merge_by_stable_id && r.battery_percent==68);
+                CHECK(!wcscmp(r.name,L"ATK F1 Ultimate 2.0"));
+            } else {
+                CHECK(r.battery_percent==75 && r.battery_case==99);
+                CHECK(r.power_state==(cetra_mask<0 ? OCTANS_PWR_UNKNOWN :
+                      cetra_mask==3 ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING));
+            }
+        }
+    }
+    CHECK(opens==10 && opens==closes);
+    devices[0]=old;
+    present=saved;
+    replay=0;
+}
+
 static void test_gt98(void) {
     octans_hid_info_t h[3] = {
         {.vid=0x3554,.pid=0xFA09,.interface_num=1,.usage_page=0xFF02,.usage=2,
@@ -1295,6 +1364,7 @@ int main(void) {
     check_delayed_status(0x1417,ini);
     check_delayed_status(0x1B06,ini);
     test_shared_receivers();
+    test_vendor_identity();
     test_gt98();
     octans_hid_set_stop_event(NULL);
     CloseHandle(stop);
