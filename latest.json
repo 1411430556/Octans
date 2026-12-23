@@ -1,9 +1,9 @@
 {
-  "version": "2.1.25",
-  "notes": "Octans v2.1.25 新增京东京造 JZ M5、小米 X1 和雷神 ML7 电量读取，改善雷柏 VT3 系列识别与休眠判断，调整珂芝 i75 闪灯和部分鼠标电量固定为 67% 的问题。部分设备可单独设置识别后的电量读取方式，默认自动。部分型号待实测。",
-  "sha256": "1858D99B4FBE09CE6E85A8C29EFA57A4B2CC3599DC8EB2B170A58EA9EC941F99",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.25/Octans-Setup-v2.1.25.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.25/Octans-Setup-v2.1.25.exe",
+  "version": "2.1.26",
+  "notes": "Octans v2.1.26 修复雷神 ML7 识别问题，补充雷柏 VT3 系列、狼蛛 F75 Master 和 Neos75 部分批次支持。调整前行者 S9 Ultra V2 电量换算，屏蔽部分英菲克 F1 固定读数，尝试解决惠普 GT98 键盘灯不休眠的问题。上移托盘悬浮窗。部分型号待实测。",
+  "sha256": "CEF4BF85AEEAA94BD93126958A85D81E67BDC96B9846E5880CEE7D636F34A6E7",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.26/Octans-Setup-v2.1.26.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.26/Octans-Setup-v2.1.26.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }
