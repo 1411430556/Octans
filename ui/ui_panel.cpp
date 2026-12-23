@@ -595,9 +595,11 @@ static void ComputeTargetPosition(int ax, int ay) {
         g_panel.anchor_from_top = true;
         y = safe.top;
     } else {
-        /* Standard bottom taskbar: dock flush against taskbar top hairline */
+        /* #260: leave the shell flyout gap for tray clicks only.
+         * A taskbar capsule still docks flush, including after refresh. */
         g_panel.anchor_from_top = false;
         y = safe.bottom - px_h;
+        if (g_panel.tray_uid && !g_panel.from_taskbar) y -= MulDiv(12, dpi, 96);
     }
     if (y < safe.top) y = safe.top;
     if (y + px_h > safe.bottom) y = safe.bottom - px_h;
