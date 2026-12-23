@@ -245,6 +245,7 @@ struct TaskbarWidget {
     HWND probe_bar = nullptr;
     RECT probe_bar_rect = {};
     bool probe_vertical = false;
+    bool probe_allow_classic = false;
 
     uint64_t probe_res_gen = 0;
     bool probe_res_valid = false;
@@ -350,6 +351,18 @@ static constexpr bool IsTaskbarPopup(CONTROLTYPEID type, bool strip, bool covers
                        (type == UIA_WindowControlTypeId && !covers_bar)));
 }
 
+/* Windows 11 把时钟、日期和通知按钮放在同一个 SystemTrayIcon 组中。
+ * 只有完整控件组参与占用区计算，才能避免只排除通知按钮而漏掉时钟。 */
+static constexpr bool IsSystemTrayGroup(const wchar_t *id) {
+    if (!id) return false;
+    for (wchar_t expected : L"SystemTrayIcon")
+        if (*id++ != expected) return false;
+    return true;
+}
+
+static_assert(IsSystemTrayGroup(L"SystemTrayIcon") && !IsSystemTrayGroup(L"SystemTrayIconExtra") &&
+              !IsSystemTrayGroup(nullptr) && !IsSystemTrayGroup(L"TaskbarFrame"));
+
 static constexpr bool CheckTaskbarPopupFilter() {
     constexpr RECT bar = {0, 1020, 1920, 1080};
     constexpr RECT vbar = {-96, 0, 0, 1080};
@@ -412,6 +425,21 @@ struct TaskbarInventory {
     bool popup = false;
 };
 
+static constexpr bool HasApplicationControls(const TaskbarInventory &items) {
+    return items.apps.end > items.apps.first;
+}
+
+static constexpr bool CheckApplicationInventory() {
+    TaskbarInventory tray_only{};
+    tray_only.used = 1;
+    tray_only.occupied[0] = {2419, 2510};
+    TaskbarInventory with_apps{};
+    with_apps.used = 1;
+    with_apps.apps = with_apps.occupied[0] = {69, 459};
+    return !HasApplicationControls(tray_only) && HasApplicationControls(with_apps);
+}
+static_assert(CheckApplicationInventory());
+
 static bool ReadTaskbarControls(ComPtr<IUIAutomation> &automation, HWND taskbar,
                                 const RECT &bar, bool vertical, TaskbarInventory &items) {
     if (!automation && FAILED(CoCreateInstance(__uuidof(CUIAutomation), nullptr,
@@ -465,6 +493,14 @@ static bool ReadTaskbarControls(ComPtr<IUIAutomation> &automation, HWND taskbar,
         }
         if (!strip) continue;
         switch (type) {
+            case UIA_GroupControlTypeId: {
+                BSTR id = nullptr;
+                if (!read_ids || FAILED(element->get_CachedAutomationId(&id)) || !id) continue;
+                const bool tray = IsSystemTrayGroup(id);
+                release(id);
+                if (!tray) continue;
+                break;
+            }
             case UIA_ButtonControlTypeId:
             case UIA_CheckBoxControlTypeId:
             case UIA_ComboBoxControlTypeId:
@@ -505,16 +541,30 @@ static bool ReadTaskbarControls(ComPtr<IUIAutomation> &automation, HWND taskbar,
 
 static Span FindModernSpaceOnWorker(ComPtr<IUIAutomation> &automation, HWND bar_hwnd,
                                     HWND bridge, const RECT &bar, bool vertical,
-                                    bool &measured, bool &popup, TaskbarGaps &gaps) {
+                                    bool &measured, bool &popup, TaskbarGaps &gaps, bool secondary, bool &empty) {
     TaskbarInventory items;
     bool ok = ReadTaskbarControls(automation, bar_hwnd, bar, vertical, items);
     // #191: the shell root may expose only the tray. Retain those spans when
     // adding the bridge's buttons. UIA returns screen coordinates for both.
     if (bridge && !items.popup && (ok || !items.used) && items.apps.end <= items.apps.first) {
+        const bool root_ok = ok;
         const size_t prior = items.used;
-        ok = ReadTaskbarControls(automation, bridge, bar, vertical, items) && items.used > prior;
+        const bool bridge_ok = ReadTaskbarControls(automation, bridge, bar, vertical, items);
+        /* 托盘控件组不是应用按钮；桥接列表即使为空，也不能阻止回退。 */
+        empty = root_ok && bridge_ok && !HasApplicationControls(items) && !items.popup;
+        ok = bridge_ok && items.used > prior;
+    } else {
+        empty = ok && !HasApplicationControls(items) && !items.popup;
     }
     popup = items.popup;
+    /* 缺少应用控件时，托盘左侧不能视为可用空间。保留旧布局或走副屏回退，
+     * 避免周期探测重新采用会遮挡应用图标的 UIA gaps。 */
+    if (secondary && empty) {
+        // Preserve known shell rectangles even when no app button was exposed.
+        // The worker intersects them with the classic fallback below.
+        for (size_t i = 0; i < items.used; ++i) gaps.items[gaps.count++] = items.occupied[i];
+        return {};
+    }
     if (!ok || !items.used) return {};
     gaps.apps = items.apps;
     auto *occupied = items.occupied;
@@ -532,6 +582,57 @@ static Span FindModernSpaceOnWorker(ComPtr<IUIAutomation> &automation, HWND bar_
     measured = true;
     return best;
 }
+
+/* 横向副屏的 XAML 桥接窗口可能只返回空控件列表。此时按应用列表左侧和
+ * 任务栏厚度估算安全区，并至少为时钟预留三个任务栏厚度的右侧空间。
+ * 竖向任务栏的时钟方向随系统布局而异，不套用此回退。 */
+static constexpr Span SecondaryFallback(Span bar, Span list, LONG thickness, bool vertical) {
+    if (vertical || thickness <= 0 || list.end <= list.first ||
+        list.first < bar.first || list.end > bar.end) return {};
+    const LONG middle = bar.first + (bar.end - bar.first) / 2;
+    const LONG start = std::max(list.end + 4 * thickness, middle + (list.end - list.first) / 2 + 2 * thickness);
+    const LONG end = bar.end - 3 * thickness;
+    return end > start ? Span{start, end} : Span{};
+}
+
+static_assert(SecondaryFallback({0, 2560}, {69, 459}, 60, false).first >= 624 &&
+              SecondaryFallback({0, 2560}, {69, 459}, 60, false).end <= 2419 &&
+              SecondaryFallback({-2560, 0}, {-2491, -2101}, 60, false).end == -180 &&
+              SecondaryFallback({0, 1024}, {64, 850}, 60, false).end == 0 &&
+              SecondaryFallback({0, 1080}, {24, 1056}, 48, true).end == 0);
+
+/* 回退安全区必须替换原 UIA gaps；否则 FreeSpace 仍会使用未识别应用区域。 */
+static constexpr TaskbarGaps MakeFallbackGaps(Span space, Span apps) {
+    TaskbarGaps gaps = {};
+    gaps.apps = apps;
+    if (space.end > space.first) {
+        gaps.items[0] = space;
+        gaps.count = 1;
+    }
+    return gaps;
+}
+
+static constexpr Span LimitSecondaryFallback(Span space, const TaskbarGaps &occupied) {
+    for (size_t i = 0; i < occupied.count; ++i) {
+        const Span used = occupied.items[i];
+        if (used.end <= space.first || used.first >= space.end) continue;
+        if (used.first <= space.first) space.first = used.end;
+        else space.end = used.first;
+    }
+    return space.end > space.first ? space : Span{};
+}
+
+static constexpr bool CheckFallbackGaps() {
+    constexpr auto fallback = MakeFallbackGaps({1595, 2380}, {69, 459});
+    constexpr auto empty = MakeFallbackGaps({}, {});
+    constexpr TaskbarGaps tray = {{{2290,2560}},1};
+    return LimitSecondaryFallback(fallback.items[0], tray).end == 2290 &&
+           LimitSecondaryFallback({2300,2350}, tray).end == 0 &&
+           fallback.count == 1 && fallback.items[0].first == 1595 &&
+           fallback.items[0].end == 2380 && fallback.apps.first == 69 &&
+           fallback.apps.end == 459 && empty.count == 0;
+}
+static_assert(CheckFallbackGaps());
 
 static DWORD WINAPI TaskbarProbeThreadProc(LPVOID ctx) {
     auto &widget = *static_cast<TaskbarWidget *>(ctx);
@@ -551,6 +652,7 @@ static DWORD WINAPI TaskbarProbeThreadProc(LPVOID ctx) {
             HWND bar = nullptr;
             RECT bar_rect = {};
             bool vertical = false;
+            bool allow_classic = false;
             uint64_t gen = 0;
             HWND host_hwnd = nullptr;
             bool stop = false;
@@ -564,6 +666,7 @@ static DWORD WINAPI TaskbarProbeThreadProc(LPVOID ctx) {
                 bar = widget.probe_bar;
                 bar_rect = widget.probe_bar_rect;
                 vertical = widget.probe_vertical;
+                allow_classic = widget.probe_allow_classic;
                 gen = widget.probe_req_gen;
                 host_hwnd = widget.probe_host_hwnd;
                 widget.probe_pending = false;
@@ -579,7 +682,25 @@ static DWORD WINAPI TaskbarProbeThreadProc(LPVOID ctx) {
             Span space = {};
             TaskbarChildScan scan{bar_rect, vertical};
             EnumChildWindows(bar, ScanTaskbarChildren, reinterpret_cast<LPARAM>(&scan));
-            if (scan.classic_list && !scan.xaml_bridge) {
+            bool empty = false;
+            if (scan.xaml_bridge || !scan.classic_list)
+                space = FindModernSpaceOnWorker(automation, bar, scan.xaml_bridge, bar_rect,
+                                                vertical, measured, popup, gaps, allow_classic, empty);
+            if (allow_classic && empty) {
+                const auto occupied = gaps;
+                gaps = {};
+                RECT list = {}, visible = {};
+                if (scan.xaml_bridge && scan.classic_list &&
+                    GetWindowRect(scan.classic_list, &list) && IntersectRect(&visible, &list, &bar_rect)) {
+                    const auto cross = AlongTaskbar(bar_rect, !vertical);
+                    space = SecondaryFallback(AlongTaskbar(bar_rect, vertical),
+                                              AlongTaskbar(visible, vertical), cross.end - cross.first, vertical);
+                    space = LimitSecondaryFallback(space, occupied);
+                    gaps = MakeFallbackGaps(space, AlongTaskbar(visible, vertical));
+                    measured = true;
+                }
+            }
+            if (!measured && scan.classic_list && !scan.xaml_bridge) {
                 if (!oleacc_mod) {
                     oleacc_mod = LoadLibraryW(L"oleacc.dll");
                     if (oleacc_mod) {
@@ -591,10 +712,9 @@ static DWORD WINAPI TaskbarProbeThreadProc(LPVOID ctx) {
                     space = FindClassicSpaceOnWorker(acc_fn, scan.classic_list, bar_rect, vertical, measured);
                 }
             }
-            if (!measured) {
-                space = FindModernSpaceOnWorker(automation, bar, scan.xaml_bridge, bar_rect,
-                                                vertical, measured, popup, gaps);
-            }
+            if (!measured && scan.classic_list && !scan.xaml_bridge)
+                space = FindModernSpaceOnWorker(automation, bar, nullptr, bar_rect,
+                                                vertical, measured, popup, gaps, false, empty);
 
             bool post = false;
             AcquireSRWLockExclusive(&widget.probe_lock);
@@ -675,6 +795,9 @@ static bool RequestAsyncProbe(TaskbarWidget &widget, HWND bar,
             widget.probe_bar = bar;
             widget.probe_bar_rect = bar_rect;
             widget.probe_vertical = vertical;
+            wchar_t cls[48] = {};
+            widget.probe_allow_classic = !vertical && GetClassNameW(bar, cls, ARRAYSIZE(cls)) &&
+                                         !wcscmp(cls, L"Shell_SecondaryTrayWnd");
             widget.probe_res_popup = false;
             widget.probe_req_gen++;
             widget.probe_pending = true;
@@ -998,9 +1121,35 @@ static int PositionFor(const TaskbarWidget &w, const BatteryCapsule &item) {
     }
 }
 
+/* 系统托盘窗口的矩形可能比 UIA 控件组更宽；排除它可覆盖通知区折叠
+ * 或自动化树暂时缺失的情况，保证电量标签不会盖住应用图标和系统时钟。 */
+static constexpr void ExcludeTray(TaskbarGaps &gaps, Span tray) {
+    if (tray.end <= tray.first) return;
+    for (size_t index = 0; index < gaps.count; ++index) {
+        auto &space = gaps.items[index];
+        if (space.end <= tray.first || space.first >= tray.end) continue;
+        if (tray.first <= space.first) space.first = std::min(space.end, tray.end);
+        else space.end = tray.first;
+    }
+}
+
+static constexpr bool CheckClockClearance() {
+    TaskbarGaps gaps = {{{624, 2510}, {2545, 2560}}, 2};
+    ExcludeTray(gaps, {2419, 2510});
+    if (PreferredEnd({0, 2560}, LargestGap(gaps), 165, 5, kPositionScale, gaps) != 2414) return false;
+    TaskbarGaps left = {{{-1920, -800}, {-500, 0}}, 2};
+    ExcludeTray(left, {-1920, -1670});
+    return PreferredEnd({-1920, 0}, LargestGap(left), 165, 5, 0, left) == -1500;
+}
+
+static_assert(CheckClockClearance());
+
 static TaskbarGaps FreeSpace(const TaskbarWidget &w) {
     auto gaps = w.cached_gaps;
     if (!gaps.count) gaps.items[gaps.count++] = w.cached_space;
+    RECT tray = {};
+    if (IntersectRect(&tray, &w.bar_rect, &w.tray_rect))
+        ExcludeTray(gaps, AlongTaskbar(tray, w.cached_space_vertical));
     return gaps;
 }
 
@@ -1044,6 +1193,7 @@ static RECT PlaceCapsules(TaskbarWidget &w, bool vertical, UINT dpi, LONG thickn
         const bool digits = !w.items[i].is_logo && w.items[i].prefs.capsule_numbers;
         lengths[i] = MulDiv(CapsuleLength(digits, vertical, GapFor(w, w.items[i])), dpi, 96);
     }
+    const auto available = gaps;
     const char *moving_id = w.preview_position >= 0 ? w.preview_id : w.moving_id;
     // Automatic groups keep their pinned order. A locally moved device uses
     // the remaining gaps so the other devices stay put during a drag.
@@ -1098,7 +1248,7 @@ static RECT PlaceCapsules(TaskbarWidget &w, bool vertical, UINT dpi, LONG thickn
             const Span a = AlongTaskbar(item.from, vertical), b = AlongTaskbar(item.to, vertical);
             if (IsRectEmpty(&item.from) || IsRectEmpty(&item.to) || a.end-a.first != b.end-b.first) safe = false;
             bool same_gap = false;
-            const auto &free = w.cached_gaps;
+            const auto &free = available;
             for (size_t j = 0; j < free.count; ++j) {
                 if (free.items[j].first <= std::min(a.first, b.first) &&
                     free.items[j].end >= std::max(a.end, b.end)) same_gap = true;
@@ -1655,6 +1805,7 @@ static void RefreshWidget(TaskbarWidget &widget, bool notify_availability_change
         GetWindowRect(child, &tray);
     if (!EqualRect(&tray, &widget.tray_rect)) {
         widget.tray_rect = tray;
+        EndMotion(widget);
         widget.probe_fg_dirty = true;
         widget.last_activity_ms = now;
     }
