@@ -224,7 +224,7 @@ foreach ($src in ($coreSources + $engineSources + @("app\capture.c", "app\app_ma
 # parser tests and from the user's profile. Only this test binary wraps I/O.
 $scanMocks = @("merge_apply", "usb_battery", "hid_enumerate_checked", "hotplug_changed", "proto_query_iface_ex", "bt_enumerate", "airpods_poll",
                "misiom_poll_all", "xinput_enumerate_except", "broad_scan_unknowns",
-               "hid_open", "hid_close", "hid_set_input_buffers", "hid_drain", "hid_write_output_intr", "hid_write_output_intr_only",
+               "hid_open", "hid_get_feature", "hid_write_output", "hid_close", "hid_set_input_buffers", "hid_drain", "hid_write_output_intr", "hid_write_output_intr_only",
                "hid_write_output_intr_timed", "hid_set_output_timed", "hid_read_input")
 $scanArgs = $cFlags + @("tests\test_device_scan.c", "-o", "build\test_device_scan.exe") +
             @($appObjs | Where-Object { $_ -ne $resObj -and $_ -notlike "*\app_main.o" }) +

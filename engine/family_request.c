@@ -772,6 +772,9 @@ octans_device_kind_t octans_infer_kind_from_group(const octans_hid_info_t *info,
         if (info->group_key[0] && strcmp(all[i].group_key, info->group_key) != 0) continue;
         const octans_hid_info_t *cur = &all[i];
         if (cur->product[0]) {
+            if (cur->vid == 0x1038u &&
+                (wstr_contains_ascii_nocase(cur->product, "arctis") ||
+                 wstr_contains_ascii_nocase(cur->product, "nova "))) name_mask |= 8u;
             for (const char *kw = k_kind_kws; *kw; kw += strlen(kw) + 1u) {
                 if (wstr_contains_ascii_nocase(cur->product, kw + 1)) {
                     name_mask |= 1u << (unsigned)(kw[0] - '0');
@@ -2891,6 +2894,50 @@ int octans_proto_parse_inphic_bykc(const uint8_t *buf, size_t len, octans_proto_
     return 1;
 }
 
+void octans_proto_build_inphic_bykc_model(uint8_t out16[16]) {
+    if (!out16) return;
+    memset(out16, 0, 16u);
+    out16[0] = 0x0Eu;
+    out16[1] = 0x61u;
+}
+
+int octans_proto_parse_inphic_bykc_model(const uint8_t *buf, size_t len, uint32_t *out_model_id) {
+    if (!buf || !out_model_id || len < 18u || buf[0] != 0x0Eu || buf[1] != 0x61u) return 0;
+    uint32_t id = ((uint32_t)buf[14] << 24) | ((uint32_t)buf[15] << 16) |
+                  ((uint32_t)buf[16] << 8) | (uint32_t)buf[17];
+    if (id == 0u || id == 0xFFFFFFFFu) return 0;
+    *out_model_id = id;
+    return 1;
+}
+
+const char *octans_proto_inphic_bykc_model_name(uint32_t model_id) {
+    /* Official INPHIC desktop driver (INPHIC YU 2.2.11) ModellistJson: 0x0071xxxx. */
+    static const struct { uint16_t lo; const char *name; } kModels[] = {
+        {0x0004u, "Inphic IN10"},      {0x0100u, "Inphic INX SE"},
+        {0x0101u, "Inphic F9"},        {0x0102u, "Inphic A1"},
+        {0x0106u, "Inphic X9"},        {0x0107u, "Inphic A9"},
+        {0x0116u, "Inphic DR5"},       {0x0170u, "Inphic DR01"},
+        {0x0171u, "Inphic DR6"},       {0x0182u, "Inphic M8"},
+        {0x0183u, "Inphic M1 V2"},     {0x0184u, "Inphic M1 Pro"},
+        {0x0185u, "Inphic DR8"},       {0x0189u, "Inphic X2"},
+        {0x0207u, "Inphic M1"},        {0x0208u, "Inphic M1"},
+        {0x0221u, "Inphic M2"},        {0x0222u, "Inphic M9"},
+        {0x0223u, "Inphic F8"},        {0x0252u, "Inphic A9 V2"},
+        {0x0288u, "Inphic IN7"},       {0x0289u, "Inphic IN6 Pro"},
+        {0x0305u, "Inphic IN6 V3"},    {0x0343u, "Inphic F9 J20"},
+        {0x0354u, "Inphic DR6 Pro"},   {0x0372u, "Inphic IN7 Pro"},
+        {0x0390u, "Inphic YUN"},       {0x0407u, "Inphic IN6 V4"},
+        {0x0413u, "Inphic M1 Pro V4"}, {0x0414u, "Inphic M1 Pro V4"},
+        {0x0433u, "Inphic M1 Pro V3"}, {0x0469u, "Inphic A11 V2"}
+    };
+    if ((model_id >> 16) != 0x0071u) return NULL;
+    uint16_t lo = (uint16_t)(model_id & 0xFFFFu);
+    for (size_t i = 0; i < sizeof(kModels) / sizeof(kModels[0]); ++i) {
+        if (kModels[i].lo == lo) return kModels[i].name;
+    }
+    return "Inphic Wireless Mouse";
+}
+
 int octans_proto_parse_inphic_m9_charge(const uint8_t *buf, size_t len, int *charging) {
     /* Register 0x58 returns addresses 0x58-0x5B, so 0x58 is buf[4].
      * Captured live: 0x0F while charging, 0xF0 on battery (the two values are
@@ -3676,6 +3723,66 @@ int octans_proto_parse_lenovo_m6x(const uint8_t *buf, size_t len, octans_proto_r
     return 0;
 }
 
+/* #275: Lenovo Legion Accessory Central 2.0.6 (ldm_m600.dll / ldm_m600s.dll / ldm_m600sqi.dll).
+ * MI_02 65B Output Report 0x00: cmd 0x0B = get_battery, cmd 0x0D = get_connection.
+ * Reply 0x0B: p[2..3] = voltage_mv (LE16), p[4] = raw_percent (0..100).
+ * Wired/charging maps voltage_mv to coarse buckets matching the official DLLs.
+ * Reply 0x0E: p[2] == 0 indicates wireless link disconnected. */
+void octans_proto_build_lenovo_m600(uint8_t cmd, uint8_t out65[65]) {
+    if (!out65) return;
+    memset(out65, 0, 65u);
+    out65[0] = 0x00u;
+    out65[1] = cmd;
+}
+
+int octans_proto_parse_lenovo_m600(const uint8_t *buf, size_t len, uint16_t pid,
+                                   int is_wired, octans_proto_reading_t *out) {
+    if (!buf || !out || len < 3u) return 0;
+    const uint8_t *p = (len >= 65u && buf[0] == 0x00u) ? (buf + 1) : buf;
+    size_t n = (p == buf) ? len : (len - 1u);
+    if (p[0] == 0x0Eu && n >= 3u) {
+        if (p[2] == 0u) {
+            out->asleep = 1;
+            out->power_state = OCTANS_PWR_SLEEPING;
+            return 1;
+        }
+        return 0;
+    }
+    if (p[0] != 0x0Bu || n < 5u) return 0;
+    uint16_t mv = (uint16_t)((uint16_t)p[2] | ((uint16_t)p[3] << 8));
+    uint8_t raw_pct = p[4];
+    if (raw_pct == 0u && mv == 0u) {
+        out->asleep = 1;
+        out->power_state = OCTANS_PWR_SLEEPING;
+        return 1;
+    }
+    if (raw_pct > 100u) return 0;
+    uint8_t pct = raw_pct;
+    int estimated = 0;
+    if (is_wired && raw_pct != 0u && mv > 0u) {
+        estimated = 1;
+        if (pid == 0x60E5u || pid == 0x60E6u) {
+            if (mv <= 0x0E92u) pct = 20u;
+            else if (mv <= 0x0ECDu) pct = 40u;
+            else if (mv <= 0x0F29u) pct = 60u;
+            else if (mv <= 0x100Du) pct = 80u;
+            else pct = 100u;
+        } else {
+            if (mv <= 0x0ED8u) pct = 20u;
+            else if (mv <= 0x0F3Cu) pct = 60u;
+            else if (mv < 0x1004u) pct = 80u;
+            else pct = 100u;
+        }
+    }
+    out->battery_percent = (int8_t)pct;
+    out->voltage_mv = mv;
+    out->is_estimated = estimated ? 1u : 0u;
+    out->power_state = is_wired ? (pct == 100u ? OCTANS_PWR_FULL : OCTANS_PWR_CHARGING)
+                                : OCTANS_PWR_DISCHARGING;
+    out->valid = 1;
+    return 1;
+}
+
 void octans_proto_build_lenovo_m6x_pro(uint8_t out33[33]) {
     memset(out33, 0, 33u);
     out33[0] = 0x0Cu;
@@ -4166,6 +4273,11 @@ static int is_hecate_non_battery_pid(uint16_t pid) {
     }
 }
 
+static int hecate_122(uint16_t vid, uint16_t pid) {
+    return vid == 0x35BBu && (pid == 0xA213 || pid == 0xA249 || pid == 0xA24A ||
+                             pid == 0xA22F || pid == 0xD019);
+}
+
 static const char *hecate_expected_path_feature(uint16_t pid) {
     switch (pid) {
     case 0xA00Bu: /* G5 MAX wireless */
@@ -4173,6 +4285,8 @@ static const char *hecate_expected_path_feature(uint16_t pid) {
     case 0xA226u: /* G3 MAX wireless */
     case 0xA22Bu: /* G3 MAX dock wireless */
     case 0xA235u: /* V3 MAX dock wireless */
+    case 0xA213u: /* AIR3 device (col04 is LED) */
+    case 0xA249u: /* G2 MAX Standard wired */
     case 0xA238u: /* G2 MAX wired */
         return "mi_03&col03";
     case 0xA217u: /* GX03 ULTRA */
@@ -4190,6 +4304,8 @@ static const char *hecate_expected_path_feature(uint16_t pid) {
     case 0xA229u: /* G5 MAX dock wired */
     case 0xA232u: /* V5 MAX dock wired */
     case 0xA234u: /* V3 MAX dock wired */
+    case 0xA24Au: /* G2 MAX Standard wireless */
+    case 0xA22Fu: /* GX07 ULTRA */
     case 0xA239u: /* G2 MAX wireless */
     case 0xA23Eu: /* G5 MAX V2 wired */
         return "mi_03&col02";
@@ -4215,7 +4331,8 @@ static uint8_t hecate_select_device_rid(const octans_hid_info_t *info,
     if (info->vid == 0x35BBu && info->pid == 0xA00Bu) return has_d0 ? 0xD0u : 0u;
     if (has_d0) return 0xD0u;
     if (has_e0) return 0xE0u;
-    if (has_led) return 0u; /* Never touch LED / dock LED collections */
+    if (has_led || (rcnt && hecate_122(info->vid,info->pid))) return 0u;
+    /* Never use the path fallback against a known, unrelated report ID. */
 
     const char *feat = hecate_expected_path_feature(info->pid);
     if (feat && wstr_contains_ascii_nocase(info->path, feat)) {
@@ -4240,26 +4357,68 @@ void octans_proto_build_rose_angel(uint8_t seq, uint8_t out64[64]) {
 }
 
 int octans_proto_parse_rose_angel(const uint8_t *buf, size_t len, uint8_t seq, octans_proto_reading_t *out) {
-    if (!buf || !out || len != 64u || buf[0] != 0xDDu || buf[1] != seq ||
-        buf[2] != 4u || buf[3] != 0x0Cu || buf[8] != 0xAAu ||
-        buf[7] != octans_crc_sum_range(buf, 0, 6)) return 0;
-    /* RoseLink 0x113219c decodes left, right and case, in that order.
-     * Bit 7 means in-case. It cannot establish that current is flowing. */
+    if (!buf || !out || len != 64u || buf[0] != 0xDDu) return 0;
+    /* #120, #273: RoseLink _isValidPacket walks the LTV chain from offset 2 and
+     * accepts checksum sum(0..pos-1) (single-LTV query reply) or sum(2..pos-1)
+     * (multi-LTV status push). Check for a valid <csum> 0xAA trailer at every
+     * LTV boundary so checksum bytes >= 2 are never misread as another LTV length. */
+    size_t pos = 2u;
+    int items = 0;
+    int valid_end = 0;
+    const uint8_t *batt_tlv = NULL;
+    while (pos < 62u && buf[pos] >= 2u && pos + 1u + (size_t)buf[pos] <= 62u) {
+        uint8_t item_len = buf[pos];
+        if (item_len == 4u && buf[pos + 1u] == 0x0Cu) {
+            batt_tlv = buf + pos + 2u;
+        }
+        pos += 1u + (size_t)item_len;
+        ++items;
+        if (pos < 63u && buf[pos + 1u] == 0xAAu) {
+            uint8_t csum = buf[pos];
+            if (csum == octans_crc_sum_range(buf, 0, pos - 1u) ||
+                csum == octans_crc_sum_range(buf, 2, pos - 1u)) {
+                valid_end = 1;
+                break;
+            }
+        }
+    }
+    if (!valid_end || items == 0 || !batt_tlv) return 0;
+    if (items == 1 && buf[1] != seq) return 0;
+
+    /* RoseLink batteryDataReceived: TWS fills val[0]=L, val[1]=R, val[2]=case
+     * (bit 7 = in-case). Over-ear headsets (FIRST ANGEL / Seraphim) leave
+     * val[0..1] == 0 and report headset level in val[2] (bit 7 = charging). */
     int8_t parts[3];
     for (int i = 0; i < 3; ++i) {
-        uint8_t pct = buf[4 + i] & 0x7Fu;
+        uint8_t pct = batt_tlv[i] & 0x7Fu;
         parts[i] = pct && pct <= 100u ? (int8_t)pct : -1;
     }
-    if (parts[0] < 0 && parts[1] < 0) return 0;
-    int ear = parts[0] < 0 || (parts[1] >= 0 && parts[1] < parts[0]);
-    out->battery_left = parts[0];
-    out->battery_right = parts[1];
-    out->battery_case = parts[2];
-    out->battery_parts = 1;
-    out->battery_percent = parts[ear];
-    out->power_state = (buf[4 + ear] & 0x80u) ? OCTANS_PWR_UNKNOWN : OCTANS_PWR_DISCHARGING;
-    out->valid = 1;
-    return 1;
+    if (parts[0] >= 0 || parts[1] >= 0) {
+        int ear = parts[0] < 0 || (parts[1] >= 0 && parts[1] < parts[0]);
+        out->kind = OCTANS_DEV_EARBUDS;
+        out->battery_left = parts[0];
+        out->battery_right = parts[1];
+        out->battery_case = parts[2];
+        out->battery_parts = 1;
+        out->battery_percent = parts[ear];
+        out->power_state = (batt_tlv[ear] & 0x80u) ? OCTANS_PWR_UNKNOWN : OCTANS_PWR_DISCHARGING;
+        out->valid = 1;
+        return 1;
+    }
+    if (parts[2] >= 0) {
+        int chg = (batt_tlv[2] & 0x80u) != 0;
+        out->kind = OCTANS_DEV_HEADSET;
+        out->battery_left = -1;
+        out->battery_right = -1;
+        out->battery_case = -1;
+        out->battery_parts = 0;
+        out->battery_percent = parts[2];
+        out->power_state = chg ? (parts[2] == 100 ? OCTANS_PWR_FULL : OCTANS_PWR_CHARGING)
+                               : OCTANS_PWR_DISCHARGING;
+        out->valid = 1;
+        return 1;
+    }
+    return 0;
 }
 
 static int parse_rose_angel_ctx(const uint8_t *b, size_t n, void *ctx, octans_proto_reading_t *out) {
@@ -5422,9 +5581,18 @@ int octans_proto_parse_vgn_kc2_battery(const uint8_t *buf, size_t len, octans_pr
     return 1;
 }
 
+static int falcon3_ldms(uint16_t pid) {
+    return pid == 0x1A2Au || pid == 0x102Eu || pid == 0x1037u;
+}
+
 static const uint8_t *vgn_ldms_payload(const uint8_t *buf, size_t len, const octans_proto_reading_t *out) {
     if (!buf || len < 3u) return NULL;
-    if (out->vid == 0x391Du && out->pid == 0x1A29u) {
+    if (out->vid == 0x391Du && falcon3_ldms(out->pid)) {
+        /* WebHID strips the report ID. Accept only a complete vendor
+         * report followed by the same two-byte LDMS command. */
+        if ((len != 33u && len != 64u) || (buf[0] != 0xA1u && buf[0] != 0xA0u)) return NULL;
+        ++buf;
+    } else if (out->vid == 0x391Du && out->pid == 0x1A29u) {
         if (len != 64u || buf[0] != 0xA1u) return NULL;
         ++buf;
     } else if (buf[0] == 0xA0u) {
@@ -6426,6 +6594,9 @@ int octans_proto_parse_indep(const uint8_t *buf,
     case VAR_INDEP_LENOVO_M6X_PRO_8K:
         return parse_lenovo_m6x_pro_8k(buf, len, out);
 
+    case VAR_INDEP_LENOVO_M600:
+        return octans_proto_parse_lenovo_m600(buf, len, out->pid, out->conn == OCTANS_CONN_WIRED, out);
+
     case VAR_INDEP_SONY_INZONE_BUDS:
         return octans_proto_parse_sony_inzone_buds(buf, len, out);
 
@@ -6678,7 +6849,8 @@ int octans_proto_skip_generic(uint16_t vid, uint16_t pid) {
      * It must never be probed with the headset 55 65 battery protocol. */
     if (vid == 0x3837u && pid == 0x6008u) return 1;
     if (vid == 0x1532u) return pid == 0x0587u || pid == 0x0588u || pid == 0x0565u || pid == 0x00E6u;
-    if (vid == 0x391Du) return pid == 0x1A16u || pid == 0x1019u || pid == 0x1A29u;
+    if (hecate_122(vid, pid)) return 1;
+    if (vid == 0x391Du) return falcon3_ldms(pid) || pid == 0x1A16u || pid == 0x1019u || pid == 0x1A29u;
     if (vid == 0x17EFu) return pid == 0x61B8u || pid == 0x61E0u;
     if (vid == 0x25A7u) return pid == 0xFA70u;
     /* A HUB 2.0 identifies these VT7 Pro V2 / VT3 V2 PIDs as Nordic Gen 2. Keep the passive
@@ -6961,9 +7133,13 @@ int octans_proto_skip_generic_iface(const octans_hid_info_t *info) {
     if (info->vid == 0x38FFu && info->pid == 1u &&
         _wcsicmp(info->product, L"ROSE FIRST ANGEL") == 0) return 1;
     if (is_aurora80_receiver(info) || (info->vid == 0x3151u && info->pid == 0x504Eu)) return 1;
-    /* KP30 shares the PID. Do not retry a KP40A timeout with a plain query. */
-    if (info->vid == 0x20BCu && info->pid == 0x5127u &&
-        wstr_contains_ascii_nocase(info->product, "KP40A")) return 1;
+    /* KP30 shares 0x5127; dedicated KP40A/KP40B PIDs use encrypted reports only. */
+    if (info->vid == 0x20BCu &&
+        ((info->pid == 0x5127u && wstr_contains_ascii_nocase(info->product, "KP40A")) ||
+         info->pid == 0x5145u || info->pid == 0x5146u ||
+         info->pid == 0x5154u || info->pid == 0x5155u ||
+         info->pid == 0x515Du || info->pid == 0x515Eu ||
+         info->pid == 0x5169u || info->pid == 0x516Au)) return 1;
     /* V HUB KC2 has no Feature reports. Leave other collections alone. */
     if (info->vid == 0x391Du && (info->pid == 0x1A23u || info->pid == 0x1A36u) &&
         info->usage_page == 0xFFC1u && info->usage == 1u && !info->feature_len &&
@@ -7078,6 +7254,20 @@ int octans_proto_incott_listen_only(const octans_hid_info_t *info) {
            (info->pid == 0x622Cu || !wstr_contains_ascii_nocase(info->product, "G24"));
 }
 
+static int is_ss_exact_audio_pid(uint16_t pid) {
+    switch (pid) {
+    case 0x1252u: case 0x1260u: case 0x1290u: case 0x12ADu:
+    case 0x12B3u: case 0x12B6u: case 0x12C2u: case 0x12D5u:
+    case 0x12D7u: case 0x12E0u: case 0x12E5u: case 0x220Eu:
+    case 0x2212u: case 0x2216u: case 0x2232u: case 0x2236u:
+    case 0x2244u: case 0x2253u: case 0x2269u: case 0x226Du:
+    case 0x230Au: case 0x2317u:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *info) {
     if (!e || !info) return 0;
     uint16_t vid = octans_dec16(e->vid, 1u);
@@ -7086,6 +7276,37 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     uint16_t u   = octans_dec16(e->usage, 4u);
     if (vid != 0xFFFFu && vid != info->vid) return 0;
     if (pid != 0xFFFFu && pid != info->pid) return 0;
+    if (hecate_122(info->vid, info->pid)) {
+        if (pid != info->pid || info->is_bluetooth || info->is_system_exclusive || info->open_error)
+            return 0;
+        if (pid == 0xD019) {
+            /* HIDUsb.dll 1.2.2 UsbMouse_GetBatteryLevel -> 0x180015e90:
+             * 08 04, 17 bytes, level/charge at offsets 6 and 7. */
+            if (e->variant != VAR_COMPX_A_OUTPUT || info->input_len != 17 || info->output_len != 17)
+                return 0;
+        } else if (info->interface_num != 3 || info->input_len != 64 || info->output_len != 64 ||
+                   !wstr_contains_ascii_nocase(info->path, hecate_expected_path_feature(pid)) ||
+                   e->variant != (pid == 0xA22F ? VAR_INDEP_HECATE_TWS : VAR_INDEP_HECATE_HEADSET)) {
+            return 0;
+        }
+    }
+    /* #242: Offline SteelSeries headsets/earbuds must never fall through to
+     * 1038:FFFF wildcard rows (e.g. Aerox Wireless mouse query 0xD2). */
+    if (info->vid == 0x1038u && pid == 0xFFFFu && is_ss_exact_audio_pid(info->pid)) return 0;
+    /* #276: Exact Machenike/ThundeRobot 369B mice must not fall through to 369B:FFFF. */
+    if (info->vid == 0x369Bu && pid == 0xFFFFu &&
+        (info->pid == 0x0044u || info->pid == 0x0043u || info->pid == 0x0024u ||
+         info->pid == 0x0023u || info->pid == 0x0123u || info->pid == 0x00F3u ||
+         info->pid == 0x0114u)) return 0;
+    /* #274: Never bind Rapoo passive/push rows to oversized 513B OTA collections. */
+    if (e->family == FAM_RAPOO_PUSH && info->input_len > 512u) return 0;
+    if (info->vid == 0x391Du && falcon3_ldms(info->pid)) {
+        if (pid != info->pid || e->variant != VAR_INDEP_VGN_LDMS || info->open_error ||
+            info->is_bluetooth || info->is_system_exclusive || info->interface_num != 1 ||
+            info->feature_len || info->input_len != info->output_len ||
+            (info->input_len != 33 && info->input_len != 64) ||
+            !wstr_contains_ascii_nocase(info->path, "mi_01&col01#")) return 0;
+    }
     /* The Cetra audio and vendor collections must never fall through
      * to the generic ASUS keyboard/mouse rows. */
     if (info->vid == 0x0B05 && info->pid == 0x1CAC)
@@ -7220,6 +7441,10 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     }
     if (e->variant == VAR_INDEP_LENOVO_M6X_PRO_8K &&
         (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u || info->output_len != 64u)) return 0;
+    if (e->variant == VAR_INDEP_LENOVO_M600 &&
+        (info->is_bluetooth || info->is_system_exclusive || info->open_error ||
+         info->interface_num != 2 || info->usage != 0u || info->feature_len != 0u ||
+         info->input_len != 65u || info->output_len != 65u)) return 0;
     if (e->variant == VAR_INDEP_GAMESIR_C2 && vid == 0x3537u && (pid == 0x10C8u || pid == 0x6701u) &&
         (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u ||
          info->output_len != 64u || info->feature_len != 0u)) return 0;
@@ -7242,7 +7467,7 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
         (info->is_bluetooth || info->is_system_exclusive || info->input_len != 8u ||
          info->output_len != 8u || info->feature_len != 0u)) return 0;
     if (e->variant == VAR_INDEP_INPHIC_BYKC &&
-        (info->is_bluetooth || info->is_system_exclusive || info->input_len < 32u ||
+        (info->is_bluetooth || info->is_system_exclusive || info->open_error || info->input_len < 32u ||
          info->output_len < 16u || info->feature_len != 0u)) return 0;
     if (e->variant == VAR_INDEP_XIBERIA_K03S &&
         (info->is_bluetooth || info->is_system_exclusive || info->input_len != 64u || info->output_len != 64u ||
@@ -7334,7 +7559,7 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     if (e->variant == VAR_INDEP_BEITONG_KP40A &&
         (info->is_bluetooth || info->is_system_exclusive || info->feature_len ||
          info->input_len != 64u || info->output_len != 64u ||
-         _wcsicmp(info->product, L"BTP-KP40A XINPUT") != 0)) return 0;
+         (pid == 0x5127u && _wcsicmp(info->product, L"BTP-KP40A XINPUT") != 0))) return 0;
     /* Leadjoy 1.11.2 device_manager_lib 0x1801deb20 dispatches 3519 and 830A
      * together. Only claim the observed MI_04 LiteEMF interface on 3519. */
     if (e->variant == VAR_INDEP_LEADJOY_XENO &&
@@ -7958,6 +8183,11 @@ static void init_reading_from_entry(const proto_entry_t *e,
         else
             snprintf(r->stable_id, sizeof(r->stable_id), "%04x:%s", info->vid, info->group_key);
     }
+    if (e->variant == VAR_INDEP_INPHIC_BYKC && !_wcsicmp(info->manufacturer,L"HS6219")) {
+        wcscpy(r->name,L"BYKC Wireless Receiver");
+        wcscpy(r->brand,L"BYKC");
+        r->merge_by_stable_id = info->group_key[0] != 0;
+    }
     int16_t model = atk_usb_model(info, e);
     if (model > 0) {
         r->conn = OCTANS_CONN_WIRED;
@@ -8472,10 +8702,11 @@ static int run_passive_listen_live(const proto_entry_t *e,
     }
     ULONGLONG deadline = GetTickCount64() + (ULONGLONG)dur;
     while (GetTickCount64() < deadline) {
-        uint8_t buf[128];
+        /* Allow legacy long reports without issuing a short ReadFile. */
+        uint8_t buf[512];
         int n = octans_hid_read_input(&dev, buf, sizeof(buf), 80);
-        if (n < 0 && (e->variant == VAR_INDEP_BEKEN_PUSH || puck_activity)) break;
-        if (n <= 0) continue;
+        if (n < 0) break;
+        if (n == 0) continue;
         /* #245: an input frame proves activity, not charge. Still give a
          * later battery frame the entire existing window to supersede it. */
         if (puck_activity && n == 54 && buf[0] == 0x42) *puck_activity = 1;
@@ -8678,19 +8909,51 @@ static int query_inphic_m9(octans_hid_dev_t *dev, const octans_hid_info_t *info,
     return 1;
 }
 
-static int query_inphic_bykc(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
+static int query_inphic_bykc(octans_hid_dev_t *dev, const octans_hid_info_t *info,
+                             int16_t *cache, octans_proto_reading_t *out) {
     uint8_t req[16];
     uint8_t resp[64];
     octans_proto_build_inphic_bykc_status(req);
     octans_hid_drain(dev, 8);
     if (octans_hid_write_output(dev, req, sizeof(req)) != 0 &&
         octans_hid_write_output_intr_only(dev, req, sizeof(req)) != 0) return 0;
+    int got = 0;
     for (int i = 0; i < 4; ++i) {
         int n = octans_hid_read_input(dev, resp, sizeof(resp), 150u);
         if (n <= 0) break;
-        if (octans_proto_parse_inphic_bykc(resp, (size_t)n, out)) return 1;
+        if (octans_proto_parse_inphic_bykc(resp, (size_t)n, out)) {
+            got = 1;
+            break;
+        }
     }
-    return 0;
+    if (!got) return 0;
+    /* #270: only the HS6219 capture establishes support for 0E 61.
+     * Leave the older OM6239 A7S and sleeping receivers alone. */
+    if (_wcsicmp(info->manufacturer, L"HS6219") != 0 || info->interface_num != 2 ||
+        dev->output_len != 16u || dev->input_len != 32u) return 1;
+    int16_t model = cache ? *cache : 0;
+    if (!model && !out->asleep) {
+        octans_proto_build_inphic_bykc_model(req);
+        if (octans_hid_write_output(dev, req, sizeof(req)) == 0 ||
+            octans_hid_write_output_intr_only(dev, req, sizeof(req)) == 0) {
+            for (int i = 0; i < 3; ++i) {
+                int n = octans_hid_read_input(dev, resp, sizeof(resp), 120u);
+                if (n <= 0) break;
+                uint32_t id;
+                if (!octans_proto_parse_inphic_bykc_model(resp, (size_t)n, &id)) continue;
+                if ((id >> 16) == 0x71u && (id & 0xffffu) <= INT16_MAX) {
+                    model = (int16_t)id;
+                    if (cache) *cache = model;
+                }
+                break;
+            }
+        }
+    }
+    if (model > 0) {
+        wcscpy(out->brand, L"Inphic");
+        copy_ascii_to_wide(out->name, 64, octans_proto_inphic_bykc_model_name(0x710000u | (uint16_t)model));
+    }
+    return 1;
 }
 
 static int query_vgn_yjx(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
@@ -8750,7 +9013,8 @@ static int hid_read_matching_response(octans_hid_dev_t *dev, int tries, uint32_t
     uint8_t resp[128];
     for (int i = 0; i < tries; ++i) {
         int n = octans_hid_read_input(dev, resp, sizeof(resp), tms);
-        if (n <= 0) {
+        if (n < 0) break;
+        if (n == 0) {
             if (min_len < 0) break;
             continue;
         }
@@ -10030,7 +10294,7 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                                       const octans_hid_info_t *info,
                                       const octans_hid_info_t *all_ifaces,
                                       size_t all_iface_count,
-                                      int debug_log, int16_t *atk_cache,
+                                      int debug_log, int16_t *iface_cache,
                                       octans_proto_reading_t *out) {
     if (info->is_system_exclusive) return 0;
 
@@ -11278,7 +11542,9 @@ static int run_feature_or_output_live(const proto_entry_t *e,
         } else if (e->variant == VAR_INDEP_MACHENIKE_ITON && dev.output_len >= 3u && dev.can_read) {
             size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 64u;
             uint8_t cmds[2];
-            if (info->vid == 0x369Bu && (info->pid == 0x0024u || info->pid == 0x0023u)) {
+            if (info->vid == 0x369Bu &&
+                (info->pid == 0x0024u || info->pid == 0x0023u ||
+                 info->pid == 0x0044u || info->pid == 0x0043u)) {
                 cmds[0] = 0x50u;
                 cmds[1] = 0x02u;
             } else {
@@ -11328,6 +11594,19 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             octans_proto_build_delux_m618(req);
             ok = hid_query_tx_ctx(&dev, 3, req, 64u, 4, 150u, -14, wrap_plain_parse,
                                  (void *)parse_lenovo_m6x_pro_8k, out);
+        } else if (e->variant == VAR_INDEP_LENOVO_M600 && dev.can_read &&
+                   dev.input_len == 65u && dev.output_len == 65u) {
+            octans_proto_build_lenovo_m600(0x0Bu, req);
+            if (hid_write_intr_or_out(&dev, req, 65u) == 0) {
+                int is_wired = (e->flags & PROTO_F_WIRED) != 0;
+                for (int attempt = 0; attempt < 6 && !ok; ++attempt) {
+                    int n = octans_hid_read_input(&dev, resp, sizeof(resp), 200u);
+                    if (n <= 0) break;
+                    if (octans_proto_parse_lenovo_m600(resp, (size_t)n, info->pid, is_wired, out)) {
+                        ok = 1;
+                    }
+                }
+            }
         } else if (e->variant == VAR_INDEP_EPOS_H3PRO && dev.output_len >= 107u && dev.can_read) {
             int is_wired = (e->flags & PROTO_F_WIRED) != 0;
             octans_proto_build_epos_h3pro(is_wired, req);
@@ -11416,7 +11695,7 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             ok = query_inphic_m9(&dev, info, out, debug_log);
         } else if (e->variant == VAR_INDEP_INPHIC_BYKC && dev.input_len >= 32u &&
                    dev.output_len >= 16u && dev.can_read) {
-            ok = query_inphic_bykc(&dev, out);
+            ok = query_inphic_bykc(&dev, info, iface_cache, out);
         } else if ((e->variant == VAR_INDEP_HECATE_HEADSET || e->variant == VAR_INDEP_HECATE_TWS) &&
                    dev.output_len >= 64u && dev.input_len >= 64u && dev.can_read) {
             const int g5_max_receiver = info->vid == 0x35BBu && info->pid == 0xA00Bu;
@@ -11606,8 +11885,13 @@ static int run_feature_or_output_live(const proto_entry_t *e,
              * RoseLink 3.8.7 falls back to control OUT only on write failure.
              * Split the old write budget and do not resend on a missing reply. */
             if (octans_hid_write_output_intr_timed(&dev, req, 64u, 100u) == 0 ||
-                (!octans_hid_paused() && octans_hid_set_output_timed(&dev, req, 64u, 150u) == 0))
-                ok = hid_read_matching_response(&dev, 6, 60u, 64, parse_rose_angel_ctx, req + 1, out);
+                (!octans_hid_paused() && octans_hid_set_output_timed(&dev, req, 64u, 150u) == 0)) {
+                /* #273: a multi-item status push arrived 969 ms after opening.
+                 * Wait up to 1.2 s on the first successful send only. No resend. */
+                uint32_t wait = iface_cache && !*iface_cache ? 200u : 60u;
+                if (iface_cache) *iface_cache = 1;
+                ok = hid_read_matching_response(&dev, 6, wait, 64, parse_rose_angel_ctx, req + 1, out);
+            }
         } else if (e->variant == VAR_INDEP_BEITONG_KP40A && dev.output_len == 64u && dev.can_read) {
             octans_proto_build_beitong_kp40a(req);
             ok = hid_query_tx_ctx(&dev, 3, req, 64u, 16, 35u, 64, wrap_parse_family, (void *)e, out);
@@ -12361,7 +12645,8 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                     req[po++] = 0x84u; req[po++] = 0x0Eu; req[po++] = 0x04u;
                     if (hid_write_intr_or_out(&dev, req, olen) != 0) break;
                     int n = octans_hid_read_input(&dev, resp, sizeof(resp), 45u);
-                    if (n <= 0) continue;
+                    if (n < 0) break;
+                    if (n == 0) continue;
                     size_t next_len = octans_proto_rawm_append_chunk(
                         resp, (size_t)n, st == 1, accum, accum_len, sizeof(accum));
                     if (next_len > accum_len) {
@@ -12411,7 +12696,7 @@ static int run_feature_or_output_live(const proto_entry_t *e,
         out->conn = OCTANS_CONN_DONGLE_24G;
     /* #244. Query the paired model once per enumeration, only after
      * a battery reply. L1 already identifies the pairing above. */
-    if (atk_cache && ok && out->valid && !out->asleep && !out->offline &&
+    if (iface_cache && ok && out->valid && !out->asleep && !out->offline &&
         out->battery_percent >= 0 && info->vid == 0x373B && !info->is_bluetooth &&
         !info->open_error && out->conn != OCTANS_CONN_WIRED && !(e->flags & PROTO_F_WIRED)) {
         int shared = octans_atk_shared_receiver(info, e) &&
@@ -12420,14 +12705,14 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                     (var == VAR_ATK_COMPX_8K && info->pid == 0x1303 && dev.input_len == 17 &&
                      dev.output_len == 17 && info->usage_page == 0xFF02 && info->usage == 2);
         if (shared || compx || (var == VAR_ATK_PHANTOM_8K && is_atk_phantom_8k_interface(info))) {
-            if (!*atk_cache) {
-                *atk_cache = -1;
+            if (!*iface_cache) {
+                *iface_cache = -1;
                 if (compx) octans_proto_build_compx(0x10, req);
                 else octans_proto_build_zero(0x4A, 0, req);
                 (void)hid_query_tx_ctx(&dev, 3, req, compx ? 17 : 64, 2, 45,
-                                       compx ? -17 : -64, atk_model_reply, atk_cache, out);
+                                       compx ? -17 : -64, atk_model_reply, iface_cache, out);
             }
-            octans_atk_apply_model(*atk_cache, out);
+            octans_atk_apply_model(*iface_cache, out);
         }
     }
     octans_hid_close(&dev);
@@ -12623,7 +12908,7 @@ int octans_proto_query_iface_cached(const proto_entry_t *e,
                                 const octans_hid_info_t *ifaces,
                                 size_t iface_count,
                                 uint32_t listen_ms,
-                                int debug_log, int16_t *atk_cache,
+                                int debug_log, int16_t *iface_cache,
                                 octans_proto_reading_t *out) {
     if (!e || !info || !out) return 0;
     if (octans_ths319pro(info) || hp_gt98(info) || octans_proto_is_ilovbee_b98_receiver(info)) return 0;
@@ -12652,6 +12937,7 @@ int octans_proto_query_iface_cached(const proto_entry_t *e,
         !octans_proto_matches_iface(e, info)) return 0;
     if ((e->variant == VAR_INDEP_EWEADN_S9 || e->variant == VAR_RAZER_KITTY_V3 ||
          e->variant == VAR_INDEP_CHERRY_MW5500 || e->variant == VAR_INDEP_ROG_PELTA ||
+         hecate_122(info->vid, info->pid) ||
          e->variant == VAR_INDEP_XIBERIA_K03S || e->variant == VAR_INDEP_AULA_X5_ULTRA ||
          e->variant == VAR_INDEP_XIBERIA_K03S_BLK || e->variant == VAR_INDEP_NUPHY_WH80 ||
          e->variant == VAR_INDEP_ROCCAT_SYN || e->variant == VAR_INDEP_ICARUS_V2 ||
@@ -12670,11 +12956,11 @@ int octans_proto_query_iface_cached(const proto_entry_t *e,
          (info->vid == 0x3151u && info->pid == 0x504Eu) ||
          e->variant == VAR_SINO_OYREIN_PONG_ZERO || e->variant == VAR_SINO_LUNAFURY ||
          e->variant == VAR_SCYROX_CARD ||
-         e->variant == VAR_ATK_COMPX_8K || (e->variant == VAR_INDEP_VGN_LDMS && info->pid == 0x1A29u) ||
+         e->variant == VAR_ATK_COMPX_8K || (info->vid == 0x391D && (info->pid == 0x1A29u || falcon3_ldms(info->pid))) ||
          e->variant == VAR_ATK_PHANTOM_8K || e->variant == VAR_INDEP_VGN_KC2 ||
          (info->vid == 0x24AE && octans_rapoo_vt3(info->pid)) ||
          octans_rapoo_v2_push(info->vid, info->pid) ||
-         e->variant == VAR_INDEP_LBM1PRO) &&
+         e->variant == VAR_INDEP_LBM1PRO || e->variant == VAR_INDEP_LENOVO_M600) &&
         !octans_proto_matches_iface(e, info)) return 0;
     /* Auto-discovery can call the old template directly after the exact query
      * times out. Do not report the PHANTOM's ACK as a battery reading. */
@@ -12697,7 +12983,7 @@ int octans_proto_query_iface_cached(const proto_entry_t *e,
     } else if (e->tx == TX_LISTEN || (e->flags & PROTO_F_PASSIVE_ONLY)) {
         rc = run_passive_listen_live(e, info, listen_ms, NULL, out);
     } else {
-        rc = run_feature_or_output_live(e, info, ifaces, iface_count, debug_log, atk_cache, out);
+        rc = run_feature_or_output_live(e, info, ifaces, iface_count, debug_log, iface_cache, out);
     }
     return rc;
 }

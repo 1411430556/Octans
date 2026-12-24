@@ -41,7 +41,13 @@ for ($i = 0; $i -lt $before.Ids.Count; $i++) {
 }
 # Deliberate replacements must name the exact old and new normalized rows,
 # the affected release, and a corresponding replay case in this repository.
-$reviewed = @()
+# A HUB 2.0 reserves usage 000E for firmware. Pair 14A9 with its wired 46A9.
+$reviewed = @(@{
+    Tag = 'v2.1.27'
+    Old = '"Rapoo","Rapoo VT9 Pro V2",0x24AE,0x14A9,0xFF00,0x000E,-1,OCTANS_DEV_MOUSE,OCTANS_CONN_DONGLE_24G,FAM_RAPOO_PUSH,VAR_RAPOO_MOUSE_R7,TX_LISTEN,0x07,64,0x07,CURVE_NONE,PROTO_F_PASSIVE_ONLY'
+    New = '"Rapoo","Rapoo VT9 Pro V2",0x24AE,0x14A9,0xFF00,0x0002,-1,OCTANS_DEV_MOUSE,OCTANS_CONN_DONGLE_24G,FAM_RAPOO_PUSH,VAR_RAPOO_MOUSE_R7,TX_LISTEN,0x07,19,0x07,CURVE_NONE,PROTO_F_PASSIVE_ONLY|PROTO_F_FORCE_NAME'
+    Test = 'test_rapoo_nordic_routes'
+})
 $lost = @($before.Keys.Keys | Where-Object {
     $key = $_
     if ($after.Keys.ContainsKey($key) -and $after.Keys[$key].Count -ge $before.Keys[$key].Count) {

@@ -751,7 +751,10 @@ static void apply_readings(octans_merge_state_t *m,
         } else if (r->valid && (r->conn == OCTANS_CONN_DONGLE_24G || r->conn == OCTANS_CONN_NEARLINK)) {
             if (r->kind != OCTANS_DEV_MOUSE || !r->cached_reading)
                 live_wireless_conn[idx] = r->conn;
-            if (octans_vxe_compx_role(r->vid, r->pid) > 0 ||
+            int m600_radio = r->vid == 0x17EF && (r->pid == 0x60E6 || r->pid == 0x6135 ||
+                r->pid == 0x6140 || r->pid == 0x6138 || r->pid == 0x6141);
+            if ((!r->cached_reading && (m600_radio || (r->vid == 0x369B && r->pid == 0x0044))) ||
+                octans_vxe_compx_role(r->vid, r->pid) > 0 ||
                 (!r->cached_reading && octans_scyrox_mouse_pid(r->vid, r->pid)) ||
                 (r->vid == 0x373Bu && !r->cached_reading &&
                  (r->merge_by_stable_id || r->pid == 0x1155u || r->pid == 0x1303u)) ||
@@ -830,7 +833,11 @@ static void apply_readings(octans_merge_state_t *m,
                 wcsncpy(s->view.name, r->name, 63);
             }
             s->view.name[63] = L'\0';
-            if (r->brand[0]) {
+            /* A timed-out BYKC identity refresh must keep the confirmed brand
+             * with the model retained above, on this same receiver only. */
+            int bykc_fallback = r->vid == 0x32C2 && r->pid == 0x0027 &&
+                name_is_receiver_label(r->name) && !name_is_receiver_label(s->raw_name);
+            if (r->brand[0] && !bykc_fallback) {
                 wcsncpy(s->view.brand, r->brand, 31);
                 s->view.brand[31] = L'\0';
             }
@@ -905,8 +912,17 @@ static void apply_readings(octans_merge_state_t *m,
              * receiver even if the cable was enumerated first and removed. */
             if (paired_radio[i]) {
                 const octans_proto_reading_t *radio = paired_radio[i];
-                if (s->view.vid == 0x1D57u && s->view.pid == 0x212Cu &&
-                    s->view.battery_percent < 0 && !radio->cached_reading && radio->battery_percent >= 0) {
+                /* Prefer a measured level over L8 USB BC or an M600 voltage bucket. */
+                int estimated_usb = s->view.is_estimated && !radio->is_estimated &&
+                    ((s->view.vid == 0x369B && s->view.pid == 0x0043 && radio->pid == 0x0044) ||
+                     (s->view.vid == 0x17EF && radio->vid == 0x17EF &&
+                      (s->view.pid == 0x60E5 || s->view.pid == 0x6133 || s->view.pid == 0x6136)));
+                if ((estimated_usb || (s->view.vid == 0x1D57u && s->view.pid == 0x212Cu &&
+                    s->view.battery_percent < 0)) && !radio->cached_reading && radio->battery_percent >= 0) {
+                    if (estimated_usb && s->view.power_state == OCTANS_PWR_FULL && radio->battery_percent < 100)
+                        s->view.power_state = OCTANS_PWR_CHARGING;
+                    if (estimated_usb) s->view.voltage_mv = radio->voltage_mv;
+                    s->view.is_estimated = radio->is_estimated;
                     s->view.battery_percent = radio->battery_percent;
                     s->view.updated_ms = now_ms;
                     s->view.cached_reading = 0;
@@ -953,7 +969,9 @@ static void apply_readings(octans_merge_state_t *m,
                     !debounce_razer(&m->slots[i], now_ms) &&
                     !debounce_legion_feature(&m->slots[i], now_ms) &&
                     !debounce_darmoshark_telink(&m->slots[i], now_ms)) {
-                    m->slots[i].view.power_state = OCTANS_PWR_SLEEPING;
+                    if (m->slots[i].view.power_state != OCTANS_PWR_OFFLINE) {
+                        m->slots[i].view.power_state = OCTANS_PWR_SLEEPING;
+                    }
                 }
             } else {
                 m->slots[i].in_use = 0;

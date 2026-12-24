@@ -4601,8 +4601,8 @@ static int first_matching_variant_info(const octans_hid_info_t *info) {
 static void test_v1213_valkyrie_eweadn_rapoo(void) {
     octans_proto_reading_t r;
 
-    /* 1. Rapoo VT9 Pro V2 (24AE:14A9) & generic 0xFF00:0x000E prioritize zero-write Report 0x07 */
-    ASSERT_EQ_INT((int)VAR_RAPOO_MOUSE_R7, first_matching_variant(0x24AEu, 0x14A9u, 0xFF00u, 0x000Eu, 2));
+    /* A HUB reserves 000E for firmware on VT9 Pro V2. Older unrelated models retain fallback. */
+    ASSERT_EQ_INT(-1, first_matching_variant(0x24AEu, 0x14A9u, 0xFF00u, 0x000Eu, 2));
     ASSERT_EQ_INT((int)VAR_RAPOO_MOUSE_R7, first_matching_variant(0x24AEu, 0x1211u, 0xFF00u, 0x000Eu, 2));
 
     /* 2. Valkyrie PAR2862 (VK M3 Pro / M3 / M1 Pro / M2 / M2 Pro / M5 Pro on 374A 0xFF00:0x0001) */
@@ -5309,7 +5309,7 @@ static void test_v1219_vgn_vhub_suite(void) {
     ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
 
     /* 4. VGN LDMS (洛达 Falcon 3 Extreme / F1 V2 Extreme, 391D:102E/1A2A, 0xFFA0:0x0002) */
-    ASSERT_EQ_INT((int)VAR_INDEP_VGN_LDMS, first_matching_variant(0x391Du, 0x1A2Au, 0xFFA0u, 0x0002u, 1));
+    ASSERT_EQ_INT(-1, first_matching_variant(0x391Du, 0x1A2Au, 0xFFA0u, 0x0002u, 1));
     uint8_t ldms_rep[33] = {0xA0u, 0x02u, 0x25u, 64u};
     octans_reading_init(&r);
     ASSERT_EQ_INT(1, octans_proto_parse_vgn_ldms(ldms_rep, sizeof(ldms_rep), &r));
@@ -5757,7 +5757,7 @@ static void test_v1221_issues_batch(void) {
     ASSERT_TRUE(first_matching_variant_info(&info) != (int)VAR_INDEP_AULA_KBD_AA);
 
     /* 6. #6/#18 Rapoo VT3S MAX / VT7 MAX V2 / VT9 MAX V2 & #9 Beitong wildcard */
-    ASSERT_EQ_INT((int)VAR_RAPOO_MOUSE_R7, first_matching_variant(0x24AEu, 0x1421u, 0xFF00u, 0x0002u, 1));
+    ASSERT_EQ_INT(-1, first_matching_variant(0x24AEu, 0x1421u, 0xFF00u, 0x0002u, 1)); /* no input */
     ASSERT_EQ_INT((int)VAR_RAPOO_MOUSE_R7, first_matching_variant(0x24AEu, 0x1B07u, 0xFF00u, 0x0002u, 1));
     ASSERT_EQ_INT((int)VAR_RAPOO_MOUSE_R7, first_matching_variant(0x24AEu, 0x1B05u, 0xFF00u, 0x0002u, 1));
     ASSERT_EQ_INT((int)VAR_RAPOO_MOUSE_R7, first_matching_variant(0x24AEu, 0x1B08u, 0xFF00u, 0x0002u, 1));
@@ -15451,7 +15451,420 @@ static void test_autostart_xml(void) {
     ASSERT_TRUE(!octans_autostart_task_matches(disabled, L"S-1-2", exe, dir));
 }
 
+static void test_round_20261224_fixes_and_adaptations(void) {
+    octans_proto_reading_t r;
+    octans_hid_info_t info;
+
+    /* 1. #120 / #273: ROSESELSA First Angel / Seraphim (38FF:0001) multi-LTV + over-ear headset */
+    {
+        /* #120 live single-LTV headset reply: 97% discharging (sum 0..6 = 0x4E) */
+        uint8_t h_single[64] = {0xDD, 0x00, 0x04, 0x0C, 0x00, 0x00, 0x61, 0x4E, 0xAA};
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(1, octans_proto_parse_rose_angel(h_single, 64u, 0x00u, &r));
+        ASSERT_EQ_INT(97, (int)r.battery_percent);
+        ASSERT_EQ_INT((int)OCTANS_DEV_HEADSET, (int)r.kind);
+        ASSERT_EQ_INT(0, (int)r.battery_parts);
+        ASSERT_EQ_INT((int)OCTANS_PWR_DISCHARGING, (int)r.power_state);
+        /* Single-LTV still requires matching seq. */
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(0, octans_proto_parse_rose_angel(h_single, 64u, 0x01u, &r));
+
+        /* Over-ear charging bit 7 (85% charging, 100% full). */
+        h_single[6] = 0x80u | 85u;
+        h_single[7] = octans_crc_sum_range(h_single, 0u, 6u);
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(1, octans_proto_parse_rose_angel(h_single, 64u, 0x00u, &r));
+        ASSERT_EQ_INT(85, (int)r.battery_percent);
+        ASSERT_EQ_INT((int)OCTANS_DEV_HEADSET, (int)r.kind);
+        ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)r.power_state);
+        h_single[6] = 0x80u | 100u;
+        h_single[7] = octans_crc_sum_range(h_single, 0u, 6u);
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(1, octans_proto_parse_rose_angel(h_single, 64u, 0x00u, &r));
+        ASSERT_EQ_INT(100, (int)r.battery_percent);
+        ASSERT_EQ_INT((int)OCTANS_PWR_FULL, (int)r.power_state);
+
+        /* #273 live multi-LTV push with sum(2..pos-1): 0D + 0C(00 00 50 = 80%) */
+        uint8_t h_multi[64] = {
+            0xDD, 0x00, 0x04, 0x0D, 0x05, 0x01, 0x02,
+            0x04, 0x0C, 0x00, 0x00, 0x50, 0x00, 0xAA
+        };
+        h_multi[12] = octans_crc_sum_range(h_multi, 2u, 11u);
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(1, octans_proto_parse_rose_angel(h_multi, 64u, 0x05u, &r));
+        ASSERT_EQ_INT(80, (int)r.battery_percent);
+        ASSERT_EQ_INT((int)OCTANS_DEV_HEADSET, (int)r.kind);
+        ASSERT_EQ_INT(0, (int)r.battery_parts);
+        ASSERT_EQ_INT((int)OCTANS_PWR_DISCHARGING, (int)r.power_state);
+
+        /* Power-off event DD 01 02 44 00 46 AA must not parse as battery. */
+        uint8_t h_off[64] = {0xDD, 0x01, 0x02, 0x44, 0x00, 0x46, 0xAA};
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(0, octans_proto_parse_rose_angel(h_off, 64u, 0x01u, &r));
+    }
+
+    /* 2. #242: SteelSeries Nova 5 (1038:2232) must never fall through to 1038:FFFF mouse wildcard */
+    {
+        static const uint16_t ss_audio_pids[] = {0x2232u, 0x2253u, 0x2269u, 0x226Du, 0x220Eu, 0x230Au, 0x2317u};
+        for (size_t k = 0; k < sizeof(ss_audio_pids) / sizeof(ss_audio_pids[0]); ++k) {
+            memset(&info, 0, sizeof(info));
+            info.vid = 0x1038u; info.pid = ss_audio_pids[k];
+            info.usage_page = 0xFFC0u; info.usage = 0x0001u;
+            info.interface_num = 3; info.input_len = 64u; info.output_len = 64u;
+            int wild_hit = 0;
+            for (size_t i = 0; i < g_protocols_count; ++i) {
+                if (octans_dec16(g_protocols[i].pid, 2u) == 0xFFFFu &&
+                    octans_proto_matches_iface(&g_protocols[i], &info)) {
+                    wild_hit = 1;
+                }
+            }
+            ASSERT_EQ_INT(0, wild_hit);
+        }
+        /* Non-audio SteelSeries mouse (e.g. Aerox 3 1038:1838 on MI_01) still matches VAR_SS_AEROX wildcard. */
+        ASSERT_EQ_INT((int)VAR_SS_AEROX, first_matching_variant(0x1038u, 0x1838u, 0xFFC0u, 0x0001u, 1));
+    }
+
+    /* 3. #247 / #274: Rapoo VT3S (24AE:1411/4611), 513B OTA rejection, and A HUB 2.0 Nordic batch */
+    {
+        /* Exact live #274 frame on 24AE:1411 MI=1 UP=FF00:0002 IN=19: 96% discharging, usbPid=0x4611 */
+        const uint8_t vt3s_live[19] = {
+            0x07, 0x10, 0x01, 0xD0, 0x07, 0xD0, 0x07, 0x01, 0x60, 0x00,
+            0x03, 0x01, 0x00, 0x11, 0x46, 0x11, 0x02, 0x02, 0xC3
+        };
+        octans_reading_init(&r);
+        r.vid = 0x24AEu; r.pid = 0x1411u;
+        ASSERT_EQ_INT(1, octans_parse_rapoo_v2_push(vt3s_live, sizeof(vt3s_live), &r));
+        ASSERT_EQ_INT(96, (int)r.battery_percent);
+        ASSERT_EQ_INT((int)OCTANS_PWR_DISCHARGING, (int)r.power_state);
+        ASSERT_EQ_INT((int)OCTANS_CONN_DONGLE_24G, (int)r.conn);
+        /* Wrong embedded model PID rejected. */
+        octans_reading_init(&r);
+        r.vid = 0x24AEu; r.pid = 0x1464u;
+        ASSERT_EQ_INT(0, octans_parse_rapoo_v2_push(vt3s_live, sizeof(vt3s_live), &r));
+
+        /* 513B OTA collection (hid=9 in #274) must match zero Rapoo rows. */
+        memset(&info, 0, sizeof(info));
+        info.vid = 0x24AEu; info.pid = 0x1411u;
+        info.usage_page = 0xFF00u; info.usage = 0x0001u;
+        info.interface_num = 2; info.input_len = 513u; info.output_len = 513u;
+        ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+        /* Also test unknown 24AE PID with 513B input_len never matches wildcard Rapoo. */
+        info.pid = 0x1499u; info.usage = 0x0002u;
+        ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+
+        /* Valid 19B FF00:0002 VT3S & A HUB 2.0 Nordic models match VAR_RAPOO_MOUSE_R7. */
+        static const uint16_t ahub_pids[] = {0x1411u, 0x4611u, 0x14A2u, 0x1415u, 0x1422u, 0x1B04u, 0x4B04u, 0x1451u, 0x1413u, 0x146Cu, 0x1414u, 0x1453u};
+        for (size_t k = 0; k < sizeof(ahub_pids) / sizeof(ahub_pids[0]); ++k) {
+            memset(&info, 0, sizeof(info));
+            info.vid = 0x24AEu; info.pid = ahub_pids[k];
+            info.usage_page = 0xFF00u; info.usage = 0x0002u;
+            info.interface_num = 1; info.input_len = 19u; info.output_len = 19u;
+            ASSERT_EQ_INT((int)VAR_RAPOO_MOUSE_R7, first_matching_variant_info(&info));
+        }
+    }
+
+    /* 4. #276: Machenike L8 Max NearLink (369B:0044) & Wired (369B:0043) + merge + offline stability + BT kind */
+    {
+        memset(&info, 0, sizeof(info));
+        info.vid = 0x369Bu; info.pid = 0x0044u;
+        info.usage_page = 0xFFA0u; info.usage = 0x0002u;
+        info.interface_num = 2; info.input_len = 64u; info.output_len = 64u;
+        const proto_entry_t *nl = NULL, *wd = NULL;
+        int wild_hit = 0;
+        for (size_t i = 0; i < g_protocols_count; ++i) {
+            if (octans_proto_matches_iface(&g_protocols[i], &info)) {
+                if (octans_dec16(g_protocols[i].pid, 2u) == 0xFFFFu) wild_hit = 1;
+                else if (!nl) nl = &g_protocols[i];
+            }
+        }
+        ASSERT_TRUE(nl != NULL && nl->conn == OCTANS_CONN_NEARLINK && !wild_hit);
+        info.pid = 0x0043u;
+        for (size_t i = 0; i < g_protocols_count; ++i) {
+            if (octans_proto_matches_iface(&g_protocols[i], &info)) {
+                if (octans_dec16(g_protocols[i].pid, 2u) == 0xFFFFu) wild_hit = 1;
+                else if (!wd) wd = &g_protocols[i];
+            }
+        }
+        ASSERT_TRUE(wd != NULL && wd->conn == OCTANS_CONN_WIRED && (wd->flags & PROTO_F_WIRED) && !wild_hit);
+
+        /* Replay exact #276 frames: online 95%, offline A1 50 00, wired 0xBC charging. */
+        const uint8_t l8_nl[18] = {0xA1, 0x50, 0x01, 0x03, 0x0D, 0x02, 0x04, 0x25, 0x5F, 0x44, 0x03, 0x02, 0x02, 0x06, 0x04, 0x01, 0x00, 0x37};
+        const uint8_t l8_off[18] = {0xA1, 0x50, 0x00, 0x00};
+        const uint8_t l8_usb[18] = {0xA1, 0x50, 0x02, 0x03, 0x0D, 0x02, 0x04, 0x25, 0xBC, 0x44, 0x03, 0x03, 0x02, 0x06, 0x04, 0x01, 0x00, 0x37};
+        octans_proto_reading_t batch[2];
+        octans_reading_init(&batch[0]);
+        batch[0].vid = 0x369Bu; batch[0].pid = 0x0044u; batch[0].kind = OCTANS_DEV_MOUSE;
+        batch[0].conn = OCTANS_CONN_NEARLINK; wcscpy(batch[0].name, L"Machenike L8 Max");
+        strcpy(batch[0].stable_id, "369b:0044:nl");
+        ASSERT_EQ_INT(1, octans_proto_parse_machenike_iton(l8_nl, sizeof(l8_nl), &batch[0]));
+        ASSERT_EQ_INT(95, (int)batch[0].battery_percent);
+        ASSERT_EQ_INT((int)OCTANS_PWR_DISCHARGING, (int)batch[0].power_state);
+
+        octans_reading_init(&batch[1]);
+        batch[1].vid = 0x369Bu; batch[1].pid = 0x0043u; batch[1].kind = OCTANS_DEV_MOUSE;
+        batch[1].conn = OCTANS_CONN_WIRED; wcscpy(batch[1].name, L"Machenike L8 Max");
+        strcpy(batch[1].stable_id, "369b:0043:usb");
+        ASSERT_EQ_INT(1, octans_proto_parse_machenike_iton(l8_usb, sizeof(l8_usb), &batch[1]));
+        ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)batch[1].power_state);
+
+        /* Dual-mode merge: 0044 NearLink + 0043 Wired collapse to 1 card showing NearLink + charging. */
+        octans_merge_state_t ms;
+        octans_merge_init(&ms);
+        octans_device_view_t views[4];
+        octans_merge_apply(&ms, batch, 2u, 1000u);
+        ASSERT_EQ_INT(1, (int)octans_merge_export(&ms, views, 4u));
+        ASSERT_EQ_INT((int)OCTANS_CONN_NEARLINK, (int)views[0].conn);
+        ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)views[0].power_state);
+
+        ASSERT_TRUE(views[0].battery_percent == 95 && !views[0].is_estimated && views[0].pid == 0x0044);
+        octans_proto_reading_t reverse[] = {batch[1],batch[0]};
+        octans_merge_init(&ms);
+        octans_merge_apply(&ms,reverse,2,1000);
+        ASSERT_EQ_INT(1,octans_merge_export(&ms,views,4));
+        ASSERT_TRUE(views[0].battery_percent == 95 && views[0].conn == OCTANS_CONN_NEARLINK &&
+                    views[0].power_state == OCTANS_PWR_CHARGING && !views[0].is_estimated);
+        /* Offline stability: explicit OFFLINE must not flip to SLEEPING on a later silent tick. */
+        octans_reading_init(&batch[0]);
+        batch[0].vid = 0x369Bu; batch[0].pid = 0x0044u; batch[0].kind = OCTANS_DEV_MOUSE;
+        batch[0].conn = OCTANS_CONN_NEARLINK; wcscpy(batch[0].name, L"Machenike L8 Max");
+        strcpy(batch[0].stable_id, "369b:0044:nl");
+        ASSERT_EQ_INT(1, octans_proto_parse_machenike_iton(l8_off, sizeof(l8_off), &batch[0]));
+        ASSERT_EQ_INT(1, batch[0].offline);
+        octans_merge_apply(&ms, &batch[0], 1u, 16000u);
+        ASSERT_EQ_INT(1, (int)octans_merge_export(&ms, views, 4u));
+        ASSERT_EQ_INT((int)OCTANS_PWR_OFFLINE, (int)views[0].power_state);
+        octans_merge_apply(&ms, NULL, 0u, 31000u);
+        ASSERT_EQ_INT(1, (int)octans_merge_export(&ms, views, 4u));
+        ASSERT_EQ_INT((int)OCTANS_PWR_OFFLINE, (int)views[0].power_state);
+
+        /* Bluetooth name inference for L8 Max. */
+        ASSERT_EQ_INT((int)OCTANS_DEV_MOUSE, (int)octans_bt_infer_kind(L"L8 Max", 0u, 0, 0));
+    }
+
+    /* 5. #275: Lenovo Legion M600 / M600s / M600s Qi (17EF:60E6/60E5, 6135/6133/6140, 6138/6136/6141) */
+    {
+        uint8_t req[65];
+        octans_proto_build_lenovo_m600(0x0Bu, req);
+        ASSERT_EQ_INT(0x00, req[0]);
+        ASSERT_EQ_INT(0x0B, req[1]);
+        ASSERT_EQ_INT(0x00, req[2]);
+
+        memset(&info, 0, sizeof(info));
+        info.vid = 0x17EFu; info.pid = 0x60E6u;
+        info.usage_page = 0x0001u; info.usage = 0x0000u;
+        info.interface_num = 2; info.input_len = 65u; info.output_len = 65u;
+        ASSERT_EQ_INT((int)VAR_INDEP_LENOVO_M600, first_matching_variant_info(&info));
+        info.interface_num = 1;
+        ASSERT_EQ_INT(-1, first_matching_variant_info(&info));
+        info.interface_num = 2; info.pid = 0x60E5u;
+        ASSERT_EQ_INT((int)VAR_INDEP_LENOVO_M600, first_matching_variant_info(&info));
+        info.pid = 0x6135u;
+        ASSERT_EQ_INT((int)VAR_INDEP_LENOVO_M600, first_matching_variant_info(&info));
+        info.pid = 0x6136u;
+        ASSERT_EQ_INT((int)VAR_INDEP_LENOVO_M600, first_matching_variant_info(&info));
+
+        /* 65B with leading Report ID 0x00: wireless 78%, 3950 mV */
+        uint8_t rep65[65] = {0x00, 0x0B, 0x00, 0x6E, 0x0F, 78u};
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(1, octans_proto_parse_lenovo_m600(rep65, 65u, 0x60E6u, 0, &r));
+        ASSERT_EQ_INT(78, (int)r.battery_percent);
+        ASSERT_EQ_INT(3950, (int)r.voltage_mv);
+        ASSERT_EQ_INT(0, (int)r.is_estimated);
+        ASSERT_EQ_INT((int)OCTANS_PWR_DISCHARGING, (int)r.power_state);
+
+        /* Wired M600 voltage bucketing (ldm_m600.dll: <=0xE92 20%, <=0xECD 40%, <=0xF29 60%, <=0x100D 80%, > 100%) */
+        uint8_t wired64[64] = {0x0B, 0x00, 0x20, 0x0F, 55u}; /* 0x0F20 = 3872 mV -> 60% */
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(1, octans_proto_parse_lenovo_m600(wired64, 64u, 0x60E5u, 1, &r));
+        ASSERT_EQ_INT(60, (int)r.battery_percent);
+        ASSERT_EQ_INT(1, (int)r.is_estimated);
+        ASSERT_EQ_INT((int)OCTANS_PWR_CHARGING, (int)r.power_state);
+
+        /* The measured radio level wins over the USB voltage bucket. */
+        static const struct { uint16_t radio, cable; const wchar_t *name; } pairs[] = {
+            {0x60E6,0x60E5,L"Legion M600"}, {0x6135,0x6133,L"Legion M600s"},
+            {0x6140,0x6133,L"Legion M600s"}, {0x6138,0x6136,L"Legion M600s Qi"},
+            {0x6141,0x6136,L"Legion M600s Qi"}
+        };
+        for (size_t k=0;k<ARRAYSIZE(pairs);++k) for (int order=0;order<2;++order) {
+            octans_merge_state_t ms;
+            octans_merge_init(&ms);
+            octans_device_view_t views[2];
+            octans_proto_reading_t batch[2];
+            for (int usb=0;usb<2;++usb) {
+                octans_proto_reading_t *m=&batch[usb^order];
+                octans_reading_init(m);
+                m->kind=OCTANS_DEV_MOUSE;
+                m->vid=0x17EF;
+                m->pid=usb ? pairs[k].cable : pairs[k].radio;
+                m->conn=usb ? OCTANS_CONN_WIRED : OCTANS_CONN_DONGLE_24G;
+                wcscpy(m->name,pairs[k].name);
+                strcpy(m->stable_id,usb ? "17ef:cable" : "17ef:radio");
+                ASSERT_TRUE(octans_proto_parse_lenovo_m600(usb ? wired64 : rep65,
+                            usb ? 64 : 65,m->pid,usb,m));
+            }
+            octans_merge_apply(&ms,batch,2,1000);
+            ASSERT_EQ_INT(1,octans_merge_export(&ms,views,2));
+            ASSERT_EQ_INT(3950,views[0].voltage_mv);
+            batch[order^1].power_state=OCTANS_PWR_FULL;
+            batch[order^1].battery_percent=100;
+            octans_merge_apply(&ms,batch,2,16000);
+            ASSERT_EQ_INT(1,octans_merge_export(&ms,views,2));
+            ASSERT_TRUE(views[0].conn==OCTANS_CONN_DONGLE_24G && views[0].pid==pairs[k].radio &&
+                        views[0].battery_percent==78 && !views[0].is_estimated &&
+                        views[0].power_state==OCTANS_PWR_CHARGING);
+        }
+
+        /* Wired M600s full (>= 0x1004 mV -> 100% FULL) */
+        wired64[2] = 0x68u; wired64[3] = 0x10u; /* 4200 mV */
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(1, octans_proto_parse_lenovo_m600(wired64, 64u, 0x6133u, 1, &r));
+        ASSERT_EQ_INT(100, (int)r.battery_percent);
+        ASSERT_EQ_INT((int)OCTANS_PWR_FULL, (int)r.power_state);
+
+        /* Asleep / wireless link disconnected (0x0E p[2]=0 or 0x0B zeroed) */
+        uint8_t disc[65] = {0x00, 0x0E, 0x00, 0x00};
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(1, octans_proto_parse_lenovo_m600(disc, 65u, 0x60E6u, 0, &r));
+        ASSERT_EQ_INT(1, r.asleep);
+        ASSERT_EQ_INT((int)OCTANS_PWR_SLEEPING, (int)r.power_state);
+    }
+
+    /* 6. #270: Inphic BYKC (32C2:0027) CMD_GetMouseModelInfo 0E 61 exact model identification */
+    {
+        uint8_t mreq[16];
+        octans_proto_build_inphic_bykc_model(mreq);
+        ASSERT_EQ_INT(0x0E, mreq[0]);
+        ASSERT_EQ_INT(0x61, mreq[1]);
+        /* Exact live #270 L636 frame: 00 71 03 72 -> Inphic IN7 Pro */
+        const uint8_t mrep[32] = {
+            0x0E, 0x61, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x71,
+            0x03, 0x72, 0xE6, 0x02, 0x00, 0x04, 'B', 'Y', 'K', 'C', '-', 'V', '1', '0', 0, 0
+        };
+        uint32_t mid = 0u;
+        ASSERT_EQ_INT(1, octans_proto_parse_inphic_bykc_model(mrep, sizeof(mrep), &mid));
+        ASSERT_EQ_INT(0x00710372, (int)mid);
+        ASSERT_TRUE(strcmp(octans_proto_inphic_bykc_model_name(mid), "Inphic IN7 Pro") == 0);
+        ASSERT_TRUE(strcmp(octans_proto_inphic_bykc_model_name(0x00710288u), "Inphic IN7") == 0);
+        ASSERT_TRUE(strcmp(octans_proto_inphic_bykc_model_name(0x00719999u), "Inphic Wireless Mouse") == 0);
+        ASSERT_TRUE(octans_proto_inphic_bykc_model_name(0x01660004u) == NULL);
+    }
+
+    /* 7. #267 safe user_rules fixes: explicit conn separates BT vs USB, open_error rejected */
+    {
+        octans_user_rule_t ur;
+        ASSERT_EQ_INT(1, (int)octans_user_rules_parse_text(
+            L"[BtCheck]\r\nvid=ABCD\r\npid=1234\r\nconn=2.4g\r\ntx=listen\r\nbatt_offset=2\r\n", &ur, 1u));
+        ASSERT_EQ_INT(1, ur.has_conn);
+        memset(&info, 0, sizeof(info));
+        info.vid = 0xABCDu; info.pid = 0x1234u;
+        info.is_bluetooth = 1;
+        ASSERT_EQ_INT(0, octans_user_rule_matches_iface(&ur, &info));
+        info.is_bluetooth = 0;
+        ASSERT_EQ_INT(1, octans_user_rule_matches_iface(&ur, &info));
+        info.open_error = 5;
+        octans_reading_init(&r);
+        ASSERT_EQ_INT(0, octans_user_rule_query_iface(&ur, &info, 10u, &r, NULL, 0u, NULL));
+    }
+
+    /* 8. Bilibili official desktop-driver batch: VGN Falcon 3 Extreme, Beitong KP40 series, HECATE 1.2.2 */
+    {
+        /* VGN Falcon 3 Extreme / Extreme+ (VHUB 4.0.10) */
+        const uint16_t falcons[] = {0x1A2A,0x102E,0x1037};
+        for (int k=0;k<3;k++) {
+            octans_hid_info_t mouse = {.vid=0x391D,.pid=falcons[k],.usage_page=0xFFA0,.usage=2,
+                .interface_num=1,.input_len=64,.output_len=64,.path=L"hid#pid&mi_01&col01#test"};
+            int hits=0;
+            for (size_t j=0;j<g_protocols_count;j++)
+                if (octans_proto_matches_iface(g_protocols+j,&mouse)) {
+                    ++hits;
+                    ASSERT_EQ_INT(VAR_INDEP_VGN_LDMS,g_protocols[j].variant);
+                    ASSERT_EQ_INT(k ? OCTANS_CONN_WIRED : OCTANS_CONN_DONGLE_24G,g_protocols[j].conn);
+                }
+            ASSERT_EQ_INT(1,hits);
+            ASSERT_TRUE(octans_proto_skip_generic_iface(&mouse));
+            mouse.is_bluetooth=1;
+            ASSERT_EQ_INT(-1,first_matching_variant_info(&mouse));
+            mouse.is_bluetooth=0; mouse.feature_len=65;
+            ASSERT_EQ_INT(-1,first_matching_variant_info(&mouse));
+            mouse.feature_len=0; mouse.interface_num=4;
+            ASSERT_EQ_INT(-1,first_matching_variant_info(&mouse));
+            mouse.interface_num=1; wcscpy(mouse.path,L"hid#pid&mi_01&col02#test");
+            ASSERT_EQ_INT(-1,first_matching_variant_info(&mouse));
+            octans_proto_reading_t v={.vid=0x391D,.pid=falcons[k]};
+            uint8_t frame[64]={0xA1,2,0x25,95};
+            ASSERT_TRUE(octans_proto_parse_vgn_ldms(frame,64,&v) && v.battery_percent==95);
+            frame[0]=0xA0;
+            ASSERT_TRUE(octans_proto_parse_vgn_ldms(frame,33,&v));
+            frame[0]=0xA2;
+            ASSERT_TRUE(!octans_proto_parse_vgn_ldms(frame,33,&v));
+        }
+
+        /* Beitong KP40 encrypted series (iControl kp40b/b1/b1w/b2) + plain KP40D series */
+        static const uint16_t kp40_enc[] = {0x5146u, 0x5145u, 0x5155u, 0x5154u, 0x515Eu, 0x515Du, 0x516Au, 0x5169u};
+        for (size_t k = 0; k < sizeof(kp40_enc) / sizeof(kp40_enc[0]); ++k) {
+            memset(&info, 0, sizeof(info));
+            info.vid = 0x20BCu; info.pid = kp40_enc[k];
+            info.usage_page = 0x00FFu; info.usage = 0x0003u;
+            info.interface_num = 1; info.input_len = 64u; info.output_len = 64u;
+            wcscpy(info.product, L"BEITONG KP40");
+            ASSERT_EQ_INT((int)VAR_INDEP_BEITONG_KP40A, first_matching_variant_info(&info));
+            ASSERT_EQ_INT(1, octans_proto_skip_generic_iface(&info));
+        }
+        static const uint16_t kp40_plain[] = {0x515Bu, 0x5163u, 0x5164u, 0x5165u, 0x5166u};
+        for (size_t k = 0; k < sizeof(kp40_plain) / sizeof(kp40_plain[0]); ++k) {
+            ASSERT_EQ_INT((int)VAR_INDEP_BEITONG_KP40, first_matching_variant(0x20BCu, kp40_plain[k], 0x00FFu, 0x0003u, 1));
+        }
+
+        /* HECATE 1.2.2 verified additions */
+        const uint16_t audio[] = {0xA213,0xA249,0xA24A,0xA22F};
+        for (int k=0;k<4;k++) {
+            octans_hid_info_t hs={.vid=0x35BB,.pid=audio[k],.usage_page=0xFF02,.usage=2,
+                .interface_num=3,.input_len=64,.output_len=64};
+            wcscpy(hs.path, k<2 ? L"hid#dev&mi_03&col03#x" : L"hid#dev&mi_03&col02#x");
+            ASSERT_EQ_INT(k==3 ? VAR_INDEP_HECATE_TWS : VAR_INDEP_HECATE_HEADSET,
+                          first_matching_variant_info(&hs));
+            wcscpy(hs.path,L"hid#dev&mi_03&col04#x");
+            ASSERT_EQ_INT(-1,first_matching_variant_info(&hs));
+        }
+        octans_hid_info_t mouse={.vid=0x35BB,.pid=0xD019,.usage_page=0xFF02,.usage=2,
+            .interface_num=1,.input_len=17,.output_len=17};
+        ASSERT_EQ_INT(VAR_COMPX_A_OUTPUT,first_matching_variant_info(&mouse));
+        mouse.input_len=mouse.output_len=64;
+        ASSERT_EQ_INT(-1,first_matching_variant_info(&mouse));
+    }
+}
+
+static void test_rapoo_nordic_routes(void) {
+    const uint16_t ids[] = {0x14A9,0x46A9,0x1421,0x4621,0x1411,0x4611};
+    for (unsigned k=0;k<sizeof(ids)/sizeof(*ids);k++) {
+        octans_hid_info_t h={.vid=0x24AE,.pid=ids[k],.usage_page=0xFF00,.usage=2,
+            .input_len=19,.output_len=19,.interface_num=1};
+        int hits=0;
+        for (size_t j=0;j<g_protocols_count;j++) if (octans_proto_matches_iface(g_protocols+j,&h)) {
+            ++hits;
+            ASSERT_EQ_INT(TX_LISTEN,g_protocols[j].tx);
+            ASSERT_TRUE(g_protocols[j].flags & PROTO_F_PASSIVE_ONLY);
+        }
+        ASSERT_EQ_INT(1,hits);
+        uint8_t p[19]={7,16,1,208,7,208,7,1,96,[13]=(uint8_t)ids[k],0x46};
+        octans_proto_reading_t v={.vid=h.vid,.pid=h.pid};
+        ASSERT_TRUE(octans_parse_rapoo_v2_push(p,19,&v) && v.battery_percent==96);
+        ASSERT_EQ_INT(k%2 ? OCTANS_CONN_WIRED : OCTANS_CONN_DONGLE_24G,v.conn);
+        p[13]^=1;
+        ASSERT_TRUE(!octans_parse_rapoo_v2_push(p,19,&v));
+        h.usage=14; h.input_len=h.output_len=33;
+        ASSERT_EQ_INT(-1,first_matching_variant_info(&h));
+        h.usage=1; h.input_len=h.output_len=513;
+        ASSERT_EQ_INT(-1,first_matching_variant_info(&h));
+    }
+    octans_hid_info_t unrelated={.vid=0x0B05,.usage_page=1,.usage=2,.product=L"ROG SpeedNova"};
+    ASSERT_EQ_INT(OCTANS_DEV_MOUSE,octans_infer_kind_from_group(&unrelated,&unrelated,1));
+}
+
 int main(void) {
+    test_rapoo_nordic_routes();
     test_autostart_xml();
     test_isolated_receivers();
     test_power_pause_and_receiver_policy();
@@ -15610,6 +16023,7 @@ int main(void) {
     test_atk_scyrox_receivers();
     test_falcon_3_receiver();
     test_vxe_r1_wireless_wired_and_merge();
+    test_round_20261224_fixes_and_adaptations();
 
     printf("test_engine: %d/%d assertions passed\n",
            g_tests_run - g_tests_failed, g_tests_run);

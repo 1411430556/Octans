@@ -280,6 +280,9 @@ int octans_proto_parse_inphic_m9_charge(const uint8_t *buf, size_t len, int *cha
  * Status reply to cmd 0x20: buf[8]&0x7F battery, buf[8]&0x80 charging, buf[9]&0x80 online. */
 void octans_proto_build_inphic_bykc_status(uint8_t out16[16]);
 int octans_proto_parse_inphic_bykc(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_inphic_bykc_model(uint8_t out16[16]);
+int octans_proto_parse_inphic_bykc_model(const uint8_t *buf, size_t len, uint32_t *out_model_id);
+const char *octans_proto_inphic_bykc_model_name(uint32_t model_id);
 int octans_proto_parse_darmoshark_v2(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_mchose_audio_mc(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_dareu_tg(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
@@ -315,6 +318,9 @@ int octans_proto_parse_bloody_8k(const uint8_t *buf, size_t len, octans_proto_re
 int octans_proto_parse_lenovo_voip(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_lenovo_m6x(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_lenovo_m6x_pro(uint8_t out33[33]);
+void octans_proto_build_lenovo_m600(uint8_t cmd, uint8_t out65[65]);
+int octans_proto_parse_lenovo_m600(const uint8_t *buf, size_t len, uint16_t pid,
+                                   int is_wired, octans_proto_reading_t *out);
 void octans_proto_build_sony_inzone(uint8_t seq, uint8_t out64[64]);
 int octans_proto_parse_sony_inzone_buds(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 int octans_proto_parse_sony_pulse3d(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
@@ -535,16 +541,51 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
 /* Only new A HUB models require an embedded wired PID. */
 static inline uint16_t octans_rapoo_model_pid(uint16_t pid) {
     switch (pid) {
-    case 0x1459: case 0x4659: return 0x4659;
-    case 0x1464: case 0x4664: return 0x4664;
+    case 0x1411: case 0x4611: return 0x4611;
+    case 0x1413: case 0x4613: return 0x4613;
+    case 0x1414: case 0x4614: return 0x4614;
+    case 0x1415: case 0x4615: return 0x4615;
+    case 0x1421: case 0x4621: return 0x4621;
+    case 0x1422: case 0x4622: return 0x4622;
+    case 0x1423: case 0x4623: return 0x4623;
+    case 0x1444: case 0x4644: return 0x4644;
+    case 0x144B: case 0x464B: return 0x464B;
+    case 0x1451: case 0x4651: return 0x4651;
     case 0x1452: case 0x4652: return 0x4652;
-    case 0x1B12: case 0x4B12: return 0x4B12;
+    case 0x1453: case 0x4653: return 0x4653;
+    case 0x1459: case 0x4659: return 0x4659;
+    case 0x145D: case 0x465D: return 0x465D;
+    case 0x1464: case 0x4664: return 0x4664;
+    case 0x1466: case 0x4666: return 0x4666;
+    case 0x1468: case 0x4668: return 0x4668;
+    case 0x146A: case 0x466A: return 0x466A;
+    case 0x146C: case 0x466C: return 0x466C;
+    case 0x146E: case 0x466E: return 0x466E;
+    case 0x1471: case 0x4671: return 0x4671;
+    case 0x1474: case 0x4674: return 0x4674;
+    case 0x1475: case 0x4675: return 0x4675;
+    case 0x1476: case 0x4676: return 0x4676;
+    case 0x1477: case 0x4677: return 0x4677;
+    case 0x1478: case 0x4678: return 0x4678;
+    case 0x14A2: case 0x46A2: return 0x46A2;
+    case 0x14A4: case 0x46A4: return 0x46A4;
+    case 0x14A6: case 0x46A6: return 0x46A6;
+    case 0x14A9: case 0x46A9: return 0x46A9;
+    case 0x14AA: case 0x46AA: return 0x46AA;
+    case 0x1B01: case 0x4B01: return 0x4B01;
+    case 0x1B03: case 0x4B03: return 0x4B03;
+    case 0x1B04: case 0x4B04: return 0x4B04;
+    case 0x1B09: case 0x4B09: return 0x4B09;
+    case 0x1B0A: case 0x4B0A: return 0x4B0A;
+    case 0x1B0B: case 0x4B0B: return 0x4B0B;
     case 0x1B0C: case 0x4B0C: return 0x4B0C;
     case 0x1B0D: case 0x4B0D: return 0x4B0D;
-    case 0x1B14: case 0x4B14: return 0x4B14;
-    case 0x1B15: case 0x4B15: return 0x4B15;
     case 0x1B10: case 0x4B10: return 0x4B10;
     case 0x4B11: return 0x4B11;
+    case 0x1B12: case 0x4B12: return 0x4B12;
+    case 0x1B14: case 0x4B14: return 0x4B14;
+    case 0x1B15: case 0x4B15: return 0x4B15;
+    case 0x1B20: case 0x4B20: return 0x4B20;
     default: return 0;
     }
 }
@@ -615,7 +656,7 @@ int octans_proto_query_iface_cached(const proto_entry_t *e,
                                 const octans_hid_info_t *ifaces,
                                 size_t iface_count,
                                 uint32_t listen_ms,
-                                int debug_log, int16_t *atk_cache,
+                                int debug_log, int16_t *iface_cache,
                                 octans_proto_reading_t *out);
 int octans_atk_shared_receiver(const octans_hid_info_t *info, const proto_entry_t *entry);
 int16_t octans_atk_model_index(const uint8_t *data, size_t len, int nordic);

@@ -95,7 +95,7 @@ struct octans_engine {
     octans_config_t cfg;
     octans_hotplug_snapshot_t hotplug;
     octans_hid_info_t ifaces[OCTANS_MAX_HID_IFACES];
-    int16_t atk_model[OCTANS_MAX_HID_IFACES]; /* 0 untried, -1 unavailable */
+    int16_t iface_cache[OCTANS_MAX_HID_IFACES]; /* Per enumeration: ATK/BYKC model or Rose first query. */
     int8_t k98_pro[OCTANS_MAX_HID_IFACES]; /* 0 unknown, 1 confirmed, -1 no match */
     uint8_t keyboard_policy[OCTANS_MAX_HID_IFACES];
     char dead_fa09_groups[OCTANS_MAX_DEVICES][64];
@@ -1194,7 +1194,7 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
         if (eng->barracuda_receivers)
             for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) eng->barracuda_receivers[i].iface = NULL;
         int complete;
-        memset(eng->atk_model, 0, sizeof(eng->atk_model));
+        memset(eng->iface_cache, 0, sizeof(eng->iface_cache));
         memset(eng->k98_pro, 0, sizeof(eng->k98_pro));
         eng->iface_count = octans_hid_enumerate_checked(eng->ifaces, OCTANS_MAX_HID_IFACES, &complete);
         eng->incomplete = !complete;
@@ -1535,12 +1535,14 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
                                                       &slot->latest, &slot->puck_sample_ms, &r);
                 else ok = octans_proto_query_iface_ex(&g_protocols[p], info, eng->ifaces, eng->iface_count,
                                                        eng->cfg.passive_listen_ms, eng->cfg.debug_log, &r);
-            } else if ((g_protocols[p].variant == VAR_ATK_PHANTOM_8K ||
+            } else if (g_protocols[p].variant == VAR_INDEP_ROSE_FIRST_ANGEL ||
+                       g_protocols[p].variant == VAR_INDEP_INPHIC_BYKC ||
+                       ((g_protocols[p].variant == VAR_ATK_PHANTOM_8K ||
                         g_protocols[p].variant == VAR_ATK_COMPX_8K ||
                         octans_atk_shared_receiver(info, &g_protocols[p])) &&
-                       !(g_protocols[p].flags & PROTO_F_WIRED) && info->pid != 0x1155) {
+                       !(g_protocols[p].flags & PROTO_F_WIRED) && info->pid != 0x1155)) {
                 ok = octans_proto_query_iface_cached(&g_protocols[p], info, eng->ifaces, eng->iface_count,
-                        eng->cfg.passive_listen_ms, eng->cfg.debug_log, &eng->atk_model[i], &r);
+                        eng->cfg.passive_listen_ms, eng->cfg.debug_log, &eng->iface_cache[i], &r);
             } else if (is_rapoo_events) {
                 ok = poll_rapoo_events(eng, &g_protocols[p], info, &r);
             } else if (is_wob) {
@@ -1927,13 +1929,19 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
     if (enumerate && !eng->incomplete) {
         for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
             octans_device_slot_t *s = &eng->merge.slots[i];
-            if (!s->in_use || s->view.vid != 0x248Au || s->view.pid != 0xFF30u ||
-                s->view.conn != OCTANS_CONN_DONGLE_24G || !s->poll_group[0][0]) continue;
+            if (!s->in_use) continue;
+            /* #276: a removed USB cable cannot be a sleeping wired mouse.
+             * Only retire a missing path after a complete enumeration. */
+            int cable = s->view.vid == 0x369B && s->view.pid == 0x0043 &&
+                        s->view.conn == OCTANS_CONN_WIRED;
+            if (!cable && (s->view.vid != 0x248Au || s->view.pid != 0xFF30u ||
+                           s->view.conn != OCTANS_CONN_DONGLE_24G)) continue;
+            if (!s->poll_group[cable][0]) continue;
             size_t k = 0;
             for (; k < eng->iface_count; ++k) {
                 const octans_hid_info_t *h = &eng->ifaces[k];
                 if (h->vid == s->view.vid && h->pid == s->view.pid &&
-                    !strcmp(h->group_key, s->poll_group[0])) break;
+                    !strcmp(h->group_key, s->poll_group[cable])) break;
             }
             if (k == eng->iface_count) s->drop_when_missing = 1;
         }

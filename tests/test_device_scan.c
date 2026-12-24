@@ -9,6 +9,7 @@
 #include "../engine/device_history.h"
 #include "../engine/family_request.h"
 #include "../engine/broad_scan.h"
+#include "../engine/user_rules.h"
 #include "../engine/merge.h"
 #include "../engine/keyboard_activity.h"
 #include "../core/bluetooth.h"
@@ -72,7 +73,7 @@ static int qy_level, qy_queries;
 static int replay, opens, closes, identities, heartbeats, queues, packets, command;
 enum { K98_PRO, OTHER_MODEL, BAD_SUM, BAD_LENGTH, NO_REPLY };
 static int scenario;
-enum { ROSE_INTR_OK, ROSE_CONTROL_OK, ROSE_BOTH_FAIL, ROSE_SILENT };
+enum { ROSE_INTR_OK, ROSE_CONTROL_OK, ROSE_BOTH_FAIL, ROSE_SILENT, ROSE_PUSH };
 /* #245: real Puck MI02 frames. Only 43 reports contain the percentage. */
 static const uint8_t puck_data[][54] = {
     {0x42,0x4C,0x00,0x00,0x00,0x01,0x00,0x00,0x00,0x00,0x02,0x01,
@@ -98,9 +99,42 @@ static int shared_case, shared_writes, shared_wait;
 static int rose_writes, rose_controls, rose_reads;
 static uint8_t rose_query[64];
 static int cetra_mask, model_reads;
+static int identity_result, identity_reads, identity_k1;
+static int bykc_reads, bykc_drop, vendor_writes, vendor_silent;
+
+int __wrap_octans_hid_get_feature(octans_hid_dev_t *dev, uint8_t id, uint8_t *b, size_t n) {
+    if (!identity_result) return -1;
+    CHECK(!dev->can_write && id == 6 && n == 8);
+    ++identity_reads;
+    memset(b, 0, n);
+    b[0] = 6;
+    b[2] = 2;
+    if (identity_k1) {
+        memcpy(b,(uint8_t[]){6,0,2,0,0xE2,0,0x91,0x4F},8);
+        return 8;
+    }
+    return identity_result;
+}
+
+int __wrap_octans_hid_write_output(octans_hid_dev_t *dev, const uint8_t *b, size_t n) {
+    if (devices[0].pid==0xD019) {
+        CHECK(dev->can_write && n==17 && b[0]==8 && b[1]==4);
+        command=b[1];
+        return 0;
+    }
+    CHECK(dev->can_write && devices[0].vid == 0x32C2 && n == 16 && b[0] == 14);
+    command = b[1];
+    CHECK(command == 0x20 || command == 0x61);
+    if (command == 0x61) ++bykc_reads;
+    return 0;
+}
 
 int __wrap_octans_hid_open(const wchar_t *path, int wr, int rd, octans_hid_dev_t *dev) {
     memset(dev, 0, sizeof(*dev));
+    if (identity_result && !wcscmp(path,L"hid#dev#one&0002#x")) {
+        CHECK(!wr && !rd);
+        return 0;
+    }
     if (!replay || (!wr && !rd)) return -1; /* No standard battery feature in this fixture. */
     size_t i = 0;
     while (i < present && wcscmp(path, devices[i].path)) ++i;
@@ -113,7 +147,8 @@ int __wrap_octans_hid_open(const wchar_t *path, int wr, int rd, octans_hid_dev_t
         ++opens;
         return 0;
     }
-    CHECK(wr && rd && (!wcscmp(path, L"vendor") || !wcscmp(path, L"k98") || !wcscmp(path, L"dw3") || !wcscmp(path, L"rose") || !wcscmp(path, L"shared")));
+    CHECK(wr && rd && (!wcscmp(path, L"vendor") || !wcscmp(path, L"k98") || !wcscmp(path, L"dw3") || !wcscmp(path, L"rose") ||
+          !wcscmp(path,L"hid#dev&mi_01&col01#x") || !wcscmp(path, L"shared")));
     *dev = (octans_hid_dev_t){.can_read=1, .can_write=1, .input_len=devices[i].input_len,
                               .output_len=devices[i].output_len};
     ++opens;
@@ -130,6 +165,18 @@ void __wrap_octans_hid_close(octans_hid_dev_t *dev) {
 void __wrap_octans_hid_drain(octans_hid_dev_t *dev, int count) { (void)dev; (void)count; }
 
 int __wrap_octans_hid_write_output_intr(octans_hid_dev_t *dev, const uint8_t *b, size_t len) {
+    if (devices[0].vid==0x391D || devices[0].vid==0x369B) {
+        CHECK(len==64 && b[0]==0xA0);
+        if (devices[0].vid==0x391D) {
+            CHECK(b[1]==2 && (b[2]==0x25 || b[2]==0xB4));
+            command=b[2];
+        } else {
+            CHECK(b[1]==0x50);
+            command=b[1];
+        }
+        ++vendor_writes;
+        return 0;
+    }
     if (devices[0].pid == 0x1CAC) {
         CHECK(len==64 && b[0]==0xCC && b[1]==0x12 && (b[2]==0x12 || b[2]==0x11));
         command=b[2];
@@ -197,6 +244,22 @@ int __wrap_octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_
 }
 
 int __wrap_octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *b, size_t cap, uint32_t ms) {
+    if (devices[0].vid==0x391D || devices[0].vid==0x369B) {
+        CHECK(cap>=64);
+        if (vendor_silent) return 0;
+        const uint8_t cable[64]={0xA1,0x50,2,3,13,2,4,0x25,0xBC,0x44,3,3,2,6,4,1,0,0x37};
+        const uint8_t falcon[64]={0xA1,2,command,command==0x25 ? 95 : 1};
+        memcpy(b,devices[0].vid==0x369B ? cable : falcon,64);
+        return 64;
+    }
+    if (devices[0].vid == 0x32C2) {
+        CHECK(cap >= 32);
+        if (command == 0x61 && bykc_drop) return 0;
+        const uint8_t power[32] = {14,32,0,19,0,7,26,0,50,138};
+        const uint8_t model[32] = {14,97,[15]=0x71,3,0x72};
+        memcpy(b, command == 0x61 ? model : power, 32);
+        return 32;
+    }
     if (devices[0].pid == 0x1CAC) {
         CHECK(cap>=64);
         if (command==0x11 && cetra_mask<0) return 0;
@@ -207,7 +270,7 @@ int __wrap_octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *b, size_t cap, 
         b[7]=99;
         return 64;
     }
-    if (devices[0].pid == 0x11D9) {
+    if (devices[0].pid == 0x11D9 || devices[0].pid == 0xD019) {
         CHECK(cap>=17 && (command==4 || (command==0x10 && ms==45)));
         memset(b,0,17);
         b[0]=8; b[1]=command;
@@ -277,6 +340,19 @@ int __wrap_octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *b, size_t cap, 
         if (!rose_writes) return 0;
         ++rose_reads;
         if (scenario == ROSE_SILENT) return 0;
+        if (scenario == ROSE_PUSH) {
+            /* #273: the original scan ended before this 80% status. */
+            CHECK(ms == (rose_writes == 1 ? 200u : 60u));
+            if (rose_reads != 5) return 0;
+            const uint8_t delayed[64] = {
+                0xDD,0x00,0x04,0x0D,0x05,0x01,0x02,0x04,0x0C,0x00,0x00,0x50,0x02,0x2A,0x04,0x02,
+                0x0E,0x00,0x02,0x32,0x00,0x15,0x01,0x01,0x03,0x02,0x00,0x03,0x00,0x04,0x00,0x05,
+                0x00,0x11,0x02,0x12,0x00,0x13,0x00,0x14,0x00,0x15,0x00,0x02,0x07,0x00,0x02,0x2F,
+                0x00,0x04,0x3F,0x03,0x00,0x05,0x02,0x2E,0x03,0x2E,0xAA,0x00,0x00,0x00,0x00,0x00,
+            };
+            memcpy(b, delayed, sizeof(delayed));
+            return 64;
+        }
         /* Reject a stale sequence before the synthetic matching battery reply. */
         const uint8_t frame[64] = {0xDD, (uint8_t)(rose_query[1] + (rose_reads == 1)),
                                    4, 0x0C, 80, 75, 90, 0, 0xAA};
@@ -1110,6 +1186,51 @@ static void test_vendor_identity(void) {
     replay=0;
 }
 
+static void test_cx_missing_identity(void) {
+    octans_hid_info_t h[3] = {
+        {.vid=0x3554,.pid=0xFA09,.interface_num=1,.usage_page=0xFF02,.usage=2,
+         .input_len=20,.output_len=20,.group_key="same",.path=L"hid#dev#one&0001#x",
+         .manufacturer=L"CX",.product=L"2.4G Wireless Receiver"},
+        {.vid=0x3554,.pid=0xFA09,.interface_num=1,.usage_page=0xFF04,.usage=2,
+         .feature_len=8,.group_key="same",.path=L"hid#dev#one&0002#x"}
+    };
+    h[2]=h[0];
+    wcscpy(h[2].path,L"hid#dev#two&0001#x");
+    wcscpy(h[2].manufacturer,L"Compx");
+    uint8_t policy[3];
+    octans_proto_classify_fa09(h,1,policy);
+    CHECK(policy[0] == FA09_K98);
+    const int replies[] = {-1, 7, 8};
+    for (int i=0; i<3; ++i) {
+        identity_result = replies[i];
+        octans_proto_classify_fa09(h,3,policy);
+        CHECK(policy[0] == FA09_K98 && policy[1] == FA09_SKIP && policy[2] == FA09_DEFAULT);
+    }
+    CHECK(identity_reads == 3);
+    h[0].version = 0x0102;
+    identity_result = 8;
+    identity_k1 = 1;
+    octans_proto_classify_fa09(h,3,policy);
+    CHECK(policy[0] == FA09_DEFAULT && policy[2] == FA09_DEFAULT);
+    h[0].version = 0;
+    octans_proto_classify_fa09(h,3,policy);
+    CHECK(policy[0] == FA09_K98 && policy[2] == FA09_DEFAULT);
+    identity_result = identity_k1 = 0;
+    devices[0]=h[0];
+    wcscpy(h[0].path,L"bad");
+    octans_proto_classify_fa09(h,3,policy);
+    CHECK(policy[0] == FA09_K98 && policy[1] == FA09_SKIP && policy[2] == FA09_DEFAULT);
+    present=replay=1;
+    packets=opens=closes=0;
+    octans_engine_t *eng=octans_engine_create(NULL);
+    CHECK(!octans_engine_poll(eng,1));
+    CHECK(!octans_engine_poll_background(eng,1));
+    CHECK(!octans_engine_poll(eng,1));
+    octans_engine_destroy(eng);
+    CHECK(opens && opens==closes);
+    replay=0;
+}
+
 static void test_gt98(void) {
     octans_hid_info_t h[3] = {
         {.vid=0x3554,.pid=0xFA09,.interface_num=1,.usage_page=0xFF02,.usage=2,
@@ -1175,6 +1296,111 @@ static void test_gt98(void) {
     replay=0;
 }
 
+/* Make just this slot due. A forced scan would discard the enumeration cache. */
+static void poll_due(octans_engine_t *eng, const wchar_t *ini, const char *id) {
+    wchar_t key[128];
+    CHECK(MultiByteToWideChar(CP_UTF8,0,id,-1,key,128));
+    CHECK(WritePrivateProfileStringW(L"DevicePoll",key,L"30",ini));
+    octans_engine_reload_intervals(eng,1);
+    CHECK(!octans_engine_poll_background(eng,0));
+    CHECK(WritePrivateProfileStringW(L"DevicePoll",key,NULL,ini));
+    octans_engine_reload_intervals(eng,1);
+}
+
+static void test_rule_template(void) {
+    devices[0]=(octans_hid_info_t){.vid=0x35BB,.pid=0xD019,.interface_num=1,
+        .usage_page=0xFF02,.usage=2,.input_len=17,.output_len=17,.path=L"vendor",.group_key="template"};
+    present=replay=1;
+    opens=closes=0;
+    octans_user_rule_t rule={.template_variant=VAR_COMPX_A_OUTPUT,.kind=OCTANS_DEV_MOUSE,
+        .conn=OCTANS_CONN_DONGLE_24G};
+    octans_proto_reading_t reading;
+    CHECK(octans_user_rule_query_iface(&rule,devices,10,&reading,NULL,0,NULL)==1);
+    CHECK(reading.valid && reading.battery_percent==68 && opens==1 && closes==1);
+    devices[0].is_system_exclusive=1;
+    CHECK(!octans_user_rule_query_iface(&rule,devices,10,&reading,NULL,0,NULL) && opens==1);
+    devices[0]=(octans_hid_info_t){.vid=0x24AE,.pid=0x14A9,.usage_page=0xFF00,.usage=14,
+        .input_len=33,.output_len=33,.path=L"vendor"};
+    rule=(octans_user_rule_t){.vid=0x24AE,.pid=0x14A9,.interface_num=-1,.tx=TX_OUTPUT_INTR};
+    CHECK(!octans_user_rule_matches_iface(&rule,devices));
+    CHECK(!octans_user_rule_query_iface(&rule,devices,10,&reading,NULL,0,NULL) && opens==1);
+    rule.tx=TX_LISTEN;
+    CHECK(!octans_user_rule_matches_iface(&rule,devices));
+    devices[0].usage=2;
+    devices[0].input_len=devices[0].output_len=19;
+    CHECK(octans_user_rule_matches_iface(&rule,devices));
+    rule.tx=TX_OUTPUT_INTR;
+    CHECK(!octans_user_rule_query_iface(&rule,devices,10,&reading,NULL,0,NULL) && opens==1);
+    replay=0;
+}
+
+static void test_vendor_routes(void) {
+    devices[0]=(octans_hid_info_t){.vid=0x391D,.pid=0x1A2A,.interface_num=1,
+        .usage_page=0xFFA0,.usage=2,.input_len=64,.output_len=64,
+        .path=L"hid#dev&mi_01&col01#x",.group_key="falcon"};
+    present=replay=vendor_silent=1;
+    opens=closes=vendor_writes=0;
+    octans_engine_t *eng=octans_engine_create(NULL);
+    octans_device_view_t v;
+    CHECK(!octans_engine_poll(eng,1) && vendor_writes==1);
+    CHECK(!octans_engine_get_devices(eng,&v,1));
+    vendor_silent=0;
+    CHECK(!octans_engine_poll(eng,1) && vendor_writes==3);
+    CHECK(octans_engine_get_devices(eng,&v,1)==1 && v.battery_percent==95 &&
+          v.power_state==OCTANS_PWR_CHARGING);
+    devices[0].interface_num=4;
+    CHECK(!octans_engine_poll(eng,1) && vendor_writes==3);
+    octans_engine_destroy(eng);
+
+    devices[0]=(octans_hid_info_t){.vid=0x369B,.pid=0x0043,.interface_num=-1,
+        .usage_page=0xFFA0,.usage=2,.input_len=64,.output_len=64,.path=L"vendor",.group_key="wire"};
+    eng=octans_engine_create(NULL);
+    CHECK(!octans_engine_poll(eng,1) && vendor_writes==4);
+    CHECK(octans_engine_get_devices(eng,&v,1)==1 && v.conn==OCTANS_CONN_WIRED &&
+          v.power_state==OCTANS_PWR_CHARGING);
+    present=0;
+    CHECK(!octans_engine_poll(eng,1) && vendor_writes==4);
+    CHECK(!octans_engine_get_devices(eng,&v,1));
+    octans_engine_destroy(eng);
+    CHECK(opens==closes);
+    replay=0;
+}
+
+static void test_bykc_cache(const wchar_t *ini) {
+    devices[0]=(octans_hid_info_t){.vid=0x32C2,.pid=0x27,.interface_num=2,
+        .usage_page=0xFF0F,.usage=1,.input_len=32,.output_len=16,.path=L"vendor",
+        .manufacturer=L"HS6219",.product=L"2.4G Wireless Receiver",.group_key="bykc"};
+    present=replay=bykc_drop=1;
+    opens=closes=bykc_reads=0;
+    octans_engine_t *eng=octans_engine_create(NULL);
+    octans_device_view_t v;
+    CHECK(!octans_engine_poll(eng,1) && bykc_reads==1);
+    CHECK(octans_engine_get_devices(eng,&v,1)==1 && v.battery_percent==50 &&
+          !wcscmp(v.name,L"BYKC Wireless Receiver"));
+    octans_device_view_t first=v;
+    bykc_drop=0;
+    poll_due(eng,ini,v.id);
+    CHECK(bykc_reads==2);
+    CHECK(octans_engine_get_devices(eng,&v,1)==1 && !wcscmp(v.name,L"Inphic IN7 Pro") &&
+          !strcmp(first.id,v.id));
+    bykc_drop=1;
+    poll_due(eng,ini,v.id);
+    CHECK(bykc_reads==2);
+    CHECK(octans_engine_get_devices(eng,&v,1)==1 && !wcscmp(v.name,L"Inphic IN7 Pro") &&
+          !wcscmp(v.brand,L"Inphic"));
+    CHECK(!octans_engine_poll(eng,1) && bykc_reads==3);
+    CHECK(octans_engine_get_devices(eng,&v,1)==1 && !wcscmp(v.name,L"Inphic IN7 Pro") &&
+          !wcscmp(v.brand,L"Inphic"));
+    octans_engine_destroy(eng);
+    wcscpy(devices[0].manufacturer,L"OM6239");
+    eng=octans_engine_create(NULL);
+    CHECK(!octans_engine_poll(eng,1) && bykc_reads==3);
+    CHECK(octans_engine_get_devices(eng,&v,1)==1 && !wcscmp(v.name,L"Fenglingdu A7S (2.4G)"));
+    octans_engine_destroy(eng);
+    CHECK(opens==closes);
+    replay=bykc_drop=0;
+}
+
 static void test_rose_output(const wchar_t *ini) {
     /* #120, 38FF:0001. Same descriptor as the user's 68 s capture. */
     present = 1;
@@ -1182,7 +1408,7 @@ static void test_rose_output(const wchar_t *ini) {
     devices[0] = (octans_hid_info_t){.vid=0x38FF,.pid=1,.interface_num=3,
         .usage_page=0xFF66,.usage=1,.input_len=64,.output_len=64,.path=L"rose",
         .group_key="rose",.product=L"ROSE FIRST ANGEL"};
-    for (scenario = ROSE_INTR_OK; scenario <= ROSE_SILENT; ++scenario) {
+    for (scenario = ROSE_INTR_OK; scenario <= ROSE_PUSH; ++scenario) {
         rose_writes = rose_controls = rose_reads = opens = closes = 0;
         octans_engine_t *eng = octans_engine_create(NULL);
         CHECK(!octans_engine_poll(eng, 1));
@@ -1239,6 +1465,11 @@ static void test_rose_output(const wchar_t *ini) {
             merge_time=0;
             present=1;
             CHECK(WritePrivateProfileStringW(L"DeviceQuery",NULL,NULL,ini));
+        } else if (scenario == ROSE_PUSH) {
+            CHECK(rose_reads == 5 && octans_engine_get_devices(eng,&v,1) == 1);
+            CHECK(v.kind == OCTANS_DEV_HEADSET && v.battery_percent == 80 && !v.battery_parts);
+            poll_due(eng,ini,v.id);
+            CHECK(rose_writes == 2 && rose_reads == 11);
         } else {
             CHECK(!octans_engine_get_devices(eng, &v, 1));
             CHECK(rose_reads == (scenario == ROSE_SILENT ? 6 : 0));
@@ -1354,7 +1585,13 @@ int main(void) {
     test_qingyu_idle();
     test_puck_activity();
     test_windows_battery();
+    test_rule_template();
+    test_vendor_routes();
+    test_bykc_cache(ini);
     test_rose_output(ini);
+    check_delayed_status(0x1411,ini);
+    check_delayed_status(0x14A9,ini);
+    check_delayed_status(0x1421,ini);
     check_delayed_status(0x1412,ini);
     check_delayed_status(0x146D,ini);
     check_delayed_status(0x14A5,ini);
@@ -1365,6 +1602,7 @@ int main(void) {
     check_delayed_status(0x1B06,ini);
     test_shared_receivers();
     test_vendor_identity();
+    test_cx_missing_identity();
     test_gt98();
     octans_hid_set_stop_event(NULL);
     CloseHandle(stop);
