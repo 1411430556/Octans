@@ -43,6 +43,7 @@ typedef struct octans_user_rule {
 
     octans_device_kind_t kind;
     octans_conn_kind_t conn;
+    int has_conn;
     int is_auto;
 
     /* Mode A: Built-in protocol template (VAR_NONE if Mode B) */

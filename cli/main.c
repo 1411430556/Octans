@@ -259,7 +259,8 @@ static int run_test_rule(const char *path_u8) {
         int ok_this = 0;
         int saw_raw = 0;
         for (size_t i = 0; i < n; ++i) {
-            if (policy[i] == FA09_SKIP || octans_proto_no_power_group(&ifaces[i], ifaces, n) ||
+            if (policy[i] == FA09_SKIP || octans_fa09_passive(policy[i]) ||
+                octans_proto_no_power_group(&ifaces[i], ifaces, n) ||
                 octans_proto_rainy75_guard(&ifaces[i], ifaces, n) ||
                 !octans_user_rule_matches_iface(&rules[u], &ifaces[i])) continue;
             matched = 1;

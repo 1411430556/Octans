@@ -200,6 +200,7 @@ static void apply_rule_kv(octans_user_rule_t *r, const wchar_t *wkey, const wcha
         r->kind = parse_kind_str(val);
     } else if (_stricmp(key, "conn") == 0) {
         r->conn = parse_conn_str(val);
+        r->has_conn = 1;
     } else if (_stricmp(key, "auto") == 0) {
         r->is_auto = (atoi(val) != 0);
     } else if (_stricmp(key, "proto") == 0 || _stricmp(key, "template") == 0) {
@@ -396,15 +397,27 @@ size_t octans_user_rules_load_file(const wchar_t *ini_path,
     return n;
 }
 
+/* Manual, learned and CLI rules must not reopen a firmware collection
+ * or actively probe a receiver reserved for passive Report 07. */
+static int rule_transport_safe(const octans_user_rule_t *r, const octans_hid_info_t *info) {
+    if (info->vid != 0x24AE || (!octans_rapoo_v2_push(info->vid,info->pid) &&
+                               !octans_rapoo_vt3(info->pid))) return 1;
+    return !info->is_bluetooth && info->usage_page == 0xFF00 && info->usage == 2 &&
+           info->input_len > 0 && info->input_len <= 128 &&
+           (r->template_variant == VAR_RAPOO_MOUSE_R7 ||
+            (r->template_variant == VAR_NONE && r->tx == TX_LISTEN));
+}
+
 int octans_user_rule_matches_iface(const octans_user_rule_t *r,
                                    const octans_hid_info_t *info) {
     if (!r || !info) return 0;
+    if (r->has_conn && (r->conn == OCTANS_CONN_BLUETOOTH) != !!info->is_bluetooth) return 0;
     if (r->vid != 0xFFFFu && info->vid != r->vid) return 0;
     if (r->pid != 0xFFFFu && info->pid != r->pid) return 0;
     if (r->usage_page != 0u && info->usage_page != r->usage_page) return 0;
     if (r->usage != 0u && info->usage != r->usage) return 0;
     if (r->interface_num >= 0 && info->interface_num != r->interface_num) return 0;
-    return 1;
+    return rule_transport_safe(r,info);
 }
 
 int octans_user_rule_build_req(const octans_user_rule_t *r,
@@ -554,16 +567,17 @@ int octans_user_rule_query_iface(const octans_user_rule_t *r,
                                  uint8_t *raw_reply_out,
                                  size_t raw_reply_cap,
                                  size_t *raw_reply_len) {
-    if (!r || !info || !out) return 0;
+    if (!r || !info || !out || info->is_system_exclusive || info->open_error ||
+        !rule_transport_safe(r,info)) return 0;
     if (raw_reply_len) *raw_reply_len = 0;
 
     if (r->template_variant != VAR_NONE) {
         proto_entry_t pe;
         if (!find_template_entry(r->template_variant, &pe)) return 0;
-        pe.vid = info->vid;
-        pe.pid = info->pid;
-        pe.usage_page = info->usage_page;
-        pe.usage = info->usage;
+        pe.vid = OCTANS_ENC16(info->vid, 1u);
+        pe.pid = OCTANS_ENC16(info->pid, 2u);
+        pe.usage_page = OCTANS_ENC16(info->usage_page, 3u);
+        pe.usage = OCTANS_ENC16(info->usage, 4u);
         pe.interface_num = (int16_t)info->interface_num;
         pe.kind = r->kind;
         pe.conn = r->conn;
@@ -584,7 +598,6 @@ int octans_user_rule_query_iface(const octans_user_rule_t *r,
         return res;
     }
 
-    if (info->is_system_exclusive) return 0;
     init_reading_from_rule(r, info, out);
 
     int want_write = (r->tx != TX_LISTEN && r->tx != TX_FEATURE && r->req_hex_len > 0) ? 1 : 0;
@@ -607,6 +620,7 @@ int octans_user_rule_query_iface(const octans_user_rule_t *r,
         while (GetTickCount64() < deadline) {
             uint64_t rem = deadline - GetTickCount64();
             int n = octans_hid_read_input(&dev, resp, sizeof(resp), (uint32_t)(rem > 80u ? 80u : rem));
+            if (n < 0) break;
             if (n > 0) {
                 if (raw_reply_out && raw_reply_len && *raw_reply_len == 0) {
                     size_t cp = (size_t)n < raw_reply_cap ? (size_t)n : raw_reply_cap;
