@@ -4378,6 +4378,22 @@ static void test_tier2_70plus_brands(void) {
 static void test_v1210_bt_live_and_kind(void) {
     const wchar_t *classic_mouse = L"BTHENUM\\DEV_112233AABBCC\\7&2&0";
     ASSERT_TRUE(octans_bt_mouse_property(classic_mouse,"112233aabbcc",72));
+    const wchar_t *hid_service = L"BTHENUM\\{00001124-0000-1000-8000-00805F9B34FB}\\7&2&112233AABBCC_C00000000";
+    ASSERT_TRUE(octans_bt_mouse_property(hid_service, "112233aabbcc", 72));
+    ASSERT_TRUE(octans_bt_mouse_property(
+        L"BTHENUM\\{00001124-0000-1000-8000-00805F9B34FB}_VID&00010001_PID&0002\\7&2&112233AABBCC_C00000000",
+        "112233aabbcc", 72));
+    ASSERT_TRUE(!octans_bt_mouse_property(
+        L"BTHENUM\\{00001124-0000-1000-8000-00805F9B34FB}OTHER\\7&2&112233AABBCC_C00000000",
+        "112233aabbcc", 72));
+    ASSERT_TRUE(!octans_bt_mouse_property(hid_service, "112233aabbcd", 72));
+    ASSERT_TRUE(!octans_bt_mouse_property(L"BTHENUM\\{0000111E-0000-1000-8000-00805F9B34FB}\\7&2&112233AABBCC_C00000000", "112233aabbcc", 72));
+    octans_bt_evidence_t status = {.winrt=-1, .classic=-1, .pnp=1, .raw=72, .system_fallback=1};
+    ASSERT_TRUE(!octans_bt_evidence_live(&status));
+    status.classic = 1;
+    ASSERT_TRUE(octans_bt_evidence_live(&status));
+    status.raw = 255;
+    ASSERT_TRUE(!octans_bt_evidence_live(&status));
     ASSERT_TRUE(!octans_bt_mouse_property(classic_mouse,"112233aabbcd",72));
     ASSERT_TRUE(!octans_bt_mouse_property(classic_mouse,"112233aabbcc",0));
     ASSERT_TRUE(!octans_bt_mouse_property(classic_mouse,"112233aabbcc",255));
@@ -4721,14 +4737,54 @@ static void test_v1213_valkyrie_eweadn_rapoo(void) {
     octans_hid_info_t se = {.vid = 0xA8A5u, .pid = 0x2255u, .usage_page = 0xFF01u, .usage = 0x0010u};
     wcscpy(se.product, L"EWEADN X23SE");
     ASSERT_EQ_INT(1, octans_proto_skip_generic_iface(&se));
-    /* #147: all three polls returned this same frame, including after power-off.
-     * The ED notification belongs to link state, not charge or battery. */
-    const uint8_t se_live[64] = {0xF0,0x30,0xA5,0x95,0x2E,1,1,1,100,0};
+    /* #147: 关机后仍逐字节重复的固定帧不是可信电量，必须显示未知并保留旧采样时间。 */
+    uint8_t se_live[64] = {0xF0,0x30,0xA5,0x95,0x2E,1,1,1,100,0};
     const uint8_t se_off[64] = {0xF0,0xED,0,5,3,0,0,0,1,1};
     octans_reading_init(&r);
     ASSERT_TRUE(octans_proto_parse_eweadn_x23se(se_live, sizeof(se_live), 1, &r));
+    ASSERT_EQ_INT(-1, r.battery_percent);
+    ASSERT_EQ_INT(1, r.cached_reading);
+    ASSERT_EQ_INT(OCTANS_PWR_UNKNOWN, r.power_state);
+    strcpy(r.stable_id, "x23se-test");
+    r.kind = OCTANS_DEV_MOUSE;
+    octans_merge_state_t se_merge;
+    octans_merge_init(&se_merge);
+    /* 只有尾字节不同的真实满电仍可显示，并建立有效采样时间。 */
+    se_live[63] = 1;
+    octans_reading_init(&r);
+    ASSERT_TRUE(octans_proto_parse_eweadn_x23se(se_live, sizeof(se_live), 1, &r));
+    strcpy(r.stable_id, "x23se-test");
+    r.kind = OCTANS_DEV_MOUSE;
     ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(0, r.cached_reading);
     ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+    octans_merge_apply(&se_merge, &r, 1, 1000ULL);
+    octans_device_view_t se_view;
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&se_merge, &se_view, 1));
+    ASSERT_EQ_INT(1000, (int)se_view.updated_ms);
+    /* 固定假满电只能显示未知，不能刷新真实采样时间或触发低电量。 */
+    se_live[63] = 0;
+    octans_reading_init(&r);
+    ASSERT_TRUE(octans_proto_parse_eweadn_x23se(se_live, sizeof(se_live), 1, &r));
+    strcpy(r.stable_id, "x23se-test");
+    r.kind = OCTANS_DEV_MOUSE;
+    octans_merge_apply(&se_merge, &r, 1, 2000ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&se_merge, &se_view, 1));
+    ASSERT_EQ_INT(1000, (int)se_view.updated_ms);
+    ASSERT_EQ_INT(-1, se_view.battery_percent);
+    ASSERT_TRUE(se_view.cached_reading);
+    ASSERT_TRUE(!se_view.is_low_battery);
+    /* 恢复正常报文后重新显示电量并刷新采样时间。 */
+    se_live[63] = 1;
+    octans_reading_init(&r);
+    ASSERT_TRUE(octans_proto_parse_eweadn_x23se(se_live, sizeof(se_live), 1, &r));
+    strcpy(r.stable_id, "x23se-test");
+    r.kind = OCTANS_DEV_MOUSE;
+    octans_merge_apply(&se_merge, &r, 1, 3000ULL);
+    ASSERT_EQ_INT(1, (int)octans_merge_export(&se_merge, &se_view, 1));
+    ASSERT_EQ_INT(100, se_view.battery_percent);
+    ASSERT_EQ_INT(3000, (int)se_view.updated_ms);
+    ASSERT_TRUE(!se_view.cached_reading);
     ASSERT_TRUE(!octans_proto_parse_eweadn_x23se(se_off, sizeof(se_off), 1, &r));
     wcscpy(se.product, L"EWEADN X23 Pro");
     ASSERT_EQ_INT(0, octans_proto_skip_generic_iface(&se));

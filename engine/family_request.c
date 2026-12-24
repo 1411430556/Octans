@@ -5286,6 +5286,17 @@ int octans_proto_parse_eweadn_x23se(const uint8_t *buf, size_t len, int scheme_c
     uint8_t level = buf[cmd + 7u];
     uint8_t charging = buf[cmd + 8u];
     if (level > 100u || charging == 0xFFu) return 0;
+    /* #147：该完整报文在鼠标关机后仍由接收器返回，属于不可信的固定满电。
+     * 标记为未知且不刷新采样时间；恢复正常报文后重新显示电量。 */
+    static const uint8_t ambiguous_full[64] = {0xF0,0x30,0xA5,0x95,0x2E,1,1,1,100,0};
+    int unverified = scheme_c == 1 && !memcmp(buf, ambiguous_full, sizeof(ambiguous_full));
+    out->cached_reading = (uint8_t)unverified;
+    if (unverified) {
+        out->battery_percent = -1;
+        out->power_state = OCTANS_PWR_UNKNOWN;
+        out->valid = 1;
+        return 1;
+    }
     out->battery_percent = (int8_t)level;
     out->power_state = charging ? OCTANS_PWR_CHARGING : OCTANS_PWR_DISCHARGING;
     out->valid = 1;
@@ -7715,8 +7726,10 @@ void octans_proto_classify_fa09(const octans_hid_info_t *ifaces, size_t count, u
 
         const wchar_t *instance;
         size_t instance_len = usb_hid_instance_prefix(control->path, &instance);
-        if (!instance_len) continue;
-        for (size_t j = 0; j < count; ++j) {
+        /* #269: classify CX conservatively even when the identity collection
+         * was absent, truncated, or did not return a known fingerprint. */
+        int action = octans_proto_is_cx_fa09_receiver(control) ? FA09_K98 : FA09_DEFAULT;
+        for (size_t j = 0; instance_len && j < count; ++j) {
             const octans_hid_info_t *feature_iface = &ifaces[j];
             if (feature_iface->usage_page != 0xFF04u || feature_iface->usage != 0x0002u ||
                 feature_iface->feature_len != 8u || feature_iface->input_len || feature_iface->output_len ||
@@ -7730,15 +7743,36 @@ void octans_proto_classify_fa09(const octans_hid_info_t *ifaces, size_t count, u
                 n = octans_hid_get_feature(&dev, 0x06u, feature, sizeof(feature));
                 octans_hid_close(&dev);
             }
-            int action = n == (int)sizeof(feature) && feature[0] == 6
-                       ? octans_proto_fa09_policy(control, feature, sizeof(feature))
-                       : (octans_proto_is_cx_fa09_receiver(control) ? FA09_K98 : FA09_DEFAULT);
-            if (action == FA09_DEFAULT) continue;
-            for (size_t k = 0; k < count; ++k) {
-                if (is_fa09_receiver_collection(&ifaces[k], instance, instance_len))
-                    policy[k] = k == i ? (uint8_t)action : FA09_SKIP;
+            if (n != (int)sizeof(feature) || feature[0] != 6) continue;
+            /* #266: a different CX rev0102 returned valid 13 4A results on
+             * the existing active route. Preserve only that exact identity. */
+            static const uint8_t cx_active[8] = {6,0,2,0,0xE2,0,0x91,0x4F};
+            if (control->version == 0x0102 && action == FA09_K98 &&
+                !memcmp(feature, cx_active, sizeof(feature))) {
+                action = FA09_DEFAULT;
+                continue;
             }
-            break;
+            int known = octans_proto_fa09_policy(control, feature, sizeof(feature));
+            if (known != FA09_DEFAULT) {
+                action = known;
+                break;
+            }
+        }
+        if (action == FA09_DEFAULT) continue;
+        for (size_t k = 0; k < count; ++k) {
+            const octans_hid_info_t *other = &ifaces[k];
+            if (policy[k] || !is_fa09_receiver_interface(other)) continue;
+            /* A malformed path does not make all FA09 devices siblings. */
+            const wchar_t *other_instance;
+            if (k != i) {
+                if (instance_len && usb_hid_instance_prefix(other->path, &other_instance)) {
+                    if (!is_fa09_receiver_collection(other, instance, instance_len)) continue;
+                } else if (!control->group_key[0] || strcmp(control->group_key, other->group_key) ||
+                           (other->manufacturer[0] && _wcsicmp(other->manufacturer, control->manufacturer))) {
+                    continue;
+                }
+            }
+            policy[k] = k == i ? (uint8_t)action : FA09_SKIP;
         }
     }
 }

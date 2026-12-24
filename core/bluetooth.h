@@ -65,7 +65,9 @@ typedef struct octans_bt_evidence {
     int winrt, classic, pnp, raw;
     uint32_t container;
     int ble_root, classic_root;
+    int system_fallback;
 } octans_bt_evidence_t;
+int octans_bt_evidence_live(const octans_bt_evidence_t *evidence);
 /* Verify one diagnostic candidate without repeating the system-wide PnP passes. */
 void octans_bt_verify_candidate(octans_bt_battery_t *item, octans_bt_evidence_t *evidence);
 /* With evidence, NULL target lists metadata only. Never start a lookup for unrelated peers. */
