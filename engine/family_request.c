@@ -6829,6 +6829,35 @@ static int lunafury_pid(uint16_t pid) {
     return pid == 0x0084u || pid == 0x0054u || pid == 0x0033u || pid == 0x0032u;
 }
 
+static int is_lingbao_m9_pid(uint16_t vid, uint16_t pid) {
+    return (vid == 0x379Au && (pid == 0x0CF0u || pid == 0x0CEFu)) ||
+           (vid == 0x248Au && (pid == 0x5B4Au || pid == 0x5B49u));
+}
+
+int octans_proto_is_lingbao_m9(const octans_hid_info_t *info) {
+    if (!info || info->is_bluetooth || info->is_system_exclusive || info->open_error) return 0;
+    if (is_lingbao_m9_pid(info->vid, info->pid)) return 1;
+    return info->vid == 0x093Au && (info->pid == 0x522Cu || info->pid == 0x622Cu) &&
+           wstr_contains_ascii_nocase(info->product, "LINGBAO");
+}
+
+int octans_proto_is_sc900_passive_iface(const octans_hid_info_t *info) {
+    if (!info || info->is_bluetooth || info->is_system_exclusive || info->input_len != 33u) return 0;
+    if (info->vid == 0x093Au && (info->pid == 0x522Cu || info->pid == 0x622Cu) &&
+        (info->usage_page == 0xFF05u || info->usage_page == 0xFF00u)) return 1;
+    return is_lingbao_m9_pid(info->vid, info->pid) && !info->open_error &&
+           info->usage_page == 0xFF05u && (info->usage == 1u || info->usage == 4u);
+}
+
+static int is_langtu_t87_model(const octans_hid_info_t *info) {
+    if (!info || info->vid != 0x0C45u) return 0;
+    if ((info->pid == 0xFEFEu || info->pid == 0x8006u) &&
+        wstr_contains_ascii_nocase(info->product, "Langtu T87")) return 1;
+    if ((info->pid == 0xFEFCu || info->pid == 0x80A1u) &&
+        wstr_contains_ascii_nocase(info->product, "T87Ultra")) return 1;
+    return 0;
+}
+
 int octans_proto_skip_generic(uint16_t vid, uint16_t pid) {
     /* #216: ZHOU without output 55 has no alternative battery query.
      * #203: G435 0ACB has an audio/firmware interface, not the 0ADF path. */
@@ -6850,6 +6879,7 @@ int octans_proto_skip_generic(uint16_t vid, uint16_t pid) {
     if (vid == 0x3837u && pid == 0x6008u) return 1;
     if (vid == 0x1532u) return pid == 0x0587u || pid == 0x0588u || pid == 0x0565u || pid == 0x00E6u;
     if (hecate_122(vid, pid)) return 1;
+    if (is_lingbao_m9_pid(vid, pid)) return 1;
     if (vid == 0x391Du) return falcon3_ldms(pid) || pid == 0x1A16u || pid == 0x1019u || pid == 0x1A29u;
     if (vid == 0x17EFu) return pid == 0x61B8u || pid == 0x61E0u;
     if (vid == 0x25A7u) return pid == 0xFA70u;
@@ -7154,7 +7184,8 @@ int octans_proto_skip_generic_iface(const octans_hid_info_t *info) {
     return octans_proto_skip_generic(info->vid, info->pid) || is_eweadn_x23se(info) ||
            is_eweadn_s9(info) || octans_proto_is_barracuda_dongle(info) ||
            is_cherry_mw5500(info) || octans_proto_is_aula_f87v2d_dongle(info) ||
-           is_bytech_wired_no_power_010c(info);
+           is_bytech_wired_no_power_010c(info) || octans_proto_is_lingbao_m9(info) ||
+           is_langtu_t87_model(info);
 }
 
 static int has_exact_proto_match(const octans_hid_info_t *cand) {
@@ -7248,6 +7279,8 @@ int octans_proto_is_incott_mouse(const octans_hid_info_t *info) {
 }
 
 int octans_proto_incott_listen_only(const octans_hid_info_t *info) {
+    if (octans_proto_is_lingbao_m9(info) && info->usage_page == 0xFF05u &&
+        (info->usage == 1u || info->usage == 4u) && info->input_len == 33u) return 1;
     /* Original G23 Pro / 8K path (#47): reopening or polling suppresses pushes. */
     return info && info->usage_page == 0xFF05u && info->usage == 1u &&
            info->input_len == 33u && wstr_contains_ascii_nocase(info->product, "incott") &&
@@ -7298,6 +7331,32 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
         (info->pid == 0x0044u || info->pid == 0x0043u || info->pid == 0x0024u ||
          info->pid == 0x0023u || info->pid == 0x0123u || info->pid == 0x00F3u ||
          info->pid == 0x0114u)) return 0;
+    /* Lingbao M9 / M9 Pro (248A:5B4A/5B49, 379A:0CF0/0CEF): never fall through to wildcards. */
+    if (is_lingbao_m9_pid(info->vid, info->pid) && pid != info->pid) return 0;
+    /* LANGTU T87 / T87 Ultra: exclusively route named T87 interfaces to their verified
+     * sendReportSuper(16) rows and block fallthrough to HFD/VIA/F88, Bluetooth, or 513B OTA. */
+    int langtu_t87_row = e->variant == VAR_INDEP_AULA_KBD_AA && vid == 0x0C45u &&
+                         (pid == 0xFEFEu || pid == 0xFEFCu || pid == 0x8006u || pid == 0x80A1u) &&
+                         (e->flags & PROTO_F_FORCE_NAME) && strcmp(e->brand, "LANGTU") == 0;
+    if (is_langtu_t87_model(info) || langtu_t87_row) {
+        if (!is_langtu_t87_model(info) || !langtu_t87_row || pid != info->pid ||
+            info->is_bluetooth || info->is_system_exclusive || info->open_error) return 0;
+        if (info->pid == 0xFEFEu) {
+            return info->usage_page == 0xFF60u && info->usage == 0x0061u &&
+                   (info->input_len == 32u || info->input_len == 33u) &&
+                   info->output_len == info->input_len;
+        }
+        if (info->pid == 0xFEFCu) {
+            return info->usage_page == 0xFF80u && info->usage == 0x0001u &&
+                   (info->input_len == 32u || info->input_len == 33u ||
+                    info->input_len == 64u || info->input_len == 65u) &&
+                   info->output_len == info->input_len;
+        }
+        return (info->usage_page == 0xFF68u || info->usage_page == 0xFF60u) &&
+               info->usage == 0x0061u &&
+               (info->input_len == 64u || info->input_len == 65u) &&
+               info->output_len == info->input_len;
+    }
     /* #274: Never bind Rapoo passive/push rows to oversized 513B OTA collections. */
     if (e->family == FAM_RAPOO_PUSH && info->input_len > 512u) return 0;
     if (info->vid == 0x391Du && falcon3_ldms(info->pid)) {
@@ -7673,7 +7732,10 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
                 (info->input_len == 33 || info->input_len == 65) && info->output_len == info->input_len;
             if (!wstr_contains_ascii_nocase(info->product, "NUT75")) return 0;
         }
-        if (info->vid == 0x0C45u && info->pid == 0x8006u && !wstr_contains_ascii_nocase(info->product, "LT95")) return 0;
+        if (info->vid == 0x0C45u && info->pid == 0x8006u &&
+            !wstr_contains_ascii_nocase(info->product, "LT95")) {
+            return 0;
+        }
         if (info->vid == 0x05ACu && !wstr_contains_ascii_nocase(info->product, "3104")) return 0;
     }
     if (e->variant == VAR_INDEP_GAMESIR_SN &&
@@ -7681,6 +7743,7 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
          info->output_len < 32u || info->input_len < 32u)) {
         return 0;
     }
+    if (e->variant == VAR_INDEP_MCHOSE_V9 && info->is_bluetooth) return 0;
     if (e->variant == VAR_INDEP_MCHOSE_V9 && up == 0u &&
         (info->is_system_exclusive || info->output_len < 64u || info->input_len < 64u)) {
         return 0;
@@ -7737,15 +7800,21 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
         int is_sc900 = _wcsicmp(info->product, L"SC900PRO") == 0 ||
                        _wcsicmp(info->product, L"SC900 Pro") == 0;
         int is_incott = octans_proto_is_incott_mouse(info);
+        int is_lingbao = octans_proto_is_lingbao_m9(info);
         if (e->variant == VAR_INDEP_AULA_SC900) {
             if (info->is_bluetooth || info->is_system_exclusive || info->input_len != 33u) return 0;
+            if (strcmp(e->brand, "Lingbao") == 0) {
+                return is_lingbao && info->usage_page == 0xFF05u &&
+                       (info->usage == 1u || info->usage == 4u);
+            }
+            if (is_lingbao) return 0;
             if (info->usage != u) return 0;
             if (e->interface_num == 3) {
                 if (!is_sc900) return 0;
             } else {
                 if (!is_incott) return 0;
             }
-        } else if (info->is_bluetooth || info->is_system_exclusive || is_sc900 ||
+        } else if (info->is_bluetooth || info->is_system_exclusive || is_sc900 || is_lingbao ||
                    (is_incott && (info->feature_len < 9u || octans_proto_incott_listen_only(info)))) {
             return 0;
         }
@@ -8369,16 +8438,17 @@ static int sc900_link_responds(octans_hid_dev_t *dev) {
 int octans_proto_poll_aula_sc900(const proto_entry_t *e, const octans_hid_info_t *info,
                                  octans_hid_dev_t *dev, octans_proto_reading_t *latest) {
     int is_incott = (e->interface_num != 3);
+    int is_lingbao = octans_proto_is_lingbao_m9(info);
     int opening = !dev->can_read;
     if (opening) {
         init_reading_from_entry(e, info, latest);
-        const int want_write = !is_incott || (e->flags & PROTO_F_WIRED);
+        const int want_write = !is_incott || ((e->flags & PROTO_F_WIRED) && !is_lingbao);
         if (octans_hid_open(info->path, want_write, 1, dev) < 0 || !dev->can_read || dev->input_len != 33u) {
             octans_hid_close(dev);
             return 0;
         }
         /* INCOTT wired (093A:622C) requires a one-time 0x89 Feature wake + Output trigger. */
-        if (is_incott && (e->flags & PROTO_F_WIRED)) {
+        if (is_incott && (e->flags & PROTO_F_WIRED) && !is_lingbao) {
             if (dev->feature_len >= 9u && dev->feature_len <= 64u) {
                 uint8_t freq[64];
                 memset(freq, 0, sizeof(freq));
@@ -8400,11 +8470,13 @@ int octans_proto_poll_aula_sc900(const proto_entry_t *e, const octans_hid_info_t
 
     if (is_incott) {
         /* INCOTT G23 Pro pushes 0x09 every ~2s on 522C and goes silent >1 min if reopened or spammed.
-         * Wait briefly on first open until the first valid frame arrives, then keep the handle open
-         * and preserve the last valid reading across silent ticks. */
-        /* #10 has two 33-byte inputs. Don't block twice on first discovery. */
-        int wait_for_push = info->feature_len == 9u || octans_proto_incott_listen_only(info);
-        uint32_t first_wait = (opening && !latest->valid && wait_for_push) ? 2200u : 1u;
+         * Lingbao M9 / M9 Pro caps its first-open wait at 150 ms so an asleep mouse never stalls the
+         * scan; the persistent read-only handle still captures later pushes in 1 ms. */
+        int wait_for_push = !is_lingbao && (info->feature_len == 9u || octans_proto_incott_listen_only(info));
+        uint32_t first_wait = (opening && !latest->valid)
+                            ? (wait_for_push ? 2200u : (is_lingbao ? 150u : 1u))
+                            : 1u;
+        int got_fresh = 0;
         for (int i = 0; i < 32; ++i) {
             uint8_t buf[33];
             uint32_t tms = (i == 0) ? first_wait : 1u;
@@ -8415,10 +8487,16 @@ int octans_proto_poll_aula_sc900(const proto_entry_t *e, const octans_hid_info_t
                 return 0;
             }
             if (!n) break;
-            if (octans_proto_parse_incott_push(buf, (size_t)n, latest))
-                octans_incott_g24_estimate(info, latest);
+            octans_proto_reading_t fresh;
+            init_reading_from_entry(e, info, &fresh);
+            if (octans_proto_parse_incott_push(buf, (size_t)n, &fresh)) {
+                octans_incott_g24_estimate(info, &fresh);
+                *latest = fresh;
+                got_fresh = 1;
+            }
         }
         if (!latest->valid) return 0;
+        latest->cached_reading = got_fresh ? 0u : 1u;
         latest->drop_when_missing = 1;
         return 1;
     }
@@ -9005,6 +9083,68 @@ static int query_aula_f87v2d_info(octans_hid_dev_t *dev, octans_proto_reading_t 
         if (!received) return 0;
     }
     return octans_proto_parse_indep(first, sizeof(first), VAR_INDEP_AULA_KBD_AA, out);
+}
+
+/* LANGTU T87 / T87 Ultra (LANGTU_T87 Setup 1.0.1 app.dc7158b7.js sendReportSuper(16)):
+ * deviceArray is 32B, r = packLen - 8 (24B on 32B/33B -> 2 chunks 24+8; 56B on 64B/65B -> 1 chunk).
+ * Only deviceArray[17] (battery %) is read by the desktop client; charging state is unverified. */
+int octans_proto_parse_langtu_t87(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    if (!buf || !out || len < 27u) return 0;
+    const uint8_t *d = buf;
+    size_t n = len;
+    if (buf[0] == 0x00u && len >= 28u && buf[1] == 0x55u) {
+        d = buf + 1;
+        n = len - 1u;
+    }
+    if (n < 27u || d[0] != 0x55u || d[1] != 0x10u || d[3] != 0u || d[4] != 0u) return 0;
+    const uint8_t *p = d + 8;
+    if (p[17] > 100u || (p[17] == 0u && p[8] == 0u && p[9] == 0u)) return 0;
+    out->battery_percent = (int8_t)p[17];
+    out->power_state = OCTANS_PWR_UNKNOWN;
+    out->valid = 1;
+    return 1;
+}
+
+static int query_langtu_t87_info(octans_hid_dev_t *dev, octans_proto_reading_t *out) {
+    size_t olen = dev->output_len;
+    if (olen != 32u && olen != 33u && olen != 64u && olen != 65u) return 0;
+    size_t off = (olen == 33u || olen == 65u) ? 1u : 0u;
+    int two_chunks = (olen <= 33u);
+    uint8_t req[65], resp[65], first[65];
+    size_t first_len = 0u;
+
+    for (int chunk = 0; chunk < (two_chunks ? 2 : 1); ++chunk) {
+        memset(req, 0, olen);
+        req[off]      = octans_dec8(OCTANS_ENC8(0xAAu, 114), 114u);
+        req[off + 1u] = octans_dec8(OCTANS_ENC8(0x10u, 115), 115u);
+        if (two_chunks) {
+            req[off + 2u] = (chunk == 0) ? 0x18u : 0x08u; /* 24B, then 8B */
+            req[off + 3u] = (chunk == 0) ? 0x00u : 0x18u; /* offset 0, then 24 */
+            req[off + 6u] = (chunk == 0) ? 0x00u : 0x01u; /* isLastPacket */
+        } else {
+            req[off + 2u] = 0x38u; /* packLen - 8 = 56B */
+            req[off + 3u] = 0x00u; /* offset 0 */
+            req[off + 6u] = 0x01u; /* isLastPacket */
+        }
+        if (hid_write_intr_or_out(dev, req, olen) != 0) return 0;
+        int received = 0;
+        for (int tries = 0; tries < 4; ++tries) {
+            int n = octans_hid_read_input(dev, resp, sizeof(resp), 350u);
+            if (n <= 0) break;
+            const uint8_t *d = (resp[0] == 0x00u && n >= 9 && resp[1] == 0x55u) ? (resp + 1) : resp;
+            size_t dn = (d == resp) ? (size_t)n : (size_t)(n - 1);
+            if (dn < 8u || d[0] != 0x55u || d[1] != 0x10u) continue;
+            if (chunk == 0) {
+                if (dn < 27u || d[3] != 0u || d[4] != 0u) continue;
+                memcpy(first, resp, (size_t)n);
+                first_len = (size_t)n;
+            }
+            received = 1;
+            break;
+        }
+        if (!received) return 0;
+    }
+    return octans_proto_parse_langtu_t87(first, first_len, out);
 }
 
 /* tx_mode: 0 = write_output, 1 = set_feature, 2 = intr_or_out, 3 = interrupt only */
@@ -11416,7 +11556,7 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                     memset(req, 0, olen);
                     req[off] = b0; req[off + 1u] = b1; req[off + 2u] = 0x01u;
                     ok = hid_query_out_ctx(&dev, req, olen, 5, 260u, 3, wrap_parse_family, (void *)e, out);
-                    if (!ok && info->vid != 0x3837u) {
+                    if (!ok && info->vid != 0x3837u && info->vid != 0x41E4u && info->vid != 0x291Du) {
                         /* XearONE (iKF V11 Pro 7.1) sends InitBatteryProtocol [55 65 00] before [55 65 01].
                          * MCHOSE's official V9/V9 Turbo protocol only defines [55 65 01], so never send
                          * the XearONE init to a MCHOSE receiver. */
@@ -11473,6 +11613,8 @@ static int run_feature_or_output_live(const proto_entry_t *e,
                    dev.input_len == 33u && dev.output_len == 33u && dev.can_read &&
                    wstr_contains_ascii_nocase(info->product, "AULA F87ProV2D")) {
             ok = query_aula_f87v2d_info(&dev, out);
+        } else if (e->variant == VAR_INDEP_AULA_KBD_AA && is_langtu_t87_model(info) && dev.can_read) {
+            ok = query_langtu_t87_info(&dev, out);
         } else if ((e->variant == VAR_INDEP_AULA_KBD_AA ||
                     e->variant == VAR_INDEP_1STPLAYER_NEO108) &&
                    dev.output_len >= 32u && dev.can_read) {
@@ -12938,6 +13080,8 @@ int octans_proto_query_iface_cached(const proto_entry_t *e,
     if ((e->variant == VAR_INDEP_EWEADN_S9 || e->variant == VAR_RAZER_KITTY_V3 ||
          e->variant == VAR_INDEP_CHERRY_MW5500 || e->variant == VAR_INDEP_ROG_PELTA ||
          hecate_122(info->vid, info->pid) ||
+         octans_proto_is_lingbao_m9(info) ||
+         is_langtu_t87_model(info) ||
          e->variant == VAR_INDEP_XIBERIA_K03S || e->variant == VAR_INDEP_AULA_X5_ULTRA ||
          e->variant == VAR_INDEP_XIBERIA_K03S_BLK || e->variant == VAR_INDEP_NUPHY_WH80 ||
          e->variant == VAR_INDEP_ROCCAT_SYN || e->variant == VAR_INDEP_ICARUS_V2 ||

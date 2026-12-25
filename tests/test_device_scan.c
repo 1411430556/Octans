@@ -101,6 +101,11 @@ static uint8_t rose_query[64];
 static int cetra_mask, model_reads;
 static int identity_result, identity_reads, identity_k1;
 static int bykc_reads, bykc_drop, vendor_writes, vendor_silent;
+static int sim25_mode, sim25_writes, sim25_wait, sim25_reply_pct, sim25_reply_wired;
+static uint8_t sim25_last_wr[8][8];
+static size_t sim25_last_len[8];
+static int sim25_pulse[2];
+static uint8_t sim25_pulse_raw[2];
 
 int __wrap_octans_hid_get_feature(octans_hid_dev_t *dev, uint8_t id, uint8_t *b, size_t n) {
     if (!identity_result) return -1;
@@ -117,6 +122,16 @@ int __wrap_octans_hid_get_feature(octans_hid_dev_t *dev, uint8_t id, uint8_t *b,
 }
 
 int __wrap_octans_hid_write_output(octans_hid_dev_t *dev, const uint8_t *b, size_t n) {
+    if (sim25_mode) {
+        if (sim25_writes < 8) {
+            size_t cp = n < 8 ? n : 8;
+            memset(sim25_last_wr[sim25_writes], 0, 8);
+            memcpy(sim25_last_wr[sim25_writes], b, cp);
+            sim25_last_len[sim25_writes] = n;
+        }
+        ++sim25_writes;
+        return 0;
+    }
     if (devices[0].pid==0xD019) {
         CHECK(dev->can_write && n==17 && b[0]==8 && b[1]==4);
         command=b[1];
@@ -139,6 +154,15 @@ int __wrap_octans_hid_open(const wchar_t *path, int wr, int rd, octans_hid_dev_t
     size_t i = 0;
     while (i < present && wcscmp(path, devices[i].path)) ++i;
     if (i == present) { CHECK(0); return -1; }
+    if (sim25_mode) {
+        if (sim25_mode == 1) CHECK(!wr && rd); /* Lingbao: strictly read-only passive open */
+        int slot_idx = (!wcscmp(path, L"lb_usb") || !wcscmp(path, L"lt_usb")) ? 1 : 0;
+        *dev = (octans_hid_dev_t){.can_read=rd, .can_write=wr, .input_len=devices[i].input_len,
+                                  .output_len=devices[i].output_len, .feature_len=devices[i].feature_len,
+                                  .last_error=slot_idx};
+        ++opens;
+        return 0;
+    }
     if (!wcscmp(path, L"vt7s") || !wcscmp(path, L"puck") || !wcscmp(path, L"hid#dev#one&0001#x")) {
         CHECK(!wr && rd);
         dev->can_read = 1;
@@ -165,6 +189,16 @@ void __wrap_octans_hid_close(octans_hid_dev_t *dev) {
 void __wrap_octans_hid_drain(octans_hid_dev_t *dev, int count) { (void)dev; (void)count; }
 
 int __wrap_octans_hid_write_output_intr(octans_hid_dev_t *dev, const uint8_t *b, size_t len) {
+    if (sim25_mode) {
+        if (sim25_writes < 8) {
+            size_t cp = len < 8 ? len : 8;
+            memset(sim25_last_wr[sim25_writes], 0, 8);
+            memcpy(sim25_last_wr[sim25_writes], b, cp);
+            sim25_last_len[sim25_writes] = len;
+        }
+        ++sim25_writes;
+        return 0;
+    }
     if (devices[0].vid==0x391D || devices[0].vid==0x369B) {
         CHECK(len==64 && b[0]==0xA0);
         if (devices[0].vid==0x391D) {
@@ -244,6 +278,58 @@ int __wrap_octans_hid_write_output_intr_only(octans_hid_dev_t *dev, const uint8_
 }
 
 int __wrap_octans_hid_read_input(octans_hid_dev_t *dev, uint8_t *b, size_t cap, uint32_t ms) {
+    if (sim25_mode) {
+        int slot = dev->last_error;
+        sim25_wait += (int)ms;
+        if (sim25_mode == 1) {
+            if (slot >= 0 && slot < 2 && sim25_pulse[slot]) {
+                sim25_pulse[slot] = 0;
+                CHECK(cap >= 33u);
+                memset(b, 0, 33u);
+                b[0] = 0x09u;
+                b[1] = sim25_pulse_raw[slot];
+                b[2] = 0x23u;
+                return 33;
+            }
+            return 0;
+        }
+        if (sim25_mode == 2 && sim25_reply_pct > 0 && sim25_writes > 0) {
+            const uint8_t *wr = sim25_last_wr[sim25_writes - 1];
+            size_t olen = sim25_last_len[sim25_writes - 1];
+            size_t off = (olen == 33u || olen == 65u) ? 1u : 0u;
+            if (wr[off] == 0xAAu && wr[off + 1u] == 0x10u) {
+                CHECK(cap >= olen);
+                memset(b, 0, olen);
+                b[off] = 0x55u;
+                b[off + 1u] = 0x10u;
+                b[off + 2u] = wr[off + 2u];
+                b[off + 3u] = wr[off + 3u];
+                b[off + 6u] = wr[off + 6u];
+                if (wr[off + 3u] == 0u) {
+                    int pct = (slot == 1 && sim25_reply_wired > 0) ? sim25_reply_wired : sim25_reply_pct;
+                    b[off + 8u + 17u] = (uint8_t)pct;
+                    b[off + 8u + 18u] = 1u; /* Must NOT be decoded as charging for Langtu T87 */
+                }
+                return (int)olen;
+            }
+        }
+        if (sim25_mode == 3 && sim25_reply_pct > 0 && sim25_writes > 0) {
+            const uint8_t *wr = sim25_last_wr[sim25_writes - 1];
+            size_t olen = sim25_last_len[sim25_writes - 1];
+            size_t off = (olen == 65u && wr[0] == 0x00u) ? 1u : 0u;
+            if (wr[off] == 0x55u && wr[off + 1u] == 0x65u && wr[off + 2u] == 0x01u) {
+                if (olen == 65u && off == 0u) return 0; /* Only answer leading-00 65B format */
+                CHECK(cap >= olen);
+                memset(b, 0, olen);
+                b[off] = 0x55u;
+                b[off + 1u] = 0x65u;
+                b[off + 2u] = (uint8_t)sim25_reply_pct;
+                b[off + 3u] = 0x02u;
+                return (int)olen;
+            }
+        }
+        return 0;
+    }
     if (devices[0].vid==0x391D || devices[0].vid==0x369B) {
         CHECK(cap>=64);
         if (vendor_silent) return 0;
@@ -1562,6 +1648,246 @@ static void test_shared_receivers(void) {
     replay = 0;
 }
 
+static void test_round_20261225_scan(const wchar_t *ini) {
+    octans_hid_info_t saved[ARRAYSIZE(devices)];
+    memcpy(saved, devices, sizeof(devices));
+    replay = 1;
+
+    /* 1. Lingbao M9 / M9 Pro: all 6 PIDs run in live persistent passive scan, zero writes,
+     *    brand="Lingbao", bounded <=150ms first-open wait, cached aging & 600s expiry. */
+    sim25_mode = 1;
+    const struct { uint16_t vid, pid, usage; int wired; const wchar_t *prod; } lb[] = {
+        {0x379Au, 0x0CF0u, 1u, 0, L"Lingbao M9"},
+        {0x379Au, 0x0CEFu, 1u, 1, L"Lingbao M9"},
+        {0x248Au, 0x5B4Au, 1u, 0, L"Lingbao M9"},
+        {0x248Au, 0x5B49u, 4u, 1, L"Lingbao M9"},
+        {0x093Au, 0x522Cu, 1u, 0, L"LINGBAO M9"},
+        {0x093Au, 0x522Cu, 4u, 0, L"LINGBAO M9"},
+        {0x093Au, 0x622Cu, 1u, 1, L"LINGBAO M9"},
+        {0x093Au, 0x622Cu, 4u, 1, L"LINGBAO M9"}
+    };
+    for (size_t k = 0; k < ARRAYSIZE(lb); ++k) {
+        devices[0] = (octans_hid_info_t){
+            .vid = lb[k].vid, .pid = lb[k].pid, .interface_num = 2,
+            .usage_page = 0xFF05u, .usage = lb[k].usage,
+            .input_len = 33u, .output_len = 33u, .feature_len = 9u,
+            .path = L"lb0", .group_key = "lb0"
+        };
+        wcscpy(devices[0].product, lb[k].prod);
+        present = 1;
+        opens = closes = sim25_writes = sim25_wait = 0;
+        sim25_pulse[0] = 1; sim25_pulse_raw[0] = 75u;
+        octans_engine_t *eng = octans_engine_create(NULL);
+        octans_device_view_t v = {0};
+        CHECK(!octans_engine_poll(eng, 1));
+        CHECK(opens == 1 && sim25_writes == 0 && sim25_wait <= 151);
+        CHECK(octans_engine_get_devices(eng, &v, 1) == 1);
+        CHECK(wcscmp(v.brand, L"Lingbao") == 0 && v.battery_percent == 75 && !v.cached_reading);
+        CHECK(v.conn == (lb[k].wired ? OCTANS_CONN_WIRED : OCTANS_CONN_DONGLE_24G));
+        /* Silence at +60s: cached_reading=1, updated_ms stays frozen. */
+        uint64_t sample = v.updated_ms;
+        merge_time = sample + 60000ULL;
+        poll_due(eng, ini, v.id);
+        CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && v.cached_reading &&
+              v.battery_percent == 75 && v.updated_ms == sample);
+        /* Silence at +600s: expired and removed; stays removed on next silent poll. */
+        merge_time = sample + 600000ULL;
+        poll_due(eng, ini, v.id);
+        CHECK(octans_engine_get_devices(eng, &v, 1) == 0);
+        merge_time = sample + 615000ULL;
+        CHECK(!octans_engine_poll(eng, 1));
+        CHECK(octans_engine_get_devices(eng, &v, 1) == 0);
+        /* Wake up with a fresh push: persistent handle still open (no reopen), updates immediately. */
+        sim25_pulse[0] = 1; sim25_pulse_raw[0] = (uint8_t)(0x80u | 68u);
+        merge_time = sample + 630000ULL;
+        CHECK(!octans_engine_poll(eng, 1));
+        CHECK(opens == 1 && sim25_writes == 0);
+        CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && !v.cached_reading &&
+              v.battery_percent == 68 && v.power_state == OCTANS_PWR_CHARGING);
+        merge_time = 0;
+        octans_engine_destroy(eng);
+        CHECK(opens == closes);
+    }
+
+    /* Lingbao no-initial-packet startup + late push + dual-mode wireless/wired merge & unplug. */
+    {
+        devices[0] = (octans_hid_info_t){
+            .vid = 0x379Au, .pid = 0x0CF0u, .interface_num = 2,
+            .usage_page = 0xFF05u, .usage = 1u, .input_len = 33u, .output_len = 33u, .feature_len = 9u,
+            .path = L"lb_rx", .group_key = "lb_rx", .product = L"Lingbao M9"
+        };
+        devices[1] = (octans_hid_info_t){
+            .vid = 0x379Au, .pid = 0x0CEFu, .interface_num = 2,
+            .usage_page = 0xFF05u, .usage = 1u, .input_len = 33u, .output_len = 33u, .feature_len = 9u,
+            .path = L"lb_usb", .group_key = "lb_usb", .product = L"Lingbao M9"
+        };
+        present = 1;
+        opens = closes = sim25_writes = sim25_wait = 0;
+        sim25_pulse[0] = sim25_pulse[1] = 0;
+        octans_engine_t *eng = octans_engine_create(NULL);
+        octans_device_view_t v[2];
+        CHECK(!octans_engine_poll(eng, 1));
+        CHECK(opens == 1 && sim25_writes == 0 && sim25_wait == 150);
+        CHECK(octans_engine_get_devices(eng, v, 2) == 0);
+        /* Mouse wakes on next poll -> 1 ms read on open handle. */
+        sim25_wait = 0; sim25_pulse[0] = 1; sim25_pulse_raw[0] = 74u;
+        CHECK(!octans_engine_poll(eng, 1));
+        CHECK(opens == 1 && sim25_writes == 0 && sim25_wait <= 2);
+        CHECK(octans_engine_get_devices(eng, v, 2) == 1 && v[0].battery_percent == 74 &&
+              v[0].conn == OCTANS_CONN_DONGLE_24G);
+        /* Plug USB cable while 2.4G stays connected -> merged into 1 card preferring 2.4G + CHARGING. */
+        present = 2;
+        sim25_pulse[0] = 1; sim25_pulse_raw[0] = 74u;
+        sim25_pulse[1] = 1; sim25_pulse_raw[1] = (uint8_t)(0x80u | 76u);
+        CHECK(!octans_engine_poll(eng, 1));
+        CHECK(sim25_writes == 0 && octans_engine_get_devices(eng, v, 2) == 1);
+        CHECK(v[0].conn == OCTANS_CONN_DONGLE_24G && v[0].power_state == OCTANS_PWR_CHARGING);
+        /* Unplug 2.4G receiver -> switches to WIRED (usb handle stays open); unplug cable -> drops. */
+        devices[0] = devices[1]; present = 1;
+        sim25_pulse[1] = 1; sim25_pulse_raw[1] = (uint8_t)(0x80u | 78u);
+        CHECK(!octans_engine_poll(eng, 1));
+        CHECK(opens == 2 && closes == 1);
+        CHECK(octans_engine_get_devices(eng, v, 2) == 1 && v[0].conn == OCTANS_CONN_WIRED &&
+              v[0].battery_percent == 78);
+        present = 0;
+        CHECK(!octans_engine_poll(eng, 1));
+        CHECK(octans_engine_get_devices(eng, v, 2) == 0);
+        octans_engine_destroy(eng);
+        CHECK(opens == closes);
+    }
+
+    /* 2. Langtu T87 / T87 Ultra: exact sendReportSuper(16) chunking (24+8 / 56), strictly 1 write
+     *    on silence, zero cross-protocol/BT/513B writes, charging unverified (OCTANS_PWR_UNKNOWN). */
+    sim25_mode = 2;
+    const struct {
+        uint16_t pid, up, u; uint16_t len; int bt; const wchar_t *prod;
+        int silent_wr; uint8_t exp_len_byte, exp_last;
+        int live_wr; int expect_card; const wchar_t *expect_name;
+    } lt[] = {
+        {0xFEFCu, 0xFF80u, 0x0001u, 33u, 0, L"T87Ultra-2.4G",   1, 0x18u, 0u, 2, 1, L"LANGTU T87 Ultra"},
+        {0xFEFCu, 0xFF80u, 0x0001u, 65u, 0, L"T87Ultra-2.4G",   1, 0x38u, 1u, 1, 1, L"LANGTU T87 Ultra"},
+        {0xFEFCu, 0xFF80u, 0x0001u, 33u, 1, L"T87Ultra-2.4G",   0, 0x00u, 0u, 0, 0, L""},
+        {0xFEFEu, 0xFF60u, 0x0061u, 33u, 0, L"Langtu T87-2.4G", 1, 0x18u, 0u, 2, 1, L"LANGTU T87"},
+        {0x8006u, 0xFF68u, 0x0061u, 65u, 0, L"Langtu T87-USB",  1, 0x38u, 1u, 1, 1, L"LANGTU T87 (Wired)"},
+        {0x8006u, 0xFF68u, 0x0061u, 65u, 1, L"Langtu T87-USB",  0, 0x00u, 0u, 0, 0, L""},
+        {0x8006u, 0xFF80u, 0x0009u, 513u,0, L"Langtu T87-USB",  0, 0x00u, 0u, 0, 0, L""},
+        {0x80A1u, 0xFF68u, 0x0061u, 65u, 0, L"T87Ultra-USB",    1, 0x38u, 1u, 1, 1, L"LANGTU T87 Ultra (Wired)"}
+    };
+    for (size_t k = 0; k < ARRAYSIZE(lt); ++k) {
+        devices[0] = (octans_hid_info_t){
+            .vid = 0x0C45u, .pid = lt[k].pid, .interface_num = 2,
+            .usage_page = lt[k].up, .usage = lt[k].u,
+            .input_len = lt[k].len, .output_len = lt[k].len, .is_bluetooth = lt[k].bt,
+            .path = L"lt0", .group_key = "lt0"
+        };
+        wcscpy(devices[0].product, lt[k].prod);
+        present = 1;
+        /* Timeout case: strictly silent_wr writes and zero fallthrough. */
+        opens = closes = sim25_writes = sim25_wait = sim25_reply_pct = sim25_reply_wired = 0;
+        octans_engine_t *eng = octans_engine_create(NULL);
+        octans_device_view_t v = {0};
+        CHECK(!octans_engine_poll(eng, 1));
+        CHECK(sim25_writes == lt[k].silent_wr);
+        if (lt[k].silent_wr) {
+            CHECK(opens == 1 && sim25_wait <= 350);
+            CHECK(sim25_last_wr[0][1] == 0xAAu && sim25_last_wr[0][2] == 0x10u &&
+                  sim25_last_wr[0][3] == lt[k].exp_len_byte && sim25_last_wr[0][7] == lt[k].exp_last);
+        } else {
+            CHECK(opens == 0);
+        }
+        CHECK(octans_engine_get_devices(eng, &v, 1) == 0);
+        octans_engine_destroy(eng);
+        CHECK(opens == closes);
+
+        if (!lt[k].expect_card) continue;
+        /* Live reply case: verifies 24+8 chunk completion (33B) or single 56B (65B) & OCTANS_PWR_UNKNOWN. */
+        opens = closes = sim25_writes = sim25_wait = 0;
+        sim25_reply_pct = 82;
+        eng = octans_engine_create(NULL);
+        CHECK(!octans_engine_poll(eng, 1));
+        CHECK(opens == 1 && sim25_writes == lt[k].live_wr);
+        if (lt[k].live_wr == 2) {
+            CHECK(sim25_last_wr[1][1] == 0xAAu && sim25_last_wr[1][2] == 0x10u &&
+                  sim25_last_wr[1][3] == 0x08u && sim25_last_wr[1][4] == 0x18u && sim25_last_wr[1][7] == 1u);
+        }
+        CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && v.battery_percent == 82 &&
+              v.power_state == OCTANS_PWR_UNKNOWN && wcscmp(v.name, lt[k].expect_name) == 0);
+        octans_engine_destroy(eng);
+        CHECK(opens == closes);
+    }
+    /* Dual-mode T87 Ultra 2.4G + USB merges into 1 card preferring 2.4G. */
+    {
+        devices[0] = (octans_hid_info_t){
+            .vid = 0x0C45u, .pid = 0xFEFCu, .interface_num = 2,
+            .usage_page = 0xFF80u, .usage = 1u, .input_len = 33u, .output_len = 33u,
+            .path = L"lt_rx", .group_key = "lt_rx", .product = L"T87Ultra-2.4G"
+        };
+        devices[1] = (octans_hid_info_t){
+            .vid = 0x0C45u, .pid = 0x80A1u, .interface_num = 2,
+            .usage_page = 0xFF68u, .usage = 0x0061u, .input_len = 65u, .output_len = 65u,
+            .path = L"lt_usb", .group_key = "lt_usb", .product = L"T87Ultra-USB"
+        };
+        present = 2;
+        opens = closes = sim25_writes = 0;
+        sim25_reply_pct = 80; sim25_reply_wired = 84;
+        octans_engine_t *eng = octans_engine_create(NULL);
+        octans_device_view_t v[2];
+        CHECK(!octans_engine_poll(eng, 1));
+        CHECK(octans_engine_get_devices(eng, v, 2) == 1 && v[0].conn == OCTANS_CONN_DONGLE_24G);
+        devices[0] = devices[1]; present = 1;
+        CHECK(!octans_engine_poll(eng, 1));
+        CHECK(octans_engine_get_devices(eng, v, 2) == 1 && v[0].conn == OCTANS_CONN_WIRED);
+        octans_engine_destroy(eng);
+        CHECK(opens == closes);
+    }
+
+    /* 3. MCHOSE 41E4: no XearONE 55 65 00 init, 65B still works, Bluetooth blocked with 0 writes. */
+    sim25_mode = 3;
+    {
+        devices[0] = (octans_hid_info_t){
+            .vid = 0x41E4u, .pid = 0x3402u, .interface_num = 2,
+            .usage_page = 0xFF90u, .usage = 1u, .input_len = 64u, .output_len = 64u,
+            .path = L"mc0", .group_key = "mc0", .product = L"MCHOSE S9 PRO"
+        };
+        present = 1;
+        /* 64B silent: only 1 write [55 65 01], never [55 65 00]. */
+        opens = closes = sim25_writes = sim25_reply_pct = 0;
+        octans_engine_t *eng = octans_engine_create(NULL);
+        CHECK(!octans_engine_poll(eng, 1));
+        CHECK(opens == 1 && sim25_writes == 1 &&
+              sim25_last_wr[0][0] == 0x55u && sim25_last_wr[0][1] == 0x65u && sim25_last_wr[0][2] == 0x01u);
+        octans_engine_destroy(eng);
+        CHECK(opens == closes);
+
+        /* Bluetooth FF90:0001: 0 opens, 0 writes. */
+        devices[0].is_bluetooth = 1;
+        opens = closes = sim25_writes = 0;
+        eng = octans_engine_create(NULL);
+        CHECK(!octans_engine_poll(eng, 1));
+        CHECK(opens == 0 && sim25_writes == 0);
+        octans_engine_destroy(eng);
+
+        /* 65B non-BT: retries leading-00 [00 55 65 01] (never 55 65 00) and parses reply. */
+        devices[0].is_bluetooth = 0;
+        devices[0].input_len = devices[0].output_len = 65u;
+        opens = closes = sim25_writes = 0;
+        sim25_reply_pct = 79;
+        eng = octans_engine_create(NULL);
+        octans_device_view_t v = {0};
+        CHECK(!octans_engine_poll(eng, 1));
+        CHECK(opens == 1 && sim25_writes == 2 &&
+              sim25_last_wr[0][2] == 0x01u && sim25_last_wr[1][0] == 0x00u && sim25_last_wr[1][3] == 0x01u);
+        CHECK(octans_engine_get_devices(eng, &v, 1) == 1 && v.battery_percent == 79);
+        octans_engine_destroy(eng);
+        CHECK(opens == closes);
+    }
+
+    sim25_mode = 0;
+    replay = 0;
+    memcpy(devices, saved, sizeof(devices));
+    present = ARRAYSIZE(devices);
+}
+
 int main(void) {
     wchar_t tmp[MAX_PATH], root[MAX_PATH], dir[MAX_PATH], ini[MAX_PATH];
     DWORD len = GetTempPathW(MAX_PATH, tmp);
@@ -1604,6 +1930,7 @@ int main(void) {
     test_vendor_identity();
     test_cx_missing_identity();
     test_gt98();
+    test_round_20261225_scan(ini);
     octans_hid_set_stop_event(NULL);
     CloseHandle(stop);
     DeleteFileW(ini);

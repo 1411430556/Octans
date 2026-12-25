@@ -15863,6 +15863,199 @@ static void test_rapoo_nordic_routes(void) {
     ASSERT_EQ_INT(OCTANS_DEV_MOUSE,octans_infer_kind_from_group(&unrelated,&unrelated,1));
 }
 
+static void test_round_20261225_driver_adaptations(void) {
+    /* 1. Lingbao M9 / M9 Pro (LINGBAO.exe 1.0.1, GamingMouse-2862):
+     *    379A:0CF0/0CEF, 248A:5B4A/5B49 and 093A:522C/622C (explicit LINGBAO product-guarded). */
+    const struct { uint16_t vid, pid; int wired; } lb_ids[] = {
+        {0x379Au, 0x0CF0u, 0}, {0x379Au, 0x0CEFu, 1},
+        {0x248Au, 0x5B4Au, 0}, {0x248Au, 0x5B49u, 1}
+    };
+    for (size_t k = 0; k < sizeof(lb_ids) / sizeof(lb_ids[0]); ++k) {
+        octans_hid_info_t h = {
+            .vid = lb_ids[k].vid, .pid = lb_ids[k].pid,
+            .usage_page = 0xFF05u, .usage = 1u, .interface_num = 2,
+            .input_len = 33u, .output_len = 33u, .feature_len = 9u
+        };
+        int hits = 0;
+        for (size_t j = 0; j < g_protocols_count; ++j) {
+            if (!octans_proto_matches_iface(&g_protocols[j], &h)) continue;
+            ++hits;
+            ASSERT_EQ_INT(VAR_INDEP_AULA_SC900, g_protocols[j].variant);
+            ASSERT_EQ_INT(TX_LISTEN, g_protocols[j].tx);
+            ASSERT_TRUE((g_protocols[j].flags & PROTO_F_PASSIVE_ONLY) != 0);
+            ASSERT_TRUE(strcmp(g_protocols[j].brand, "Lingbao") == 0);
+            ASSERT_EQ_INT(lb_ids[k].wired ? OCTANS_CONN_WIRED : OCTANS_CONN_DONGLE_24G,
+                          g_protocols[j].conn);
+        }
+        ASSERT_EQ_INT(1, hits);
+        ASSERT_TRUE(octans_proto_is_sc900_passive_iface(&h));
+        ASSERT_TRUE(octans_proto_skip_generic(h.vid, h.pid));
+        ASSERT_TRUE(octans_proto_incott_listen_only(&h));
+
+        /* Feature value cap usage=4 also matches; unrelated usages / lengths / BT rejected. */
+        h.usage = 4u;
+        ASSERT_TRUE(octans_proto_is_sc900_passive_iface(&h));
+        ASSERT_EQ_INT(VAR_INDEP_AULA_SC900, first_matching_variant_info(&h));
+        h.usage = 2u;
+        ASSERT_TRUE(!octans_proto_is_sc900_passive_iface(&h));
+        ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+        h.usage = 1u; h.input_len = 64u;
+        ASSERT_TRUE(!octans_proto_is_sc900_passive_iface(&h));
+        ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+        h.input_len = 33u; h.usage_page = 0xFF00u;
+        ASSERT_TRUE(!octans_proto_is_sc900_passive_iface(&h));
+        ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+        h.usage_page = 0xFF05u; h.is_bluetooth = 1;
+        ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+        h.is_bluetooth = 0; h.open_error = 1;
+        ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+    }
+    /* Shared PixArt 093A:522C / 622C: explicit LINGBAO matches dedicated Lingbao passive rows
+     * on usage 1 and 4 with brand "Lingbao"; "OTHER M90" & generic names stay isolated on legacy path. */
+    {
+        const uint16_t shared_pids[] = {0x522Cu, 0x622Cu};
+        const uint16_t usages[] = {1u, 4u};
+        for (size_t pi = 0; pi < 2u; ++pi) {
+            for (size_t ui = 0; ui < 2u; ++ui) {
+                octans_hid_info_t h = {
+                    .vid = 0x093Au, .pid = shared_pids[pi], .usage_page = 0xFF05u, .usage = usages[ui],
+                    .interface_num = 2, .input_len = 33u, .output_len = 33u, .feature_len = 9u,
+                    .product = L"LINGBAO M9 Pro"
+                };
+                int passive_hits = 0, active_hits = 0;
+                for (size_t j = 0; j < g_protocols_count; ++j) {
+                    if (!octans_proto_matches_iface(&g_protocols[j], &h)) continue;
+                    if (g_protocols[j].variant == VAR_INDEP_AULA_SC900) {
+                        ++passive_hits;
+                        ASSERT_TRUE(strcmp(g_protocols[j].brand, "Lingbao") == 0);
+                    }
+                    if (g_protocols[j].variant == VAR_INDEP_INCOTT_09) ++active_hits;
+                }
+                ASSERT_EQ_INT(1, passive_hits);
+                ASSERT_EQ_INT(0, active_hits);
+                ASSERT_TRUE(octans_proto_is_sc900_passive_iface(&h));
+                ASSERT_TRUE(octans_proto_incott_listen_only(&h));
+            }
+        }
+        /* Non-Lingbao products ("OTHER M90", "Wireless Gaming Mouse") must NOT trigger Lingbao. */
+        octans_hid_info_t other = {
+            .vid = 0x093Au, .pid = 0x622Cu, .usage_page = 0xFF05u, .usage = 1u,
+            .interface_num = 2, .input_len = 33u, .output_len = 33u, .feature_len = 9u,
+            .product = L"OTHER M90"
+        };
+        ASSERT_TRUE(!octans_proto_is_lingbao_m9(&other));
+        ASSERT_EQ_INT(VAR_INDEP_INCOTT_09, first_matching_variant_info(&other));
+        wcscpy(other.product, L"Wireless Gaming Mouse");
+        ASSERT_TRUE(!octans_proto_is_lingbao_m9(&other));
+        ASSERT_EQ_INT(VAR_INDEP_INCOTT_09, first_matching_variant_info(&other));
+
+        uint8_t frame[33] = {0x09u, 0x4Bu, 0x23u}; /* 75%, discharging, dpi=2 rate=3 */
+        octans_proto_reading_t r = {0};
+        ASSERT_TRUE(octans_proto_parse_incott_push(frame, sizeof(frame), &r));
+        ASSERT_EQ_INT(75, r.battery_percent);
+        ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+        frame[1] = (uint8_t)(0x80u | 85u); /* bit7=1 -> charging (LINGBAO.exe 0x435e8a + 0x401524) */
+        memset(&r, 0, sizeof(r));
+        ASSERT_TRUE(octans_proto_parse_incott_push(frame, sizeof(frame), &r));
+        ASSERT_EQ_INT(85, r.battery_percent);
+        ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+    }
+
+    /* 2. LANGTU T87 / T87 Ultra (LANGTU_T87 Setup 1.0.1): exclusively routed, no cross-protocol
+     *    fallthrough, no BT/513B match, charging unverified (OCTANS_PWR_UNKNOWN). */
+    {
+        octans_hid_info_t t87u_24g = {
+            .vid = 0x0C45u, .pid = 0xFEFCu, .usage_page = 0xFF80u, .usage = 1u,
+            .input_len = 33u, .output_len = 33u, .product = L"T87Ultra-2.4G"
+        };
+        int hits = 0;
+        const proto_entry_t *matched = NULL;
+        for (size_t j = 0; j < g_protocols_count; ++j) {
+            if (octans_proto_matches_iface(&g_protocols[j], &t87u_24g)) {
+                matched = &g_protocols[j];
+                ++hits;
+            }
+        }
+        ASSERT_EQ_INT(1, hits);
+        ASSERT_TRUE(matched != NULL && strcmp(matched->name, "LANGTU T87 Ultra") == 0);
+        t87u_24g.is_bluetooth = 1;
+        ASSERT_EQ_INT(-1, first_matching_variant_info(&t87u_24g));
+        t87u_24g.is_bluetooth = 0;
+        wcscpy(t87u_24g.product, L"OTHER");
+        matched = NULL;
+        for (size_t j = 0; j < g_protocols_count; ++j) {
+            if (octans_proto_matches_iface(&g_protocols[j], &t87u_24g)) { matched = &g_protocols[j]; break; }
+        }
+        ASSERT_TRUE(matched != NULL && strcmp(matched->name, "HFD 2.4G Keyboard") == 0);
+
+        octans_hid_info_t t87u_usb = {
+            .vid = 0x0C45u, .pid = 0x80A1u, .usage_page = 0xFF68u, .usage = 0x0061u,
+            .input_len = 65u, .output_len = 65u, .product = L"T87Ultra-USB"
+        };
+        hits = 0;
+        for (size_t j = 0; j < g_protocols_count; ++j)
+            if (octans_proto_matches_iface(&g_protocols[j], &t87u_usb)) ++hits;
+        ASSERT_EQ_INT(1, hits);
+        wcscpy(t87u_usb.product, L"MINI60HE MAX");
+        ASSERT_EQ_INT(-1, first_matching_variant_info(&t87u_usb));
+
+        octans_hid_info_t t87_24g = {
+            .vid = 0x0C45u, .pid = 0xFEFEu, .usage_page = 0xFF60u, .usage = 0x0061u,
+            .input_len = 33u, .output_len = 33u, .product = L"Langtu T87-2.4G"
+        };
+        hits = 0;
+        matched = NULL;
+        for (size_t j = 0; j < g_protocols_count; ++j) {
+            if (octans_proto_matches_iface(&g_protocols[j], &t87_24g)) {
+                matched = &g_protocols[j];
+                ++hits;
+            }
+        }
+        /* Exclusively LANGTU T87 (must not match VIA/QMK or AULA). */
+        ASSERT_EQ_INT(1, hits);
+        ASSERT_TRUE(matched != NULL && strcmp(matched->name, "LANGTU T87") == 0);
+
+        octans_hid_info_t t87_usb = {
+            .vid = 0x0C45u, .pid = 0x8006u, .usage_page = 0xFF68u, .usage = 0x0061u,
+            .interface_num = 2, .input_len = 65u, .output_len = 65u, .product = L"Langtu T87-USB"
+        };
+        hits = 0;
+        for (size_t j = 0; j < g_protocols_count; ++j)
+            if (octans_proto_matches_iface(&g_protocols[j], &t87_usb)) ++hits;
+        /* Exclusively LANGTU T87 (Wired) (must not match LANGTU F88). */
+        ASSERT_EQ_INT(1, hits);
+        t87_usb.is_bluetooth = 1;
+        ASSERT_EQ_INT(-1, first_matching_variant_info(&t87_usb));
+        t87_usb.is_bluetooth = 0; t87_usb.usage_page = 0xFF80u; t87_usb.usage = 9u;
+        t87_usb.input_len = t87_usb.output_len = 513u;
+        ASSERT_EQ_INT(-1, first_matching_variant_info(&t87_usb));
+
+        uint8_t rep[33] = {0x00u, 0x55u, 0x10u, 0x18u, 0, 0, 0, 0, 0};
+        rep[1 + 8 + 17] = 82u;
+        rep[1 + 8 + 18] = 1u; /* Unverified in desktop JS -> must remain OCTANS_PWR_UNKNOWN */
+        octans_proto_reading_t r = {0};
+        ASSERT_TRUE(octans_proto_parse_langtu_t87(rep, sizeof(rep), &r));
+        ASSERT_EQ_INT(82, r.battery_percent);
+        ASSERT_EQ_INT(OCTANS_PWR_UNKNOWN, r.power_state);
+        uint8_t zero_rep[33] = {0x00u, 0x55u, 0x10u, 0x18u, 0, 0, 0, 0, 0};
+        memset(&r, 0, sizeof(r));
+        ASSERT_TRUE(!octans_proto_parse_langtu_t87(zero_rep, sizeof(zero_rep), &r));
+    }
+
+    /* 3. MCHOSE 41E4: no unverified BLK exact rows; Bluetooth blocked on VAR_INDEP_MCHOSE_V9. */
+    {
+        octans_hid_info_t h = {
+            .vid = 0x41E4u, .pid = 0x3402u, .usage_page = 0xFF90u, .usage = 1u,
+            .input_len = 64u, .output_len = 64u
+        };
+        ASSERT_EQ_INT(VAR_INDEP_MCHOSE_V9, first_matching_variant_info(&h));
+        h.input_len = h.output_len = 65u;
+        ASSERT_EQ_INT(VAR_INDEP_MCHOSE_V9, first_matching_variant_info(&h));
+        h.is_bluetooth = 1;
+        ASSERT_EQ_INT(-1, first_matching_variant_info(&h));
+    }
+}
+
 int main(void) {
     test_rapoo_nordic_routes();
     test_autostart_xml();
@@ -16024,6 +16217,7 @@ int main(void) {
     test_falcon_3_receiver();
     test_vxe_r1_wireless_wired_and_merge();
     test_round_20261224_fixes_and_adaptations();
+    test_round_20261225_driver_adaptations();
 
     printf("test_engine: %d/%d assertions passed\n",
            g_tests_run - g_tests_failed, g_tests_run);

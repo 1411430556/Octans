@@ -734,6 +734,11 @@ static void apply_readings(octans_merge_state_t *m,
 
         octans_device_slot_t *s = &m->slots[idx];
         if (complete_scan && s->poll_deferred) continue;
+        if (r->valid && r->cached_reading && r->kind == OCTANS_DEV_MOUSE &&
+            r->drop_when_missing && !s->hold_query && s->last_valid_ms > 0 &&
+            now_ms > s->last_valid_ms && (now_ms - s->last_valid_ms) > OCTANS_ASLEEP_KEEP_MS) {
+            continue;
+        }
         if (r->poll_group[0]) {
             const unsigned bus = r->conn == OCTANS_CONN_WIRED;
             memcpy(s->poll_group[bus], r->poll_group, sizeof(s->poll_group[bus]));

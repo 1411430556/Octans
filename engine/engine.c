@@ -44,6 +44,7 @@ typedef struct {
     octans_hid_dev_t dev;
     octans_proto_reading_t latest;
     uint64_t next_feature_ms;
+    uint64_t sample_ms;
     int seen;
 } octans_sc900_session_t;
 
@@ -555,7 +556,8 @@ void octans_engine_destroy(octans_engine_t *eng) {
 }
 
 static int poll_sc900(octans_engine_t *eng, const proto_entry_t *entry,
-                      const octans_hid_info_t *info, octans_proto_reading_t *out) {
+                      const octans_hid_info_t *info, uint64_t poll_now_ms,
+                      octans_proto_reading_t *out) {
     octans_sc900_session_t *session = NULL;
     const int feature = entry->variant == VAR_INDEP_INCOTT_09;
     for (size_t i = 0; i < OCTANS_MAX_DEVICES; ++i) {
@@ -586,8 +588,31 @@ static int poll_sc900(octans_engine_t *eng, const proto_entry_t *entry,
             session->latest.drop_when_missing = 1;
         } else cached = 1;
         if (!session->latest.valid) return 0;
-    } else if (!octans_proto_poll_aula_sc900(entry, info, &session->dev, &session->latest)) {
-        return 0;
+    } else {
+        if (!octans_proto_poll_aula_sc900(entry, info, &session->dev, &session->latest))
+            return 0;
+        if (!session->latest.cached_reading) {
+            session->sample_ms = poll_now_ms;
+        } else {
+            int alive = 0;
+            if (session->sample_ms &&
+                (poll_now_ms <= session->sample_ms ||
+                 poll_now_ms - session->sample_ms <= OCTANS_ASLEEP_KEEP_MS)) {
+                for (size_t k = 0; k < OCTANS_MAX_DEVICES; ++k) {
+                    const octans_device_slot_t *s = &eng->merge.slots[k];
+                    if (s->in_use && (strcmp(s->poll_group[0], info->group_key) == 0 ||
+                                      strcmp(s->poll_group[1], info->group_key) == 0)) {
+                        alive = 1;
+                        break;
+                    }
+                }
+            }
+            if (!alive) {
+                session->latest.valid = 0;
+                session->sample_ms = 0;
+                return 0;
+            }
+        }
     }
     *out = session->latest;
     if (cached) out->cached_reading = 1;
@@ -1448,9 +1473,8 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
         if (info->vid == 0u || group_hit[i]) continue;
         uint16_t preferred = manual ? 0 : eng->preferred[i];
         if (priority && (!preferred || eng->pinned[i] != (stage % 3 == 0))) continue;
-        /* Claim persistent INCOTT/AULA status before any sibling Feature fallback. */
-        if (pass < 0 && (info->vid != 0x093Au || (info->pid != 0x522Cu && info->pid != 0x622Cu) ||
-                         info->input_len != 33u || (info->usage_page != 0xFF05u && info->usage_page != 0xFF00u))) {
+        /* Claim persistent INCOTT/AULA/Lingbao status before any sibling Feature fallback. */
+        if (pass < 0 && !octans_proto_is_sc900_passive_iface(info)) {
             continue;
         }
         size_t end = priority ? preferred : g_protocols_count;
@@ -1490,9 +1514,10 @@ static int poll_devices(octans_engine_t *eng, int force_rescan, int manual, int 
             if (is_barracuda) {
                 register_barracuda(eng, &g_protocols[p], info);
             } else if (is_sc900 || is_incott_wireless_feature) {
-                ok = poll_sc900(eng, &g_protocols[p], info, &r);
+                ok = poll_sc900(eng, &g_protocols[p], info, poll_now_ms, &r);
                 if (!ok && is_sc900 && g_protocols[p].interface_num != 3 &&
-                    !(g_protocols[p].flags & PROTO_F_WIRED) && !octans_proto_incott_listen_only(info)) {
+                    (octans_proto_is_lingbao_m9(info) ||
+                     (!(g_protocols[p].flags & PROTO_F_WIRED) && !octans_proto_incott_listen_only(info)))) {
                     /* Keep the reader open. Let all siblings listen before
                      * attempting the existing Feature path, including on this HID. */
                     incott_pending[i] = 1;

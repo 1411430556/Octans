@@ -623,6 +623,9 @@ int octans_proto_should_mute_failed_wired_258a(const octans_hid_info_t *info,
                                                const octans_hid_info_t *ifaces,
                                                size_t iface_count);
 int octans_proto_is_barracuda_dongle(const octans_hid_info_t *info);
+int octans_proto_is_lingbao_m9(const octans_hid_info_t *info);
+int octans_proto_is_sc900_passive_iface(const octans_hid_info_t *info);
+int octans_proto_parse_langtu_t87(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_classify_fa09(const octans_hid_info_t *ifaces, size_t count, uint8_t *policy);
 int octans_proto_is_k98_pro(const octans_hid_info_t *info);
 int octans_proto_is_cx_fa09_receiver(const octans_hid_info_t *info);
