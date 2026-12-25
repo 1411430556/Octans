@@ -1,9 +1,9 @@
 {
-  "version": "2.1.27",
-  "notes": "Octans v2.1.27 新增休眠时隐藏任务栏图标的全局开关，默认关闭。修复 Windows 11 副屏电量图标遮挡时钟的问题，新增 ROG Cetra Open Wireless 和 iLovbee B98 的 2.4G 电量读取。改进多只 ATK 鼠标的识别与双模合并，部分型号升级后可能需要重新固定并设置备注名。",
-  "sha256": "84436B3F69CC9BD10F13B2B974EEEA1BD3E4BB9565F155611A5E090882D37788",
-  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.27/Octans-Setup-v2.1.27.exe",
-  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.27/Octans-Setup-v2.1.27.exe",
+  "version": "2.1.28",
+  "notes": "Octans v2.1.28 新增联想拯救者 M600 系列、凌豹 M9 系列、狼途 T87 / T87 Ultra 及机械师 L8 Max 星闪版、雷柏 VT3S 系列、VGN 猎鹰 3 Extreme、北通鲲鹏 40 与漫步者电竞部分批次的电量支持；修正英菲克 IN7 Pro 型号识别、赛睿 Nova 5 关机误报鼠标、前行者 X23SE 假满电、弱水时砂浩天使/炽天使及部分接收器保护，改进部分蓝牙鼠标电量读取。新增设备与修复仍待真机复测。",
+  "sha256": "5AE13C79E5A04F412CC711C76B6083A42F70959D5273B44FFE0EE33B41AF992A",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v2.1.28/Octans-Setup-v2.1.28.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v2.1.28/Octans-Setup-v2.1.28.exe",
   "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
   "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
 }
